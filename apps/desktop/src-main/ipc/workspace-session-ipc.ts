@@ -13,11 +13,13 @@ import { SessionRuntimeError } from '../runtime/session-runtime';
 import type { WebContentsBoundary } from '../runtime/run-ownership';
 import {
   sessionChannels,
+  sessionCloseRequestSchema,
   sessionCreateRequestSchema,
   sessionStartRequestSchema,
   sessionStopRequestSchema,
   sessionUpdateShellProfileRequestSchema,
   workspaceChannels,
+  type SessionCloseResult,
   type SessionCreateResult,
   type SessionStartResult,
   type SessionStopResult,
@@ -59,6 +61,7 @@ export function registerWorkspaceSessionIpcHandlers({
     sessionChannels.create,
     sessionChannels.start,
     sessionChannels.stop,
+    sessionChannels.close,
     sessionChannels.updateShellProfile
   ];
 
@@ -135,6 +138,22 @@ export function registerWorkspaceSessionIpcHandlers({
         logSink,
         async (request) => {
           await sessionRuntime.stopSession(request.sessionId);
+          return { ok: true as const };
+        }
+      )
+  );
+
+  ipcMain.handle(
+    sessionChannels.close,
+    async (event, payload): Promise<SessionCloseResult> =>
+      await handleRequest(
+        sessionChannels.close,
+        event,
+        payload,
+        sessionCloseRequestSchema,
+        logSink,
+        (request) => {
+          persistence.closeSession(request.sessionId);
           return { ok: true as const };
         }
       )

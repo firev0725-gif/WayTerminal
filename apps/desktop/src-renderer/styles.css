@@ -237,17 +237,15 @@ p {
 
 .session-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 9px;
+  gap: 2px;
   width: 100%;
   min-height: 52px;
-  padding: 7px 9px;
+  padding: 2px 4px 2px 2px;
   border: 1px solid transparent;
   border-radius: 8px;
-  text-align: left;
   background: transparent;
-  cursor: pointer;
 }
 
 .session-row:hover {
@@ -258,6 +256,45 @@ p {
   border-color: #d9d7cf;
   background: #fbfbf8;
   box-shadow: 0 1px 1px #4e51490d;
+}
+
+.session-row-main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 7px 6px 7px 9px;
+  border: 0;
+  border-radius: 6px;
+  text-align: left;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+}
+
+.session-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  color: #8b8e88;
+  background: transparent;
+  cursor: pointer;
+}
+
+.session-close:hover:not(:disabled) {
+  color: var(--danger);
+  background: #f0e4e4;
+}
+
+.session-close:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .row-icon {

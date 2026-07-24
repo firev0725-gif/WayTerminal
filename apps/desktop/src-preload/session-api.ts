@@ -1,5 +1,7 @@
 import {
   sessionChannels,
+  sessionCloseRequestSchema,
+  sessionCloseResultSchema,
   sessionCreateRequestSchema,
   sessionCreateResultSchema,
   sessionStartRequestSchema,
@@ -59,6 +61,15 @@ export function createSessionApi(
         payload
       );
       return sessionStopResultSchema.parse(response);
+    },
+
+    async close(request) {
+      const payload = sessionCloseRequestSchema.parse(request);
+      const response = await ipcRenderer.invoke(
+        sessionChannels.close,
+        payload
+      );
+      return sessionCloseResultSchema.parse(response);
     },
 
     async updateShellProfile(request) {

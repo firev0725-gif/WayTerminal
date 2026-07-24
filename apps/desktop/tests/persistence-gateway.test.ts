@@ -80,6 +80,38 @@ describe('PersistenceGateway', () => {
     expect(snapshot.sessions[0]?.latestRun?.status).toBe('interrupted');
     expect(snapshot.sessions[0]?.latestRun?.id).toBe(run.id);
   });
+
+  test('close removes a session and its run history after the run has stopped', () => {
+    const gateway = createGateway();
+    const workspace = gateway.bootstrap().workspace;
+    const session = gateway.createSession({
+      workspaceId: workspace.id,
+      title: 'Temp',
+      cwd: process.cwd(),
+      shellProfileId: 'powershell-7'
+    });
+    const run = gateway.beginRun(session.id);
+    gateway.markRunTerminal(run.id, {
+      status: 'exited',
+      exitCode: 0,
+      stopReason: 'renderer-request'
+    });
+
+    gateway.closeSession(session.id);
+
+    expect(() => gateway.getSession(session.id)).toThrowError(/Unknown session/);
+    expect(gateway.getLatestRun(session.id)).toBeNull();
+  });
+
+  test('close fails while a run is still active', () => {
+    const gateway = createGateway();
+    const sessionId = gateway.bootstrap().sessions[0]!.session.id;
+    gateway.beginRun(sessionId);
+
+    expect(() => gateway.closeSession(sessionId)).toThrowError(
+      /stop the run first/
+    );
+  });
 });
 
 function createGateway(): PersistenceGateway {

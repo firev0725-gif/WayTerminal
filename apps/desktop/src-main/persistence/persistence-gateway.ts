@@ -250,6 +250,37 @@ export class PersistenceGateway {
     return session;
   }
 
+  /**
+   * Deletes a Session and its Run history.
+   * Fail-fast if a Run is still active — callers must Stop first.
+   */
+  closeSession(sessionId: string): void {
+    this.getSession(sessionId);
+    const active = this.findActiveRun(sessionId);
+    if (active !== null) {
+      throw new PersistenceError(
+        'ACTIVE_RUN_EXISTS',
+        `Cannot close session ${sessionId} while run ${active.id} is ${active.status}; stop the run first`
+      );
+    }
+
+    const remove = this.#db.transaction(() => {
+      this.#db
+        .prepare('DELETE FROM terminal_runs WHERE session_id = ?')
+        .run(sessionId);
+      const result = this.#db
+        .prepare('DELETE FROM sessions WHERE id = ?')
+        .run(sessionId);
+      if (result.changes === 0) {
+        throw new PersistenceError(
+          'UNKNOWN_SESSION',
+          `Unknown session: ${sessionId}`
+        );
+      }
+    });
+    remove();
+  }
+
   updateSessionShellProfile(
     sessionId: string,
     shellProfileId: ShellProfileId

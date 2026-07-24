@@ -27,7 +27,8 @@ import {
   PhSidebarSimple,
   PhSpinnerGap,
   PhStop,
-  PhTerminalWindow
+  PhTerminalWindow,
+  PhX
 } from '@phosphor-icons/vue';
 import '@xterm/xterm/css/xterm.css';
 
@@ -809,6 +810,57 @@ async function createSessionTab(): Promise<void> {
   focusSelectedPane();
 }
 
+async function closeSessionTab(sessionId: string): Promise<void> {
+  if (paneRegistry.isRunning(sessionId) || paneRegistry.isBusy(sessionId)) {
+    failSelected({
+      code: 'INTERNAL_ERROR',
+      message:
+        'Stop the session run before closing it. Closing does not stop a live process automatically.'
+    });
+    // Surface error on the target session if it is not the selected one.
+    if (selectedSessionId.value !== sessionId) {
+      paneRegistry.markFailed(sessionId, {
+        code: 'INTERNAL_ERROR',
+        message:
+          'Stop the session run before closing it. Closing does not stop a live process automatically.'
+      });
+      bumpPanes();
+    }
+    return;
+  }
+
+  const result = await window.wayterminal.session.close({ sessionId });
+  if (!result.ok) {
+    const error = {
+      code: 'INTERNAL_ERROR' as const,
+      message: result.error.message
+    };
+    if (selectedSessionId.value === sessionId) {
+      failSelected(error);
+    } else {
+      paneRegistry.markFailed(sessionId, error);
+      bumpPanes();
+    }
+    return;
+  }
+
+  paneRegistry.dispose(sessionId);
+  sessionSummaries.value = sessionSummaries.value.filter(
+    (item) => item.session.id !== sessionId
+  );
+
+  if (selectedSessionId.value === sessionId) {
+    const next = sessionSummaries.value[0]?.session ?? null;
+    selectedSessionId.value = next?.id ?? null;
+    if (next !== null) {
+      selectedShellProfileId.value = next.shellProfileId;
+      await nextTick();
+      focusSelectedPane();
+    }
+  }
+  bumpPanes();
+}
+
 function focusTerminal(): void {
   focusSelectedPane();
 }
@@ -955,44 +1007,64 @@ function iconForEntry(entry: ProjectEntry): Component {
         </div>
 
         <div class="session-list">
-          <button
+          <div
             v-for="item in sessionSummaries"
             :key="item.session.id"
             class="session-row"
             :class="{
               active: item.session.id === selectedSessionId
             }"
-            type="button"
-            @click="selectSession(item.session.id)"
           >
-            <PhTerminalWindow
-              class="row-icon"
-              :size="17"
-              weight="regular"
-            />
-            <span class="session-copy">
-              <strong>{{ item.session.title }}</strong>
-              <small>{{ item.session.shellProfileId }}</small>
-            </span>
-            <span class="session-state">
-              <PhSpinnerGap
-                v-if="paneIsBusy(item.session.id)"
-                class="spin"
-                :size="13"
+            <button
+              class="session-row-main"
+              type="button"
+              @click="selectSession(item.session.id)"
+            >
+              <PhTerminalWindow
+                class="row-icon"
+                :size="17"
+                weight="regular"
+              />
+              <span class="session-copy">
+                <strong>{{ item.session.title }}</strong>
+                <small>{{ item.session.shellProfileId }}</small>
+              </span>
+              <span class="session-state">
+                <PhSpinnerGap
+                  v-if="paneIsBusy(item.session.id)"
+                  class="spin"
+                  :size="13"
+                  weight="bold"
+                />
+                <PhCircle
+                  v-else
+                  :class="{
+                    online: paneIsRunning(item.session.id),
+                    failed: paneStatus(item.session.id) === 'failed'
+                  }"
+                  :size="8"
+                  weight="fill"
+                />
+                <code>{{ paneStatus(item.session.id) }}</code>
+              </span>
+            </button>
+            <button
+              class="session-close"
+              type="button"
+              title="Close session"
+              aria-label="Close session"
+              :disabled="
+                paneIsRunning(item.session.id) ||
+                  paneIsBusy(item.session.id)
+              "
+              @click.stop="closeSessionTab(item.session.id)"
+            >
+              <PhX
+                :size="14"
                 weight="bold"
               />
-              <PhCircle
-                v-else
-                :class="{
-                  online: paneIsRunning(item.session.id),
-                  failed: paneStatus(item.session.id) === 'failed'
-                }"
-                :size="8"
-                weight="fill"
-              />
-              <code>{{ paneStatus(item.session.id) }}</code>
-            </span>
-          </button>
+            </button>
+          </div>
           <button
             class="text-button"
             type="button"

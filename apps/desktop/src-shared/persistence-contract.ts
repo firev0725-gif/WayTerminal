@@ -10,6 +10,7 @@ export const sessionChannels = {
   create: 'session:create',
   start: 'session:start',
   stop: 'session:stop',
+  close: 'session:close',
   updateShellProfile: 'session:updateShellProfile'
 } as const;
 
@@ -250,6 +251,40 @@ export const sessionStopResultSchema = z.discriminatedUnion('ok', [
 
 export type SessionStopResult = z.infer<typeof sessionStopResultSchema>;
 
+export const sessionCloseRequestSchema = z
+  .object({
+    sessionId: z.uuid()
+  })
+  .strict();
+
+export type SessionCloseRequest = z.infer<typeof sessionCloseRequestSchema>;
+
+export const sessionCloseResultSchema = z.discriminatedUnion('ok', [
+  z
+    .object({
+      ok: z.literal(true)
+    })
+    .strict(),
+  z
+    .object({
+      ok: z.literal(false),
+      error: z
+        .object({
+          code: z.enum([
+            'INVALID_REQUEST',
+            'UNKNOWN_SESSION',
+            'ACTIVE_RUN_EXISTS',
+            'INTERNAL_ERROR'
+          ]),
+          message: z.string().min(1)
+        })
+        .strict()
+    })
+    .strict()
+]);
+
+export type SessionCloseResult = z.infer<typeof sessionCloseResultSchema>;
+
 export const sessionUpdateShellProfileRequestSchema = z
   .object({
     sessionId: z.uuid(),
@@ -301,6 +336,8 @@ export interface SessionApi {
   create(request: SessionCreateRequest): Promise<SessionCreateResult>;
   start(request: SessionStartRequest): Promise<SessionStartResult>;
   stop(request: SessionStopRequest): Promise<SessionStopResult>;
+  /** Removes the Session and its Run history. Fails if a Run is still active. */
+  close(request: SessionCloseRequest): Promise<SessionCloseResult>;
   updateShellProfile(
     request: SessionUpdateShellProfileRequest
   ): Promise<SessionUpdateShellProfileResult>;

@@ -122,6 +122,7 @@ function createSessionApi(overrides: Partial<SessionApi>): SessionApi {
     create: unexpected,
     start: unexpected,
     stop: unexpected,
+    close: unexpected,
     updateShellProfile: unexpected,
     ...overrides
   };
