@@ -1,0 +1,369 @@
+# WayTerminal 执行交接路线图
+
+状态：规划完成，实现未开始  
+更新日期：2026-07-24
+
+本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
+
+## 1. 当前仓库事实
+
+- 工作目录：`C:\Users\11918\work\WayTerminal`
+- 远端目标：`git@github.com:firev0725-gif/WayTerminal.git`
+- 当前只有规划文档，没有应用代码
+- 当前没有本地 `.git`
+- 当前没有 `.codegraph`
+- 当前没有 `package.json`、pnpm workspace 或 lockfile
+- 不得把“文档存在”误报为任何功能已经完成
+- 未经当次任务明确授权，不得 push、创建 PR、发布安装包或修改远端
+
+## 2. 执行前阅读顺序
+
+执行模型必须按顺序阅读：
+
+1. `AGENTS.md`
+2. 本文
+3. `agent-terminal-implementation-plan.md`
+4. `CONTEXT.md`
+5. 与当前 Work Package 相关的 `docs/adr/*.md`
+6. 开始 Agent Adapter 前阅读 `docs/research/agent-status-integration-survey.md`
+
+如果实现需要改变已经锁定的产品或架构方向，先停止编码，更新实施方案、`CONTEXT.md`、`AGENTS.md` 和相应 ADR，再继续。
+
+## 3. 不可越过的约束
+
+- Windows-first；正式目标为 Windows 11 x64，当前 Windows 10 22H2 x64 是尽力兼容门禁
+- Electron + Vue 3 + TypeScript + Vite + Pinia + xterm.js + node-pty
+- Session 是持久工作槽位；Run 是一次 PTY 生命周期
+- 不解析 PTY 文本、ANSI、静默时间或退出码来推断 Agent 状态
+- Agent Status 使用 Activity、Attention、Integration Health 三轴和显式 capabilities
+- Adapter 顺序固定为 Grok Build → Codex → OpenCode → Pi
+- Claude Code V1 仅作为普通终端命令
+- 应用启动不自动创建 Run
+- V1 不做托盘或后台运行
+- 错误必须显式失败并可观察；不得用隐藏 fallback 掩盖失败
+- 大规模或实验性工作必须在功能分支进行
+
+## 4. 依赖关系
+
+```text
+WP0 仓库基线
+  ↓
+WP1 单终端纵向切片（硬门禁）
+  ↓
+WP2 Shell 与原生 TUI 兼容
+  ↓
+WP3 Workspace / Session / Run 持久化
+  ↓
+WP4 分屏与布局恢复
+  ↓
+WP5 Composer / Run 状态 / 未读 / 通知
+  ↓
+WP6 Adapter 基础设施与三轴状态
+  ↓
+WP7 Grok Build + 精确 Resume
+  ↓
+WP8 Codex
+  ↓
+WP9 OpenCode
+  ↓
+WP10 Pi
+  ↓
+WP11 Windows 打包与发布门禁
+```
+
+任何 Work Package 未通过验收，不得把其下游任务标记为开始或完成。
+
+## 5. Work Package 0：仓库基线
+
+目标：建立可追踪但不包含产品代码的基线。
+
+执行：
+
+1. 确认远端仍是预期仓库，且没有需要保留的远端提交
+2. `git init -b main`
+3. 配置 `origin`
+4. 提交当前规划文档，提交信息建议：`docs: define WayTerminal v1 architecture`
+5. 创建 `feat/terminal-vertical-slice`
+6. 在功能分支上开始脚手架
+
+验收：
+
+- `git status` 干净
+- `main` 只包含规划基线
+- 当前分支是 `feat/terminal-vertical-slice`
+- 没有未经授权的远端写入
+
+停止条件：
+
+- 远端不是空仓库或出现未知历史
+- 工作区出现不属于本计划的未解释改动
+- 无法确认远端身份
+
+出现任一条件时停止并报告，不得强推、reset 或覆盖。
+
+## 6. Work Package 1：单终端纵向切片
+
+这是硬门禁。只实现一个可继续演进的 PowerShell 7 终端，不实现产品外围功能。
+
+### 范围
+
+- pnpm workspace
+- `apps/desktop`
+- Electron Main、Preload、Vue Renderer
+- xterm.js → Typed IPC → node-pty
+- 默认启动 `pwsh.exe`
+- 输入、输出、Resize、Ctrl+C
+- PTY 创建失败的明确 UI
+- 窗口关闭时清理完整进程树
+- PTY 创建、写入、Resize、退出、清理和 IPC 失败的结构化日志
+
+### 明确禁止
+
+- SQLite、Workspace、Session 列表
+- 分屏
+- WSL
+- Grok、Codex、OpenCode 或 Pi Adapter
+- Agent Status
+- Prompt Composer
+- 安装包
+- 为以后可能需要而提前抽取 `packages/*`
+
+### 建议内部边界
+
+```text
+Renderer TerminalPane
+  ↕ narrow preload API
+Typed IPC handlers
+  ↕ validated request/event contracts
+PtyManager
+  ↕
+node-pty / pwsh.exe
+```
+
+- Renderer 不得直接获得 Node 或 Electron 全量能力
+- `contextIsolation` 必须开启，`nodeIntegration` 必须关闭
+- IPC payload 在边界校验；未知 PTY ID、非法尺寸和非法状态转换立即报错
+- 每个关键日志至少带 `runId`、操作、阶段、耗时和错误链；不得记录终端内容或凭证
+- 进程清理必须验证子进程树，不以“调用过 kill”代替“确认已退出”
+
+### 自动化验收
+
+执行模型应提供统一脚本，并确保至少通过：
+
+```text
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+必须覆盖：
+
+- spawn 成功与 spawn 失败
+- 输入写入和输出转发
+- Resize 合法值及非法值
+- 重复关闭和未知 ID
+- PTY 退出只发布一次
+- IPC handler 抛错能到达 Renderer 错误 UI
+- 关闭窗口后测试子进程树不再存活
+
+### 手工验收
+
+```text
+1. pnpm dev 打开 Electron
+2. 自动显示一个 pwsh.exe 终端
+3. cd、dir、git、node、java 可执行
+4. 中英文输入不丢失、不重复
+5. 窗口连续缩放后行列正确
+6. Ctrl+C 能中断一个持续运行的前台命令
+7. PTY 启动失败时 UI 显示根因
+8. 关闭窗口后没有残留测试进程
+9. 日志能按 runId 还原创建到清理的完整路径
+```
+
+交付证据：
+
+- 自动化命令及结果
+- 手工验收记录
+- 失败路径日志样例，移除敏感信息
+- 对应源文件和测试文件列表
+
+只有以上全部通过，才能开始 WP2。
+
+## 7. Work Package 2：Shell 与原生 TUI 兼容
+
+范围：
+
+- Shell Profile：PowerShell 7、Windows PowerShell、CMD、WSL Ubuntu
+- CWD、环境变量、参数和可执行文件检测
+- 复制粘贴、中文路径、中文输入、大量输出
+- Vim、tmux、top/htop
+- Grok Build、Codex、OpenCode、Pi 只做原生 TUI 兼容测试，不接入结构化状态
+
+验收：
+
+- 不丢字符、不重复字符
+- Resize 后 TUI 不错位
+- Shell 或 CLI 不存在时显示精确诊断
+- 任一 CLI 失败不影响普通终端
+- 兼容性结果记录版本、平台和复现命令
+
+## 8. Work Package 3：Workspace、Session、Run 与持久化
+
+范围：
+
+- better-sqlite3 初始化和显式 schema migration
+- Workspace、Session、Run repositories
+- 一个 Session 同时最多一个活跃 Run
+- 停止 Run 不删除 Session
+- `starting / running / stopping / exited / failed / interrupted`
+- 启动事务把没有可靠终态的旧 Run 标记为 `interrupted`
+- 应用启动只 hydrate 元数据，不创建任何进程
+
+验收：
+
+- migration 失败时应用明确失败并保留诊断，不自动重建或丢库
+- 重启后 Workspace 和 Session 存在，所有 Session 初始未运行
+- Run 历史含时间、退出信息和停止原因
+- 不持久化终端全文、凭证或陈旧 Agent Status 作为当前事实
+
+## 9. Work Package 4：分屏和布局
+
+范围：
+
+- Split Tree
+- 水平/垂直分屏
+- 二分屏和四分屏
+- 比例调整、关闭 Pane、激活 Pane
+- 持久化和恢复布局
+
+验收：
+
+- 布局只引用持久 Session，不引用短暂 Run
+- 重启后布局一致但不自动启动进程
+- 输入和 Composer 目标始终是当前激活 Pane
+
+## 10. Work Package 5：交互状态层
+
+范围：
+
+- Prompt Composer、草稿和历史
+- Run State 展示
+- 未读状态
+- 通知服务基础
+- 应用退出确认与活跃 Run 有界清理
+
+验收：
+
+- 长 Prompt 完整发送到唯一激活 Pane
+- 非零退出码只显示为 Run 诊断
+- PTY 输出、静默或退出不生成 Agent 完成通知
+- 有活跃 Run 时关闭窗口必须确认
+- 清理失败中止正常退出并显示、记录仍存活 PID
+
+## 11. Work Package 6：Adapter 基础设施
+
+在此之前不得实现任何 Agent 专属 Adapter。
+
+范围：
+
+- Adapter Registry
+- `prepareLaunch`、`observe`、`dispose`
+- capabilities 和版本兼容检查
+- Activity、Attention、Integration Health Store
+- 事件去重、顺序校验、Run/Agent Session 关联
+- 断连、缺失、乱序、重复和不兼容版本契约测试
+
+验收：
+
+- 状态事实只来自官方结构化协议
+- capability 缺失与集成故障可区分
+- Adapter 失效时受影响状态为 `unknown`，基础 PTY 继续
+- `turn_finished` 不显示成业务任务成功
+- 来源、版本、最后事件和降级原因可追踪
+
+## 12. Work Package 7：Grok Build
+
+必须首先阅读 ADR-0006、ADR-0007 和 Agent 状态调研。
+
+范围：
+
+- 检测 Grok 版本及 `--plugin-dir`/Hook 契约
+- 随应用发布只读 observer plugin
+- 每个 Run 注入 `--plugin-dir`
+- 不写用户或项目 Grok 配置
+- Run 级本地旁路、随机令牌、事件关联和清理
+- `UserPromptSubmit → working`
+- `Stop → turn_finished`
+- `StopFailure → turn_finished + lastError`
+- Attention capability 为 false，UI 显示 `unknown`
+- 首次 `--session-id <uuid>`
+- 后续精确 `--resume <uuid>`
+- 显式“新建 Grok 对话”
+
+验收：
+
+- 用户已有 Hooks、插件和权限规则不被修改或禁用
+- 令牌、Run ID 或 Grok sessionId 不匹配的事件被拒绝并记录
+- 不依赖未公开 Dashboard/leader socket
+- 不使用裸 `--resume` 或 `-c`
+- 精确 Resume 失败时不静默新建
+- observer 失败会显式降级，但 Grok TUI 和普通终端仍可运行
+
+## 13. Work Package 8–10：其余 Adapter
+
+顺序不可调整：
+
+1. Codex：稳定 Hooks；Activity 和 Approval Attention
+2. OpenCode：固定 loopback 端口的原生 TUI + `/event` SSE；Activity、Approval、Input
+3. Pi：`pi -e <bridge>`；`agent_start` 和 `agent_settled`，Attention 保持不可观测
+
+每个 Adapter 单独交付、单独契约测试、单独记录支持版本。前一个未验收，不开始下一个。Codex app-server、Grok ACP 和 Pi RPC 不进入 V1。
+
+## 14. Work Package 11：Windows 打包
+
+范围：
+
+- Windows 11 x64 正式目标
+- 当前 Windows 10 22H2 x64 尽力兼容验证
+- node-pty 与 better-sqlite3 原生模块打包
+- 内置 Grok observer plugin 资源
+- 安装、升级、卸载和日志位置
+
+验收：
+
+- 干净环境可安装和启动
+- 开发版与打包版的 PTY、Preload 和插件资源行为一致
+- 卸载不删除用户项目或 Grok 配置
+- 打包失败不得通过复制开发环境二进制等临时补丁掩盖
+
+## 15. 每个 Work Package 的完成定义
+
+只有同时满足以下条件才能标记完成：
+
+- 范围内实现和测试完成
+- lint、typecheck、test、build 全部通过
+- 手工门禁有可复现记录
+- 错误路径有结构化日志
+- 没有吞错、隐藏 fallback 或已知残留进程
+- 没有夹带下游功能
+- 相关文档和 ADR 与代码一致
+- 工作树没有无法解释的改动
+
+接手模型不得仅凭“应用能打开”或“happy path 跑通”宣布完成。
+
+## 16. 给第一个执行模型的任务文本
+
+```text
+阅读 AGENTS.md、docs/implementation/execution-roadmap.md、
+agent-terminal-implementation-plan.md、CONTEXT.md 和 ADR-0001/0002/0008/0009。
+
+只执行 WP0 和 WP1：建立规划基线与 feat/terminal-vertical-slice，
+实现一个可演进的 PowerShell 7 单终端纵向切片。不得实现 Workspace、
+SQLite、分屏、WSL、Agent Adapter、Agent Status 或 Prompt Composer。
+
+完成后运行 lint、typecheck、test、build 和手工门禁，提交证据。
+发现远端非空、未知工作区改动、原生模块构建失败或进程树无法确认清理时，
+停止并报告根因，不得隐藏 fallback、强推或绕过测试。
+未经明确授权不得 push 或创建 PR。
+```

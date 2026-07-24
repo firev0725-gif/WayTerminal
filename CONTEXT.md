@@ -1,0 +1,49 @@
+# WayTerminal
+
+WayTerminal 管理本地终端型 Coding Agent 的工作槽位及其执行生命周期，使用户能够在多个项目和任务之间持续定位工作上下文。
+
+## Language
+
+**Session**:
+Workspace 中由用户命名并持久保留的工作槽位；即使应用重启或其当前执行结束，身份仍然不变。
+_Avoid_: TerminalSession、PTY Session、终端进程
+
+**Run**:
+Session 的一次执行生命周期，从发起终端进程创建开始，到该进程退出或被停止为止；V1 中一个 Session 同时最多有一个活跃 Run。
+_Avoid_: Session、PTY Session
+
+**Run State**:
+Run 自身的执行生命周期状态，与其中运行的 Coding Agent 是否完成当前工作无关。
+_Avoid_: Agent Status、Session Status
+
+**Interrupted Run**:
+应用启动时发现没有可靠终态、且当前版本无法重新附着的旧 Run；只说明上次生命周期记录不完整，不等同于正常退出、失败或 Agent Turn 完成。
+_Avoid_: exited、failed、turn_finished、假造退出码
+
+**Agent Activity**:
+由健康、可信的结构化事件源确认的当前 Turn 生命周期，取值为 `unknown`、`working` 或 `turn_finished`；`working` 只表示 Turn 尚未结束，可能同时正在等待用户操作，`turn_finished` 也不表示业务任务成功。
+_Avoid_: Agent State、Run State、completed、idle
+
+**Agent Attention**:
+由结构化事件确认的用户介入需求，取值为 `unknown`、`none`、`approval_required` 或 `input_required`；Adapter 不具备相应事件能力时必须为 `unknown`，不能把“不支持观测”写成 `none`。
+_Avoid_: waiting、根据终端提示文案猜测的审批状态
+
+**Agent Integration Health**:
+Agent Adapter 及其结构化事件源的健康度，取值为 `healthy`、`degraded` 或 `unavailable`；它描述集成链路，不描述 Agent Turn 或 PTY 进程是否成功。
+_Avoid_: Agent Error、Run State
+
+**Agent Status Snapshot**:
+面向 UI 的聚合读模型，由 Agent Activity、Agent Attention、Agent Integration Health、Adapter capabilities、来源版本和最后观测时间组成；它不是单一状态枚举。
+_Avoid_: Agent State、Session Status、PTY Status、根据终端输出猜测的状态
+
+**First-class Agent Adapter**:
+V1 明确支持的结构化 Agent 集成，必须具备版本检测、capabilities、Integration Health、结构化事件契约测试和事件源失效时的显式降级；它不表示每个 Agent 都能观测相同状态轴。V1 范围固定为 Codex、OpenCode、Pi 和 Grok Build。
+_Avoid_: 功能完全对齐、通过终端文本猜测状态、把普通 CLI 启动等同于一等集成
+
+**Agent Observation Bridge**:
+由 First-class Agent Adapter 为单个 Run 建立的本地结构化事件旁路；它必须能把事件绑定到明确的 Run 和 Agent Session，并与 PTY 输出通道完全分离。Grok Build V1 通过每次启动注入的内置插件连接该旁路。
+_Avoid_: PTY 文本解析、全局监控、修改用户或项目 Agent 配置
+
+**Agent Conversation Binding**:
+WayTerminal Session 与目标 Agent 原生对话 ID 之间的持久关联；它用于在新的 Run 中精确恢复同一段对话，不表示旧 PTY 进程仍然存活。Grok Build V1 首次运行使用 WayTerminal 生成的 UUID，后续只按该 UUID 恢复。
+_Avoid_: Run ID、根据 CWD 选择最近对话、把 Resume 描述成进程恢复
