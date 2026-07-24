@@ -1,0 +1,24 @@
+import { contextBridge, ipcRenderer } from 'electron';
+
+import {
+  createTerminalApi,
+  type IpcRendererBoundary
+} from './terminal-api';
+
+const ipcRendererBoundary: IpcRendererBoundary = {
+  invoke: async (channel, payload) =>
+    await ipcRenderer.invoke(channel, payload),
+  on: (channel, listener) => {
+    ipcRenderer.on(channel, listener);
+  },
+  removeListener: (channel, listener) => {
+    ipcRenderer.removeListener(channel, listener);
+  }
+};
+
+contextBridge.exposeInMainWorld(
+  'wayterminal',
+  Object.freeze({
+    terminal: Object.freeze(createTerminalApi(ipcRendererBoundary))
+  })
+);

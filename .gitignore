@@ -1,0 +1,10 @@
+node_modules/
+out/
+dist/
+coverage/
+*.log
+*.tsbuildinfo
+.vite/
+.electron-vite/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,227 @@
+:root {
+  color-scheme: dark;
+  font-family:
+    Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", sans-serif;
+  color: #dce3ec;
+  background: #07090d;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 15% -10%, #163528 0, transparent 35%),
+    #07090d;
+}
+
+button {
+  font: inherit;
+}
+
+.app-shell {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 14px;
+  width: 100%;
+  height: 100%;
+  padding: 18px;
+}
+
+.topbar,
+.run-state,
+.brand-lockup,
+footer {
+  display: flex;
+  align-items: center;
+}
+
+.topbar {
+  justify-content: space-between;
+  min-height: 46px;
+}
+
+.brand-lockup {
+  gap: 12px;
+}
+
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid #2b5b46;
+  border-radius: 11px;
+  color: #8be7b1;
+  background: linear-gradient(145deg, #163425, #0b1812);
+  box-shadow: inset 0 1px #ffffff12;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-weight: 700;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+h1 {
+  color: #f6f9fc;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+
+.brand-lockup p,
+.terminal-meta,
+footer {
+  color: #788390;
+  font-size: 12px;
+}
+
+.run-state {
+  gap: 9px;
+  color: #a8b1bc;
+  font-size: 13px;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #68727f;
+  box-shadow: 0 0 0 4px #68727f16;
+}
+
+.status-dot.active {
+  background: #75d8a3;
+  box-shadow: 0 0 0 4px #75d8a31a;
+}
+
+.status-dot.failed {
+  background: #ff7b86;
+  box-shadow: 0 0 0 4px #ff7b861a;
+}
+
+.quiet-button,
+.error-panel button {
+  border: 1px solid #39434f;
+  border-radius: 7px;
+  color: #dce3ec;
+  background: #151a21;
+  cursor: pointer;
+}
+
+.quiet-button {
+  padding: 5px 10px;
+}
+
+.quiet-button:hover,
+.error-panel button:hover {
+  border-color: #75d8a3;
+}
+
+.terminal-card {
+  position: relative;
+  display: grid;
+  grid-template-rows: 36px minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid #232a33;
+  border-radius: 12px;
+  background: #0a0d12;
+  box-shadow:
+    0 24px 80px #00000066,
+    inset 0 1px #ffffff0a;
+}
+
+.terminal-chrome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  border-bottom: 1px solid #1e252d;
+  color: #b9c2cc;
+  background: #10141a;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.terminal-host {
+  min-width: 0;
+  min-height: 0;
+  padding: 10px 12px 8px;
+}
+
+.terminal-host .xterm {
+  height: 100%;
+}
+
+.error-panel {
+  position: absolute;
+  inset: auto 20px 20px 20px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 18px;
+  border: 1px solid #793d44;
+  border-radius: 10px;
+  background: #251319f2;
+  box-shadow: 0 14px 44px #00000080;
+}
+
+.error-panel h2 {
+  margin: 2px 0 5px;
+  color: #fff4f5;
+  font-size: 15px;
+}
+
+.error-panel p {
+  color: #d9aeb3;
+  font-size: 13px;
+}
+
+.error-panel .error-code {
+  color: #ff8e98;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.error-panel button {
+  flex: 0 0 auto;
+  padding: 8px 14px;
+  border-color: #a6525b;
+  background: #3a1b21;
+}
+
+footer {
+  justify-content: space-between;
+  min-height: 18px;
+  padding: 0 2px;
+}
+
+@media (max-width: 760px) {
+  .app-shell {
+    padding: 12px;
+  }
+
+  footer span:last-child,
+  .terminal-meta {
+    display: none;
+  }
+}

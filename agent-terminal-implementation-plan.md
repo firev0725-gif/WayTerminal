@@ -4,6 +4,8 @@
 >
 > 执行模型从 [`docs/implementation/execution-roadmap.md`](docs/implementation/execution-roadmap.md) 开始；本文保存完整设计依据。
 
+实施状态（2026-07-24）：WP0 和 WP1 已完成并验证；结果与已知环境条件见 [`docs/implementation/wp1-validation.md`](docs/implementation/wp1-validation.md)。WP2 及后续工作尚未开始。
+
 ---
 
 ## 1. 项目定位

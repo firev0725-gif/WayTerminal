@@ -39,6 +39,10 @@
 ## Current Status
 
 - Planning is complete.
-- Application implementation has not started.
-- The repository currently contains documentation only and has not been initialized as a local Git repository.
-- Start with Work Package 0 in the executor handoff; do not skip the single-terminal gate.
+- Work Package 0 is complete locally: `main` contains planning commit `ec4ea4d`, `origin` points to `git@github.com:firev0725-gif/WayTerminal.git`, and no remote write has occurred.
+- Work Package 1 is implemented and validated on `feat/terminal-vertical-slice`.
+- The current application is a single PowerShell 7 vertical slice through xterm.js, a sandboxed narrow Preload API, validated Typed IPC, and node-pty.
+- `pnpm lint`, `pnpm typecheck`, `pnpm test` (21 tests), and `pnpm build` pass. Manual runtime evidence is recorded in `docs/implementation/wp1-validation.md`.
+- The WP1 harness temporarily starts its sole PowerShell Run on mount to exercise the hard gate. This exception ends when persistent Session/Run UI is introduced; ADR-0008 remains the product behavior.
+- Work Package 2 and all Workspace, persistence, split, WSL, and Agent Adapter work have not started.
+- Do not start downstream work without treating the WP1 implementation and validation record as the new baseline.

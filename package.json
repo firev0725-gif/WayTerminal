@@ -1,0 +1,29 @@
+{
+  "name": "wayterminal",
+  "version": "0.0.0",
+  "private": true,
+  "packageManager": "pnpm@11.10.0",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @wayterminal/desktop dev",
+    "build": "pnpm --filter @wayterminal/desktop build",
+    "lint": "eslint .",
+    "typecheck": "pnpm --filter @wayterminal/desktop typecheck",
+    "test": "vitest run --config vitest.config.ts",
+    "test:watch": "vitest --config vitest.config.ts"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.13.3",
+    "@vitest/coverage-v8": "4.1.10",
+    "eslint": "10.7.0",
+    "eslint-plugin-vue": "10.10.0",
+    "globals": "17.7.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.65.0",
+    "vitest": "4.1.10",
+    "vue-eslint-parser": "10.4.1"
+  }
+}
