@@ -1,6 +1,6 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0、WP1 已完成并验证；WP2 未开始
+状态：WP0、WP1 已完成并验证；OTTY shell 设计样板已合入 feature 分支；WP2 未开始
 更新日期：2026-07-24
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
@@ -10,11 +10,13 @@
 - 工作目录：`C:\Users\11918\work\WayTerminal`
 - 远端目标：`git@github.com:firev0725-gif/WayTerminal.git`
 - 本地 Git 已初始化；`main` 的规划基线为 `ec4ea4d`
-- 当前实现分支为 `feat/terminal-vertical-slice`
-- `apps/desktop` 已包含通过门禁的单 PowerShell 终端纵向切片
+- 本地血统：`main` (`ec4ea4d`) → `feat/terminal-vertical-slice` (`27910dd`) → `feat/otty-inspired-shell` (`cb247aa`)
+- 当前检出分支为 `feat/otty-inspired-shell`；已 push 至 `origin/feat/otty-inspired-shell`；尚未开 PR
+- 上次同步时远端仅见 `origin/feat/otty-inspired-shell`（未见 `origin/main`）；发 PR 前须明确 base 与远端拓扑
+- `apps/desktop` 已包含通过门禁的单 PowerShell 终端纵向切片，外加 OTTY 风格三栏 UI 脚手架（无持久 Session / Workspace / 文件系统 provider）
 - 当前没有 `.codegraph`
 - 已建立 pnpm workspace、锁文件、Electron/Vue/TypeScript 构建和测试入口
-- WP1 的证据以 `docs/implementation/wp1-validation.md` 为准；不得把它扩大解释为下游功能已完成
+- WP1 的证据以 `docs/implementation/wp1-validation.md` 为准；OTTY 视觉与交互证据见 `design-qa.md`；二者均不得扩大解释为下游功能已完成
 - 未经当次任务明确授权，不得 push、创建 PR、发布安装包或修改远端
 
 ## 2. 执行前阅读顺序
@@ -76,7 +78,7 @@ WP11 Windows 打包与发布门禁
 
 ## 5. Work Package 0：仓库基线
 
-完成记录：2026-07-24 本地完成。`main` 规划提交为 `ec4ea4d`，实现位于 `feat/terminal-vertical-slice`，远端未写入。
+完成记录：2026-07-24 本地完成。`main` 规划提交为 `ec4ea4d`；实现位于 `feat/terminal-vertical-slice` 及后续 `feat/otty-inspired-shell`。`feat/otty-inspired-shell` 已 push；`main` / WP1 分支的远端拓扑仍待显式决策。
 
 目标：建立可追踪但不包含产品代码的基线。
 
