@@ -495,10 +495,17 @@ function patchSession(next: SessionDto): void {
   );
 }
 
-function selectSession(sessionId: string): void {
-  if (isRunning.value || isBusy.value) {
+async function selectSession(sessionId: string): Promise<void> {
+  if (sessionId === selectedSessionId.value) {
+    terminal.focus();
     return;
   }
+
+  // Single visible pane: stop the live Run before switching focus.
+  if (isRunning.value || isBusy.value) {
+    await stopTerminal();
+  }
+
   selectedSessionId.value = sessionId;
   const selected = sessionSummaries.value.find(
     (item) => item.session.id === sessionId
@@ -506,6 +513,8 @@ function selectSession(sessionId: string): void {
   if (selected !== undefined) {
     selectedShellProfileId.value = selected.session.shellProfileId;
   }
+  // A different Session is a fresh pane — show Start, not Restart.
+  prepareIdlePane();
   terminal.focus();
 }
 
@@ -514,6 +523,15 @@ async function stopTerminal(): Promise<void> {
     return;
   }
   await session.stopForSession(selectedSessionId.value);
+}
+
+/** Clear exited/failed pane state when focusing a Session that is not live. */
+function prepareIdlePane(): void {
+  if (isRunning.value || isBusy.value) {
+    return;
+  }
+  session.resetToIdle();
+  terminal.reset();
 }
 
 function handleTerminalKeyEvent(event: KeyboardEvent): boolean {
@@ -612,6 +630,11 @@ async function createSessionTab(): Promise<void> {
   if (!bootstrapReady.value || workspace.value === null) {
     return;
   }
+
+  if (isRunning.value || isBusy.value) {
+    await stopTerminal();
+  }
+
   const index = sessionSummaries.value.length + 1;
   const result = await window.wayterminal.session.create({
     title: `Shell ${index}`,
@@ -635,6 +658,9 @@ async function createSessionTab(): Promise<void> {
   ];
   selectedSessionId.value = result.value.id;
   selectedShellProfileId.value = result.value.shellProfileId;
+  // New Session has never run in this pane — always Start, never Restart.
+  prepareIdlePane();
+  terminal.focus();
 }
 
 function focusTerminal(): void {

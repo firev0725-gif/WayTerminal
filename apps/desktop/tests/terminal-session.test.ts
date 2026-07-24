@@ -56,6 +56,42 @@ describe('renderer terminal session', () => {
     });
     session.dispose();
   });
+
+  test('resetToIdle clears exited pane state so a new Session can show Start', async () => {
+    const session = useTerminalSession(
+      createTerminalApi({}),
+      createSessionApi({
+        start: async () => ({
+          ok: true,
+          value: {
+            runId: crypto.randomUUID(),
+            pid: 7,
+            sessionId: crypto.randomUUID()
+          }
+        }),
+        stop: async () => ({ ok: true })
+      })
+    );
+    const sessionId = crypto.randomUUID();
+    await session.startForSession(sessionId, 80, 24);
+    await session.stopForSession(sessionId);
+    expect(session.status.value).toBe('exited');
+
+    session.resetToIdle();
+
+    expect({
+      status: session.status.value,
+      run: session.run.value,
+      exitCode: session.exitCode.value,
+      error: session.error.value
+    }).toEqual({
+      status: 'idle',
+      run: null,
+      exitCode: null,
+      error: null
+    });
+    session.dispose();
+  });
 });
 
 function createTerminalApi(

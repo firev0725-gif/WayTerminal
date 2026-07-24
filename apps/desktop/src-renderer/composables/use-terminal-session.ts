@@ -28,6 +28,8 @@ export interface TerminalSession {
   write(data: string): Promise<void>;
   resize(cols: number, rows: number): Promise<void>;
   stopForSession(sessionId: string): Promise<void>;
+  /** Return the pane to idle without touching persistence (session switch / new tab). */
+  resetToIdle(): void;
   fail(failure: TerminalCommandError): void;
   clearError(): void;
   dispose(): void;
@@ -165,6 +167,22 @@ export function useTerminalSession(
     recordFailure(failure);
   }
 
+  function resetToIdle(): void {
+    if (
+      status.value === 'running' ||
+      status.value === 'starting' ||
+      status.value === 'stopping'
+    ) {
+      throw new Error(
+        `Cannot reset terminal to idle while status is ${status.value}`
+      );
+    }
+    run.value = null;
+    error.value = null;
+    exitCode.value = null;
+    status.value = 'idle';
+  }
+
   function clearError(): void {
     error.value = null;
     if (status.value === 'failed') {
@@ -215,6 +233,7 @@ export function useTerminalSession(
     write,
     resize,
     stopForSession,
+    resetToIdle,
     fail,
     clearError,
     dispose
