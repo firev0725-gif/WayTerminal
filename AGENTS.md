@@ -25,6 +25,7 @@
 - Keep Agent Observation Bridges per-Run, authenticated, correlated, observable, and completely separate from PTY output.
 - Bind each WayTerminal Grok Session to an exact UUID: launch first with `--session-id <uuid>` and later Runs with `--resume <uuid>`. Never use bare `--resume` or `-c`, and never silently replace a failed resume with a new conversation.
 - On app launch, restore metadata and layout only. Never auto-create PTYs or Agent Runs; mark unterminated persisted Runs as `interrupted` without inventing an exit code or Agent completion.
+- A Renderer-only reload is not an app launch. If the same Main process still owns a live PTY, `workspace:bootstrap` must reconcile persistence, Run ownership, and PtyManager state, reattach the Renderer, and preserve the exact Run; any mismatch fails visibly.
 - V1 has no tray/background mode. If active Runs exist on window close, require confirmation, stop them with a bounded graceful phase, then verify full process-tree cleanup; abort normal exit and surface/log any cleanup failure.
 - Claude Code remains usable as a generic terminal command but is excluded from V1 structured status, Resume, and dedicated compatibility scope.
 
@@ -45,6 +46,6 @@
 - Renderer icons use `@phosphor-icons/vue`. Do not replace them with text glyphs, emoji, CSS drawings, or handcrafted SVGs.
 - The WP1 auto-start harness has been removed. ADR-0008 is now enforced: launch initializes persistence and hydrates metadata without creating a PTY or Run.
 - Work Package 2 is implemented and validated: Shell Profiles evidence in `docs/implementation/wp2-validation.md` (on `main`).
-- Work Package 3 is in progress on `feat/wp3-session-persistence`: better-sqlite3 Workspace/Session/Run persistence, one-time startup interruption recovery, ADR-0008 hydrate-only launch, Session-owned PTYs, explicit Start/Stop, correlated events, and typed cleanup failures. Automated gates pass; the manual matrix remains pending (`docs/implementation/wp3-validation.md`).
-- Split layout and Agent Adapter work have not started.
+- Work Package 3 is implemented and validated: better-sqlite3 Workspace/Session/Run persistence, one-time startup interruption recovery, ADR-0008 hydrate-only launch, live Run reattachment after Renderer reload, Session-owned PTYs, explicit Start/Stop, correlated events, and typed cleanup failures. Evidence: `docs/implementation/wp3-validation.md`.
+- Work Package 4 Split Tree and layout persistence is the next gate. Split layout and Agent Adapter work have not started.
 - Do not start WP4+ without treating WP1–WP3 validation records as the baseline.

@@ -16,8 +16,10 @@ import {
   type StructuredLogSink
 } from '../observability/structured-logger';
 import { terminalChannels } from '../../src-shared/terminal-contract';
+import type { TerminalRunRecordDto } from '../../src-shared/persistence-contract';
 
 import type {
+  OwnedRun,
   RunOwnershipRegistry,
   WebContentsBoundary
 } from './run-ownership';
@@ -85,8 +87,9 @@ export class SessionRuntime {
         if (rollingBack) {
           return;
         }
+        const owner = this.ownership.getByRunId(run.id);
         sendEvent(
-          input.sender,
+          owner?.sender ?? input.sender,
           terminalChannels.data,
           { sessionId: session.id, runId: run.id, data },
           run.id,
@@ -308,56 +311,66 @@ export class SessionRuntime {
     }
   }
 
+  attachRenderer(
+    sessionId: string,
+    sender: WebContentsBoundary
+  ): TerminalRunRecordDto | null {
+    const activeState = this.#findReconciledActiveRun(sessionId);
+    if (activeState === null) {
+      return null;
+    }
+    const { run, owner } = activeState;
+    if (
+      run.status !== 'running' &&
+      run.status !== 'stopping'
+    ) {
+      throw new SessionRuntimeError(
+        'INTERNAL_ERROR',
+        `Session ${sessionId} cannot attach Renderer to Run ${run.id} while status is ${run.status}`
+      );
+    }
+    if (run.processId === null) {
+      throw new SessionRuntimeError(
+        'INTERNAL_ERROR',
+        `Session ${sessionId} active Run ${run.id} has no process id`
+      );
+    }
+
+    const previousSenderId = owner.sender.id;
+    owner.sender = sender;
+    this.logSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'info',
+      component: 'session-runtime',
+      event: 'session.run.renderer_attached',
+      runId: run.id,
+      durationMs: undefined,
+      context: {
+        sessionId,
+        previousSenderId,
+        senderId: sender.id,
+        status: run.status,
+        pid: run.processId
+      },
+      error: undefined
+    });
+    return run;
+  }
+
   async stopSession(
     sessionId: string,
     reason = 'renderer-request'
   ): Promise<void> {
     const startedAt = performance.now();
-    this.persistence.getSession(sessionId);
-    const runId = this.ownership.getRunIdForSession(sessionId);
-    const active = this.persistence.findActiveRun(sessionId);
-
-    if (runId === undefined && active === null) {
+    const activeState = this.#findReconciledActiveRun(sessionId);
+    if (activeState === null) {
       throw new SessionRuntimeError(
         'NO_ACTIVE_RUN',
         `Session ${sessionId} has no active run`
       );
     }
-
-    if (runId === undefined && active !== null) {
-      throw new SessionRuntimeError(
-        'INTERNAL_ERROR',
-        `Session ${sessionId} has persisted active Run ${active.id} but no owned PTY`
-      );
-    }
-
-    if (runId !== undefined && active === null) {
-      throw new SessionRuntimeError(
-        'INTERNAL_ERROR',
-        `Session ${sessionId} owns PTY ${runId} but has no persisted active Run`
-      );
-    }
-
-    if (runId === undefined || active === null) {
-      throw new SessionRuntimeError(
-        'INTERNAL_ERROR',
-        `Session ${sessionId} active Run state could not be reconciled`
-      );
-    }
-    if (active.id !== runId) {
-      throw new SessionRuntimeError(
-        'INTERNAL_ERROR',
-        `Session ${sessionId} owns PTY ${runId} but persistence reports active Run ${active.id}`
-      );
-    }
-
-    const owner = this.ownership.getByRunId(runId);
-    if (owner === undefined) {
-      throw new SessionRuntimeError(
-        'INTERNAL_ERROR',
-        `Session ${sessionId} Run ${runId} lost its PTY ownership record`
-      );
-    }
+    const { run: active, owner } = activeState;
+    const runId = active.id;
     if (active.status === 'stopping') {
       if (active.stopReason !== reason) {
         throw new SessionRuntimeError(
@@ -429,6 +442,56 @@ export class SessionRuntime {
         `${this.ptyManager.activeRunCount} PTY run(s) remain after Session shutdown`
       );
     }
+  }
+
+  #findReconciledActiveRun(
+    sessionId: string
+  ): { run: TerminalRunRecordDto; owner: OwnedRun } | null {
+    this.persistence.getSession(sessionId);
+    const runId = this.ownership.getRunIdForSession(sessionId);
+    const active = this.persistence.findActiveRun(sessionId);
+
+    if (runId === undefined && active === null) {
+      return null;
+    }
+    if (runId === undefined && active !== null) {
+      throw new SessionRuntimeError(
+        'INTERNAL_ERROR',
+        `Session ${sessionId} has persisted active Run ${active.id} but no owned PTY`
+      );
+    }
+    if (runId !== undefined && active === null) {
+      throw new SessionRuntimeError(
+        'INTERNAL_ERROR',
+        `Session ${sessionId} owns PTY ${runId} but has no persisted active Run`
+      );
+    }
+    if (runId === undefined || active === null) {
+      throw new SessionRuntimeError(
+        'INTERNAL_ERROR',
+        `Session ${sessionId} active Run state could not be reconciled`
+      );
+    }
+    if (active.id !== runId) {
+      throw new SessionRuntimeError(
+        'INTERNAL_ERROR',
+        `Session ${sessionId} owns PTY ${runId} but persistence reports active Run ${active.id}`
+      );
+    }
+    const owner = this.ownership.getByRunId(runId);
+    if (owner === undefined) {
+      throw new SessionRuntimeError(
+        'INTERNAL_ERROR',
+        `Session ${sessionId} Run ${runId} lost its PTY ownership record`
+      );
+    }
+    if (!this.ptyManager.hasActiveRun(runId)) {
+      throw new SessionRuntimeError(
+        'INTERNAL_ERROR',
+        `Session ${sessionId} owns PTY ${runId} but PtyManager reports no active Run`
+      );
+    }
+    return { run: active, owner };
   }
 
   #releaseOwnership(runId: string): void {

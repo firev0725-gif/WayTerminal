@@ -89,7 +89,10 @@ export const sessionSummarySchema = z
     session: sessionSchema,
     /** Latest run metadata if any; never implies a live process after bootstrap. */
     latestRun: terminalRunRecordSchema.nullable(),
-    /** Always false after bootstrap hydration (ADR-0008). */
+    /**
+     * True only when this Main process still owns and verifies the PTY.
+     * A fresh app launch remains false after ADR-0008 startup interruption.
+     */
     hasActiveRun: z.boolean()
   })
   .strict();

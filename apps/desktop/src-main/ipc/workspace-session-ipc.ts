@@ -76,9 +76,32 @@ export function registerWorkspaceSessionIpcHandlers({
         logSink,
         () => {
           const snapshot = persistence.bootstrap();
+          const sessions = snapshot.sessions.map((summary) => {
+            const liveRun = sessionRuntime.attachRenderer(
+              summary.session.id,
+              event.sender
+            );
+            if (liveRun === null) {
+              return summary;
+            }
+            if (summary.latestRun?.id !== liveRun.id) {
+              throw new SessionRuntimeError(
+                'INTERNAL_ERROR',
+                `Session ${summary.session.id} latest Run ${summary.latestRun?.id ?? 'is missing'}, but Main owns active Run ${liveRun.id}`
+              );
+            }
+            return {
+              ...summary,
+              latestRun: liveRun,
+              hasActiveRun: true
+            };
+          });
           return {
             ok: true as const,
-            value: snapshot
+            value: {
+              ...snapshot,
+              sessions
+            }
           };
         }
       )

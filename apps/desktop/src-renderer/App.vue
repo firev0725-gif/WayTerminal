@@ -45,7 +45,8 @@ import {
 } from '../src-shared/shell-profiles';
 import type {
   ShellProfileSummary,
-  TerminalCommandError
+  TerminalCommandError,
+  TerminalRun
 } from '../src-shared/terminal-contract';
 
 interface ProjectEntry {
@@ -489,11 +490,29 @@ async function bootstrapWorkspace(): Promise<boolean> {
       };
       return false;
     }
-    workspace.value = result.value.workspace;
-    sessionSummaries.value = result.value.sessions;
+    const activeHydrations = result.value.sessions
+      .map(readActivePaneHydration)
+      .filter(
+        (
+          item
+        ): item is {
+          sessionId: string;
+          run: TerminalRun;
+          status: 'running' | 'stopping';
+        } => item !== null
+      );
     for (const item of result.value.sessions) {
       paneRegistry.ensure(item.session.id);
     }
+    for (const hydration of activeHydrations) {
+      paneRegistry.hydrateActive(
+        hydration.sessionId,
+        hydration.run,
+        hydration.status
+      );
+    }
+    workspace.value = result.value.workspace;
+    sessionSummaries.value = result.value.sessions;
     selectedSessionId.value =
       result.value.sessions[0]?.session.id ?? null;
     if (result.value.sessions[0] !== undefined) {
@@ -513,6 +532,55 @@ async function bootstrapWorkspace(): Promise<boolean> {
     };
     return false;
   }
+}
+
+function readActivePaneHydration(
+  summary: SessionSummaryDto
+): {
+  sessionId: string;
+  run: TerminalRun;
+  status: 'running' | 'stopping';
+} | null {
+  const latestRun = summary.latestRun;
+  const latestIsActive =
+    latestRun !== null &&
+    (latestRun.status === 'starting' ||
+      latestRun.status === 'running' ||
+      latestRun.status === 'stopping');
+  if (!summary.hasActiveRun) {
+    if (latestIsActive) {
+      throw new Error(
+        `Session ${summary.session.id} has active Run metadata without a Main-owned PTY`
+      );
+    }
+    return null;
+  }
+  if (latestRun === null) {
+    throw new Error(
+      `Session ${summary.session.id} reports a live PTY without Run metadata`
+    );
+  }
+  if (
+    latestRun.status !== 'running' &&
+    latestRun.status !== 'stopping'
+  ) {
+    throw new Error(
+      `Session ${summary.session.id} reports a live PTY while Run ${latestRun.id} is ${latestRun.status}`
+    );
+  }
+  if (latestRun.processId === null) {
+    throw new Error(
+      `Session ${summary.session.id} live Run ${latestRun.id} has no process id`
+    );
+  }
+  return {
+    sessionId: summary.session.id,
+    run: {
+      runId: latestRun.id,
+      pid: latestRun.processId
+    },
+    status: latestRun.status
+  };
 }
 
 async function loadShellProfiles(): Promise<boolean> {

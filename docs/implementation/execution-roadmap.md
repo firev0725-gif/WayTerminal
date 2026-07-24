@@ -1,6 +1,6 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0–WP2 已在 `main`；WP3 Session 持久化在 `feat/wp3-session-persistence` 实施中（自动化已绿，手工矩阵待填）
+状态：WP0–WP3 已完成并验证；下一门禁为 WP4 Split Tree 与布局恢复
 更新日期：2026-07-24
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
@@ -11,6 +11,7 @@
 - 远端目标：`git@github.com:firev0725-gif/WayTerminal.git`
 - `main` 为默认分支，含 WP1 + OTTY 初版基线（规划提交 `ec4ea4d` 之上）
 - WP2 已在 `feat/wp2-shell-profiles` 完成并验证；设计见 `docs/superpowers/specs/2026-07-24-wp2-shell-profiles-design.md`；证据见 `docs/implementation/wp2-validation.md`
+- WP3 已完成并验证；设计见 `docs/superpowers/specs/2026-07-24-wp3-session-persistence-design.md`；证据见 `docs/implementation/wp3-validation.md`
 - `apps/desktop` 已包含持久 Workspace / Session / Run、Session-owned PTY 生命周期与 OTTY 三栏 UI；文件侧栏仍是无 filesystem provider 的本地脚手架
 - 当前没有 `.codegraph`
 - 已建立 pnpm workspace、锁文件、Electron/Vue/TypeScript 构建和测试入口
@@ -217,6 +218,8 @@ pnpm build
 
 ## 8. Work Package 3：Workspace、Session、Run 与持久化
 
+完成记录：2026-07-24。自动化、真实 Electron、Renderer reload 重连、多 Session 重启、不洁退出与迁移失败矩阵均通过；证据见 `docs/implementation/wp3-validation.md`。
+
 范围：
 
 - better-sqlite3 初始化和显式 schema migration
@@ -231,6 +234,7 @@ pnpm build
 
 - migration 失败时应用明确失败并保留诊断，不自动重建或丢库
 - 重启后 Workspace 和 Session 存在，所有 Session 初始未运行
+- 仅刷新 Renderer 时，Main-owned 活跃 Run 保持同一 Run ID/PID、重新可控且不会重复创建
 - Run 历史含时间、退出信息和停止原因
 - 不持久化终端全文、凭证或陈旧 Agent Status 作为当前事实
 

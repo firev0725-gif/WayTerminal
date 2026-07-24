@@ -209,7 +209,8 @@ export class PersistenceGateway {
       return {
         session,
         latestRun,
-        // ADR-0008: bootstrap never reports live process state.
+        // Persistence alone cannot establish liveness. Workspace IPC overlays
+        // Main-owned PTYs only after SessionRuntime reconciles all three stores.
         hasActiveRun: false
       };
     });

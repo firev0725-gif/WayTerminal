@@ -10,16 +10,13 @@ import {
 
 import { registerTerminalIpcHandlers } from './ipc/terminal-ipc';
 import { registerWorkspaceSessionIpcHandlers } from './ipc/workspace-session-ipc';
+import { reportPersistenceStartupFailure } from './lifecycle/persistence-startup-failure';
 import { ShutdownCoordinator } from './lifecycle/shutdown-coordinator';
 import {
   consoleStructuredLogSink,
   serializeError
 } from './observability/structured-logger';
-import { DatabaseError } from './persistence/database';
-import {
-  PersistenceError,
-  PersistenceGateway
-} from './persistence/persistence-gateway';
+import { PersistenceGateway } from './persistence/persistence-gateway';
 import { PtyManager } from './pty/pty-manager';
 import { RunOwnershipRegistry } from './runtime/run-ownership';
 import { SessionRuntime } from './runtime/session-runtime';
@@ -65,7 +62,7 @@ void app.whenReady().then(() => {
       error: undefined
     });
   } catch (cause) {
-    reportPersistenceStartupFailure(cause);
+    reportPersistenceStartupFailure(cause, dialog);
     app.quit();
     return;
   }
@@ -231,35 +228,5 @@ function reportShutdownFailure(
   dialog.showErrorBox(
     'WayTerminal could not stop the terminal',
     `${error.message}\n\nThe application will remain open so the process can be inspected.`
-  );
-}
-
-function reportPersistenceStartupFailure(cause: unknown): void {
-  const error =
-    cause instanceof DatabaseError || cause instanceof PersistenceError
-      ? cause
-      : new Error(
-          `Failed to initialize persistence: ${
-            cause instanceof Error ? cause.message : String(cause)
-          }`
-        );
-  consoleStructuredLogSink.write({
-    timestamp: new Date().toISOString(),
-    level: 'error',
-    component: 'app-lifecycle',
-    event: 'app.persistence.startup.failed',
-    runId: undefined,
-    durationMs: undefined,
-    context: {
-      code:
-        cause instanceof DatabaseError || cause instanceof PersistenceError
-          ? cause.code
-          : 'DATABASE_OPEN_FAILED'
-    },
-    error: serializeError(error)
-  });
-  dialog.showErrorBox(
-    'WayTerminal could not initialize persistence',
-    `${error.message}\n\nThe application will exit. The database file was not wiped or rebuilt.`
   );
 }

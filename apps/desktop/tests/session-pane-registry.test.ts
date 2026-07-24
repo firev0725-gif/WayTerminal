@@ -51,6 +51,25 @@ describe('SessionPaneRegistry', () => {
     registry.disposeAll();
   });
 
+  test('a Main-owned Run is hydrated after Renderer reload', () => {
+    const registry = new SessionPaneRegistry();
+    const sessionId = crypto.randomUUID();
+    const run = {
+      runId: crypto.randomUUID(),
+      pid: 42
+    };
+
+    registry.hydrateActive(sessionId, run, 'running');
+
+    expect(registry.snapshot(sessionId)).toEqual({
+      status: 'running',
+      run,
+      error: null,
+      exitCode: null
+    });
+    registry.disposeAll();
+  });
+
   test('an operation failure preserves a live Run and makes stop retryable', () => {
     const registry = new SessionPaneRegistry();
     const sessionId = crypto.randomUUID();

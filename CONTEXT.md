@@ -20,6 +20,10 @@ _Avoid_: Agent Status、Session Status
 应用启动时发现没有可靠终态、且当前版本无法重新附着的旧 Run；只说明上次生命周期记录不完整，不等同于正常退出、失败或 Agent Turn 完成。
 _Avoid_: exited、failed、turn_finished、假造退出码
 
+**Renderer Reattachment**:
+Renderer 刷新但 Electron Main 与 PTY 仍存活时，把新 Renderer 重新绑定到同一个 Main-owned Run；绑定前必须核对持久化活跃 Run、Run ownership 与 PtyManager 三者一致。它不会创建新 Run，也不是应用重启后的进程恢复。
+_Avoid_: auto-resume、restart、从数据库 PID 猜测进程仍存活、静默修正不一致
+
 **Agent Activity**:
 由健康、可信的结构化事件源确认的当前 Turn 生命周期，取值为 `unknown`、`working` 或 `turn_finished`；`working` 只表示 Turn 尚未结束，可能同时正在等待用户操作，`turn_finished` 也不表示业务任务成功。
 _Avoid_: Agent State、Run State、completed、idle

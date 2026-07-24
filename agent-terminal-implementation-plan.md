@@ -4,7 +4,7 @@
 >
 > 执行模型从 [`docs/implementation/execution-roadmap.md`](docs/implementation/execution-roadmap.md) 开始；本文保存完整设计依据。
 
-实施状态（2026-07-24）：WP0–WP2 已完成并验证；`main` 含 WP1 + OTTY 初版基线和 WP2 Shell Profiles。WP3（Workspace / Session / Run 持久化）正在 `feat/wp3-session-persistence` 实施，自动化门禁已通过，真实窗口与重启矩阵仍待手工验收；证据见 [`docs/implementation/wp3-validation.md`](docs/implementation/wp3-validation.md)。WP3 验收前不得开始 WP4。
+实施状态（2026-07-24）：WP0–WP3 已完成并验证；`main` 含 WP1 + OTTY 初版基线、WP2 Shell Profiles，以及 WP3 Workspace / Session / Run 持久化。WP3 已通过自动化、真实 Electron、重启、不洁退出与迁移失败矩阵；证据见 [`docs/implementation/wp3-validation.md`](docs/implementation/wp3-validation.md)。下一门禁是 WP4 Split Tree 与布局恢复。
 
 ---
 
@@ -1131,6 +1131,8 @@ Electron 退出后，PTY 子进程通常也会结束。
 应用重启不会把旧进程冒充为仍在运行，也不会自动启动新进程。用户重新启动原 Session 时才创建新的 Run，并保留旧 Run 的退出或中断信息用于诊断。
 
 如果启动时数据库中仍有 `starting`、`running` 或 `stopping` 的旧 Run，说明上次没有记录到可靠终态。启动恢复事务必须把它标记为 `interrupted`，记录 `reason=unclean-shutdown` 和发现时间；不能伪造退出码，也不能因此生成 Agent `turn_finished`。
+
+Renderer-only reload 不执行上述启动恢复事务。如果 Electron Main 仍拥有活动 PTY，Renderer bootstrap 必须对账持久化 Run、Run ownership 与 PtyManager，重新绑定原 Run 和事件发送目标；不得显示为 idle 或创建第二个 Run。
 
 可选路线：
 

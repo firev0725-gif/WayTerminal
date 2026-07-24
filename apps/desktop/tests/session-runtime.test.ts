@@ -182,6 +182,38 @@ describe('SessionRuntime', () => {
     });
   });
 
+  test('Renderer attachment rebinds future PTY events to the current sender', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new FakePtyManager();
+    const originalSender = new FakeWebContents(39);
+    const currentSender = new FakeWebContents(40);
+    const runtime = createRuntime(persistence, pty);
+    const started = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: originalSender
+    });
+
+    const active = runtime.attachRenderer(sessionId, currentSender);
+    pty.emitData('after reload');
+
+    expect(active).toMatchObject({
+      id: started.runId,
+      status: 'running',
+      processId: started.pid
+    });
+    expect(originalSender.messages).toEqual([]);
+    expect(currentSender.messages).toContainEqual({
+      channel: terminalChannels.data,
+      payload: {
+        sessionId,
+        runId: started.runId,
+        data: 'after reload'
+      }
+    });
+  });
+
   test('a PTY that exits inside start remains a successful, already-exited Run', async () => {
     const { persistence, sessionId } = createPersistence();
     const pty = new FakePtyManager();

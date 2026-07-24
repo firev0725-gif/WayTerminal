@@ -17,7 +17,9 @@ import { RunOwnershipRegistry } from '../src-main/runtime/run-ownership';
 import { SessionRuntime } from '../src-main/runtime/session-runtime';
 import {
   sessionChannels,
-  sessionStopResultSchema
+  sessionStopResultSchema,
+  workspaceBootstrapResultSchema,
+  workspaceChannels
 } from '../src-shared/persistence-contract';
 
 const gateways: PersistenceGateway[] = [];
@@ -29,6 +31,117 @@ afterEach(() => {
 });
 
 describe('workspace and Session IPC handlers', () => {
+  test('Renderer reload hydrates a Main-owned active Run instead of presenting an idle Session', async () => {
+    const persistence = new PersistenceGateway({
+      memory: true,
+      defaultWorkspaceCwd: process.cwd(),
+      defaultWorkspaceName: 'WayTerminal'
+    });
+    gateways.push(persistence);
+    const snapshot = persistence.initialize();
+    const pty = new StopTimeoutPty();
+    const ownership = new RunOwnershipRegistry();
+    const runtime = new SessionRuntime(
+      persistence,
+      pty,
+      ownership
+    );
+    const ipcMain = new FakeIpcMain();
+    registerWorkspaceSessionIpcHandlers({
+      ipcMain,
+      persistence,
+      sessionRuntime: runtime
+    });
+    const sender = new FakeWebContents(20);
+    const sessionId = snapshot.sessions[0]!.session.id;
+    const started = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender
+    });
+
+    const result = workspaceBootstrapResultSchema.parse(
+      await ipcMain.invoke(workspaceChannels.bootstrap, sender, {})
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        interruptedRunCount: 0,
+        sessions: [
+          {
+            hasActiveRun: true,
+            latestRun: {
+              id: started.runId,
+              sessionId,
+              status: 'running',
+              processId: started.pid
+            }
+          }
+        ]
+      }
+    });
+  });
+
+  test('Renderer bootstrap fails visibly when persisted and owned active Run state disagree', async () => {
+    const logs: StructuredLogEntry[] = [];
+    const persistence = new PersistenceGateway({
+      memory: true,
+      defaultWorkspaceCwd: process.cwd(),
+      defaultWorkspaceName: 'WayTerminal'
+    });
+    gateways.push(persistence);
+    const snapshot = persistence.initialize();
+    const sessionId = snapshot.sessions[0]!.session.id;
+    const run = persistence.beginRun(sessionId);
+    persistence.markRunRunning(run.id, 4_243);
+    const runtime = new SessionRuntime(
+      persistence,
+      new StopTimeoutPty(),
+      new RunOwnershipRegistry()
+    );
+    const ipcMain = new FakeIpcMain();
+    registerWorkspaceSessionIpcHandlers({
+      ipcMain,
+      persistence,
+      sessionRuntime: runtime,
+      logSink: {
+        write(entry) {
+          logs.push(entry);
+        }
+      }
+    });
+
+    const result = workspaceBootstrapResultSchema.parse(
+      await ipcMain.invoke(
+        workspaceChannels.bootstrap,
+        new FakeWebContents(23),
+        {}
+      )
+    );
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: expect.stringContaining('no owned PTY')
+      }
+    });
+    expect(logs.at(-1)).toMatchObject({
+      level: 'error',
+      component: 'workspace-session-ipc',
+      event: 'ipc.request.failed',
+      error: {
+        name: 'WorkspaceSessionIpcError',
+        cause: {
+          name: 'SessionRuntimeError',
+          message: expect.stringContaining('no owned PTY')
+        }
+      }
+    });
+  });
+
   test('typed domain failures keep their Error identity and cause in logs', async () => {
     const logs: StructuredLogEntry[] = [];
     const persistence = new PersistenceGateway({

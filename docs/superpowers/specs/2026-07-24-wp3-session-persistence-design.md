@@ -1,7 +1,8 @@
 # WP3 Workspace / Session / Run Persistence Design
 
 Date: 2026-07-24  
-Branch: `feat/wp3-session-persistence`
+Status: implemented and validated
+Implementation branch: `feat/wp3-session-persistence`
 
 ## Goal
 
@@ -35,7 +36,9 @@ Deep seam: `PersistenceGateway` (Main-only)
 
 ## IPC
 
-- `workspace:bootstrap` → workspace + sessions + recent run summaries (all idle)
+- `workspace:bootstrap` → workspace + sessions + recent run summaries
+  - fresh Main launch: startup interruption runs once and all Sessions are idle
+  - Renderer-only reload: a Main-owned Run is returned as live only after persistence, ownership, and PtyManager reconcile
 - `session:create`
 - `session:start` `{ sessionId, cols, rows }` → creates Run + PTY
 - `session:stop` `{ sessionId }`

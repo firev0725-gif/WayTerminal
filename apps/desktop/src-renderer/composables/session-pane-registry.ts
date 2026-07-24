@@ -162,6 +162,24 @@ export class SessionPaneRegistry {
     return true;
   }
 
+  hydrateActive(
+    sessionId: string,
+    run: TerminalRun,
+    status: 'running' | 'stopping'
+  ): void {
+    const pane = this.ensure(sessionId);
+    if (pane.status !== 'idle' || pane.run !== null) {
+      throw new Error(
+        `Cannot hydrate Session ${sessionId} while pane status is ${pane.status}`
+      );
+    }
+    pane.status = status;
+    pane.run = run;
+    pane.error = null;
+    pane.exitCode = null;
+    this.#bindRun(sessionId, run.runId);
+  }
+
   markStopping(sessionId: string): void {
     const pane = this.ensure(sessionId);
     if (pane.status !== 'running' || pane.run === null) {
