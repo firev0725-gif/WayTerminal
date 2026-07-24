@@ -27,6 +27,8 @@ export interface StartPtyRequest {
 export interface PtyRun {
   id: string;
   pid: number;
+  unsubscribeData(): void;
+  unsubscribeExit(): void;
 }
 
 export interface PtyExitEvent {
@@ -55,8 +57,13 @@ export class PtyManagerError extends Error {
   }
 }
 
-type DataListener = (chunk: string) => void;
-type ExitListener = (event: PtyExitEvent) => void;
+export type DataListener = (chunk: string) => void;
+export type ExitListener = (event: PtyExitEvent) => void;
+
+export interface StartPtyListeners {
+  onData?: DataListener;
+  onExit?: ExitListener;
+}
 
 interface ActivePty {
   process: IPty;
@@ -79,7 +86,14 @@ export class PtyManager {
     return this.#activePtys.size;
   }
 
-  start(request: StartPtyRequest): PtyRun {
+  hasActiveRun(runId: string): boolean {
+    return this.#activePtys.has(runId);
+  }
+
+  start(
+    request: StartPtyRequest,
+    listeners: StartPtyListeners = {}
+  ): PtyRun {
     const id = request.id ?? randomUUID();
     const startedAt = performance.now();
     try {
@@ -100,8 +114,12 @@ export class PtyManager {
       throw cause;
     }
 
-    const dataListeners = new Set<DataListener>();
-    const exitListeners = new Set<ExitListener>();
+    const dataListeners = new Set<DataListener>(
+      listeners.onData === undefined ? [] : [listeners.onData]
+    );
+    const exitListeners = new Set<ExitListener>(
+      listeners.onExit === undefined ? [] : [listeners.onExit]
+    );
     let resolveExit: () => void = () => undefined;
     const exitPromise = new Promise<void>((resolve) => {
       resolveExit = resolve;
@@ -149,9 +167,20 @@ export class PtyManager {
       exited: false
     };
 
+    this.#activePtys.set(id, activePty);
     process.onData((chunk) => {
       for (const listener of dataListeners) {
-        listener(chunk);
+        try {
+          listener(chunk);
+        } catch (cause) {
+          this.#logFailure(
+            'pty.listener.failed',
+            id,
+            performance.now(),
+            { listenerType: 'data' },
+            cause
+          );
+        }
       }
     });
 
@@ -180,7 +209,17 @@ export class PtyManager {
         error: undefined
       });
       for (const listener of exitListeners) {
-        listener(event);
+        try {
+          listener(event);
+        } catch (cause) {
+          this.#logFailure(
+            'pty.listener.failed',
+            id,
+            performance.now(),
+            { listenerType: 'exit' },
+            cause
+          );
+        }
       }
       this.#activePtys.delete(id);
       dataListeners.clear();
@@ -188,7 +227,6 @@ export class PtyManager {
       resolveExit();
     });
 
-    this.#activePtys.set(id, activePty);
     this.logSink.write({
       timestamp: new Date().toISOString(),
       level: 'info',
@@ -208,7 +246,17 @@ export class PtyManager {
 
     return {
       id,
-      pid: process.pid
+      pid: process.pid,
+      unsubscribeData: () => {
+        if (listeners.onData !== undefined) {
+          dataListeners.delete(listeners.onData);
+        }
+      },
+      unsubscribeExit: () => {
+        if (listeners.onExit !== undefined) {
+          exitListeners.delete(listeners.onExit);
+        }
+      }
     };
   }
 

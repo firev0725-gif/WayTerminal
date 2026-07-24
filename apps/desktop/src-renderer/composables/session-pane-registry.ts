@@ -55,6 +55,11 @@ const terminalTheme = {
 export class SessionPaneRegistry {
   readonly #panes = new Map<string, SessionPane>();
   readonly #runToSession = new Map<string, string>();
+  readonly #earlyExits = new Map<
+    string,
+    { sessionId: string; exitCode: number }
+  >();
+  readonly #confirmedStops = new Map<string, string>();
 
   ensure(sessionId: string): SessionPane {
     const existing = this.#panes.get(sessionId);
@@ -95,22 +100,6 @@ export class SessionPaneRegistry {
     return this.#panes.get(sessionId);
   }
 
-  getByRunId(runId: string): SessionPane | undefined {
-    const sessionId = this.#runToSession.get(runId);
-    if (sessionId === undefined) {
-      return undefined;
-    }
-    return this.#panes.get(sessionId);
-  }
-
-  bindRun(sessionId: string, runId: string): void {
-    this.#runToSession.set(runId, sessionId);
-  }
-
-  unbindRun(runId: string): void {
-    this.#runToSession.delete(runId);
-  }
-
   openIfNeeded(sessionId: string, host: HTMLElement): SessionPane {
     const pane = this.ensure(sessionId);
     if (!pane.opened) {
@@ -129,70 +118,114 @@ export class SessionPaneRegistry {
     return { cols: pane.terminal.cols, rows: pane.terminal.rows };
   }
 
-  setStatus(sessionId: string, status: PaneStatus): void {
-    const pane = this.ensure(sessionId);
-    pane.status = status;
-  }
-
-  setRun(sessionId: string, run: TerminalRun | null): void {
-    const pane = this.ensure(sessionId);
-    pane.run = run;
-    if (run !== null) {
-      this.bindRun(sessionId, run.runId);
-    }
-  }
-
-  setError(
-    sessionId: string,
-    error: TerminalCommandError | null
-  ): void {
-    const pane = this.ensure(sessionId);
-    pane.error = error;
-  }
-
-  setExitCode(sessionId: string, exitCode: number | null): void {
-    const pane = this.ensure(sessionId);
-    pane.exitCode = exitCode;
-  }
-
   markStarting(sessionId: string): void {
     const pane = this.ensure(sessionId);
+    if (
+      pane.status === 'starting' ||
+      pane.status === 'running' ||
+      pane.status === 'stopping' ||
+      pane.run !== null
+    ) {
+      throw new Error(
+        `Cannot start Session ${sessionId} while pane status is ${pane.status}`
+      );
+    }
     pane.status = 'starting';
     pane.error = null;
     pane.exitCode = null;
   }
 
-  markRunning(sessionId: string, run: TerminalRun): void {
+  markRunning(sessionId: string, run: TerminalRun): boolean {
     const pane = this.ensure(sessionId);
+    const earlyExit = this.#earlyExits.get(run.runId);
+    if (earlyExit !== undefined) {
+      this.#earlyExits.delete(run.runId);
+      if (earlyExit.sessionId !== sessionId) {
+        throw new Error(
+          `Run ${run.runId} exited for Session ${earlyExit.sessionId}, not ${sessionId}`
+        );
+      }
+      pane.status = 'exited';
+      pane.run = null;
+      pane.exitCode = earlyExit.exitCode;
+      return false;
+    }
+    if (pane.status !== 'starting' || pane.run !== null) {
+      throw new Error(
+        `Cannot mark Session ${sessionId} running while pane status is ${pane.status}`
+      );
+    }
     pane.status = 'running';
     pane.run = run;
     pane.error = null;
-    this.bindRun(sessionId, run.runId);
+    this.#bindRun(sessionId, run.runId);
+    return true;
   }
 
   markStopping(sessionId: string): void {
     const pane = this.ensure(sessionId);
+    if (pane.status !== 'running' || pane.run === null) {
+      throw new Error(
+        `Cannot stop Session ${sessionId} while pane status is ${pane.status}`
+      );
+    }
     pane.status = 'stopping';
   }
 
-  markExited(sessionId: string, exitCode: number | null): void {
+  confirmStopped(sessionId: string, runId: string): void {
     const pane = this.ensure(sessionId);
-    if (pane.run !== null) {
-      this.unbindRun(pane.run.runId);
+    if (pane.status === 'exited' && pane.run === null) {
+      return;
     }
+    if (
+      pane.status !== 'stopping' ||
+      pane.run?.runId !== runId
+    ) {
+      throw new Error(
+        `Cannot confirm Run ${runId} stopped for Session ${sessionId} while pane status is ${pane.status}`
+      );
+    }
+    this.#unbindRun(runId);
     pane.status = 'exited';
     pane.run = null;
-    pane.exitCode = exitCode;
+    this.#confirmedStops.set(runId, sessionId);
   }
 
-  markFailed(sessionId: string, error: TerminalCommandError): void {
+  reportOperationFailure(
+    sessionId: string,
+    error: TerminalCommandError
+  ): void {
     const pane = this.ensure(sessionId);
-    if (pane.run !== null) {
-      this.unbindRun(pane.run.runId);
-    }
-    pane.status = 'failed';
-    pane.run = null;
     pane.error = error;
+    if (pane.run !== null) {
+      if (pane.status === 'stopping') {
+        pane.status = 'running';
+      } else if (pane.status !== 'running') {
+        throw new Error(
+          `Session ${sessionId} has Run ${pane.run.runId} while pane status is ${pane.status}`
+        );
+      }
+      return;
+    }
+    if (
+      pane.status !== 'exited' &&
+      pane.status !== 'starting'
+    ) {
+      pane.status = 'failed';
+    }
+  }
+
+  reportStartFailure(
+    sessionId: string,
+    error: TerminalCommandError
+  ): void {
+    const pane = this.ensure(sessionId);
+    if (pane.status === 'starting' && pane.run === null) {
+      pane.status = 'failed';
+      pane.error = error;
+      return;
+    }
+    this.reportOperationFailure(sessionId, error);
   }
 
   resetIdle(sessionId: string): void {
@@ -202,10 +235,12 @@ export class SessionPaneRegistry {
       pane.status === 'starting' ||
       pane.status === 'stopping'
     ) {
-      return;
+      throw new Error(
+        `Cannot reset Session ${sessionId} while pane status is ${pane.status}`
+      );
     }
     if (pane.run !== null) {
-      this.unbindRun(pane.run.runId);
+      this.#unbindRun(pane.run.runId);
     }
     pane.status = 'idle';
     pane.run = null;
@@ -214,19 +249,81 @@ export class SessionPaneRegistry {
     pane.terminal.reset();
   }
 
-  writeOutput(runId: string, data: string): void {
-    const pane = this.getByRunId(runId);
-    pane?.terminal.write(data);
+  writeOutput(
+    sessionId: string,
+    runId: string,
+    data: string
+  ): void {
+    const pane = this.#requirePane(sessionId);
+    const mappedSessionId = this.#runToSession.get(runId);
+    if (
+      mappedSessionId !== undefined &&
+      mappedSessionId !== sessionId
+    ) {
+      throw new Error(
+        `Run ${runId} output was correlated to Session ${sessionId}, but it is bound to ${mappedSessionId}`
+      );
+    }
+    if (pane.run !== null && pane.run.runId !== runId) {
+      throw new Error(
+        `Session ${sessionId} received output for stale Run ${runId}; active Run is ${pane.run.runId}`
+      );
+    }
+    const confirmedStop =
+      this.#confirmedStops.get(runId) === sessionId;
+    if (
+      pane.run === null &&
+      pane.status !== 'starting' &&
+      !confirmedStop
+    ) {
+      throw new Error(
+        `Session ${sessionId} received output for Run ${runId} while pane status is ${pane.status}`
+      );
+    }
+    if (!confirmedStop) {
+      this.#bindRun(sessionId, runId);
+    }
+    pane.terminal.write(data);
   }
 
-  handleExit(runId: string, exitCode: number): void {
-    const pane = this.getByRunId(runId);
-    if (pane === undefined) {
+  handleExit(
+    sessionId: string,
+    runId: string,
+    exitCode: number
+  ): void {
+    const pane = this.#requirePane(sessionId);
+    const mappedSessionId = this.#runToSession.get(runId);
+    if (
+      mappedSessionId !== undefined &&
+      mappedSessionId !== sessionId
+    ) {
+      throw new Error(
+        `Run ${runId} exit was correlated to Session ${sessionId}, but it is bound to ${mappedSessionId}`
+      );
+    }
+    const confirmedSessionId = this.#confirmedStops.get(runId);
+    if (confirmedSessionId !== undefined) {
+      this.#confirmedStops.delete(runId);
+      if (confirmedSessionId !== sessionId) {
+        throw new Error(
+          `Run ${runId} stop was confirmed for Session ${confirmedSessionId}, not ${sessionId}`
+        );
+      }
+      pane.exitCode = exitCode;
+      pane.status = 'exited';
+      pane.run = null;
       return;
     }
-    this.unbindRun(runId);
-    if (pane.run?.runId === runId || pane.status === 'stopping') {
+    this.#unbindRun(runId);
+    if (pane.run?.runId === runId) {
       pane.run = null;
+      pane.exitCode = exitCode;
+      pane.status = 'exited';
+      this.#confirmedStops.delete(runId);
+      return;
+    }
+    if (pane.run === null && pane.status === 'starting') {
+      this.#earlyExits.set(runId, { sessionId, exitCode });
       pane.exitCode = exitCode;
       pane.status = 'exited';
     }
@@ -238,7 +335,22 @@ export class SessionPaneRegistry {
       return;
     }
     if (pane.run !== null) {
-      this.unbindRun(pane.run.runId);
+      this.#unbindRun(pane.run.runId);
+    }
+    for (const [runId, earlyExit] of this.#earlyExits) {
+      if (earlyExit.sessionId === sessionId) {
+        this.#earlyExits.delete(runId);
+      }
+    }
+    for (const [runId, mappedSessionId] of this.#runToSession) {
+      if (mappedSessionId === sessionId) {
+        this.#runToSession.delete(runId);
+      }
+    }
+    for (const [runId, confirmedSessionId] of this.#confirmedStops) {
+      if (confirmedSessionId === sessionId) {
+        this.#confirmedStops.delete(runId);
+      }
     }
     pane.terminal.dispose();
     this.#panes.delete(sessionId);
@@ -275,5 +387,30 @@ export class SessionPaneRegistry {
   isBusy(sessionId: string): boolean {
     const status = this.#panes.get(sessionId)?.status;
     return status === 'starting' || status === 'stopping';
+  }
+
+  #bindRun(sessionId: string, runId: string): void {
+    const existingSessionId = this.#runToSession.get(runId);
+    if (
+      existingSessionId !== undefined &&
+      existingSessionId !== sessionId
+    ) {
+      throw new Error(
+        `Run ${runId} is already bound to Session ${existingSessionId}`
+      );
+    }
+    this.#runToSession.set(runId, sessionId);
+  }
+
+  #unbindRun(runId: string): void {
+    this.#runToSession.delete(runId);
+  }
+
+  #requirePane(sessionId: string): SessionPane {
+    const pane = this.#panes.get(sessionId);
+    if (pane === undefined) {
+      throw new Error(`Unknown Session pane: ${sessionId}`);
+    }
+    return pane;
   }
 }

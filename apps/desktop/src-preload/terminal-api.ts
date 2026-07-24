@@ -6,9 +6,6 @@ import {
   terminalListShellProfilesRequestSchema,
   terminalListShellProfilesResultSchema,
   terminalResizeRequestSchema,
-  terminalStartRequestSchema,
-  terminalStartResultSchema,
-  terminalStopRequestSchema,
   terminalWriteRequestSchema,
   type TerminalApi
 } from '../src-shared/terminal-contract';
@@ -28,15 +25,6 @@ export function createTerminalApi(
   ipcRenderer: IpcRendererBoundary
 ): TerminalApi {
   return {
-    async start(request) {
-      const payload = terminalStartRequestSchema.parse(request);
-      const response = await ipcRenderer.invoke(
-        terminalChannels.start,
-        payload
-      );
-      return terminalStartResultSchema.parse(response);
-    },
-
     async write(request) {
       const payload = terminalWriteRequestSchema.parse(request);
       const response = await ipcRenderer.invoke(
@@ -50,15 +38,6 @@ export function createTerminalApi(
       const payload = terminalResizeRequestSchema.parse(request);
       const response = await ipcRenderer.invoke(
         terminalChannels.resize,
-        payload
-      );
-      return terminalEmptyResultSchema.parse(response);
-    },
-
-    async stop(request) {
-      const payload = terminalStopRequestSchema.parse(request);
-      const response = await ipcRenderer.invoke(
-        terminalChannels.stop,
         payload
       );
       return terminalEmptyResultSchema.parse(response);

@@ -11,7 +11,7 @@
 - 远端目标：`git@github.com:firev0725-gif/WayTerminal.git`
 - `main` 为默认分支，含 WP1 + OTTY 初版基线（规划提交 `ec4ea4d` 之上）
 - WP2 已在 `feat/wp2-shell-profiles` 完成并验证；设计见 `docs/superpowers/specs/2026-07-24-wp2-shell-profiles-design.md`；证据见 `docs/implementation/wp2-validation.md`
-- `apps/desktop` 含多 Shell Profile 终端纵向切片与 OTTY 三栏 UI 脚手架（无持久 Session / Workspace / 文件系统 provider）
+- `apps/desktop` 已包含持久 Workspace / Session / Run、Session-owned PTY 生命周期与 OTTY 三栏 UI；文件侧栏仍是无 filesystem provider 的本地脚手架
 - 当前没有 `.codegraph`
 - 已建立 pnpm workspace、锁文件、Electron/Vue/TypeScript 构建和测试入口
 - WP1 的证据以 `docs/implementation/wp1-validation.md` 为准；OTTY 证据见 `design-qa.md`；WP2 证据见 `docs/implementation/wp2-validation.md`

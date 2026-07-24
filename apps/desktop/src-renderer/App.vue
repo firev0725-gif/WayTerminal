@@ -33,6 +33,7 @@ import {
 import '@xterm/xterm/css/xterm.css';
 
 import { SessionPaneRegistry } from './composables/session-pane-registry';
+import { SessionTerminalIo } from './composables/session-terminal-io';
 import type {
   SessionDto,
   SessionSummaryDto,
@@ -207,6 +208,11 @@ const bootstrapReady = ref(false);
 /** Bumps when any pane lifecycle changes so computed status stays fresh. */
 const paneTick = ref(0);
 const paneRegistry = new SessionPaneRegistry();
+const terminalIo = new SessionTerminalIo(
+  window.wayterminal.terminal,
+  paneRegistry,
+  bumpPanes
+);
 const globalError = ref<TerminalCommandError | null>(null);
 
 let unsubscribeData: (() => void) | null = null;
@@ -318,11 +324,27 @@ const surfaceHost = ref<HTMLElement | null>(null);
 
 onMounted(async () => {
   unsubscribeData = window.wayterminal.terminal.onData((event) => {
-    paneRegistry.writeOutput(event.runId, event.data);
+    try {
+      paneRegistry.writeOutput(
+        event.sessionId,
+        event.runId,
+        event.data
+      );
+    } catch (cause) {
+      throw surfaceRendererInvariant('terminal output', cause);
+    }
   });
   unsubscribeExit = window.wayterminal.terminal.onExit((event) => {
-    paneRegistry.handleExit(event.runId, event.exitCode);
-    bumpPanes();
+    try {
+      paneRegistry.handleExit(
+        event.sessionId,
+        event.runId,
+        event.exitCode
+      );
+      bumpPanes();
+    } catch (cause) {
+      throw surfaceRendererInvariant('terminal exit', cause);
+    }
   });
 
   resizeObserver = new ResizeObserver(() => {
@@ -358,12 +380,49 @@ onBeforeUnmount(() => {
 });
 
 function failSelected(error: TerminalCommandError): void {
-  if (selectedSessionId.value === null) {
+  failContext(selectedSessionId.value, error);
+}
+
+function failContext(
+  sessionId: string | null,
+  error: TerminalCommandError
+): void {
+  if (sessionId === null) {
     globalError.value = error;
     return;
   }
-  paneRegistry.markFailed(selectedSessionId.value, error);
+  failSession(sessionId, error);
+}
+
+function failSession(
+  sessionId: string,
+  error: TerminalCommandError
+): void {
+  paneRegistry.reportOperationFailure(sessionId, error);
   bumpPanes();
+}
+
+function failStartSession(
+  sessionId: string,
+  error: TerminalCommandError
+): void {
+  paneRegistry.reportStartFailure(sessionId, error);
+  bumpPanes();
+}
+
+function surfaceRendererInvariant(
+  eventName: string,
+  cause: unknown
+): Error {
+  const error =
+    cause instanceof Error
+      ? cause
+      : new Error(String(cause));
+  globalError.value = {
+    code: 'INTERNAL_ERROR',
+    message: `Invalid ${eventName} event: ${error.message}`
+  };
+  return error;
 }
 
 function onHostRef(
@@ -390,10 +449,12 @@ function onHostRef(
         current?.status === 'running' &&
         current.run !== null
       ) {
-        void window.wayterminal.terminal.write({
-          runId: current.run.runId,
-          data
-        });
+        void terminalIo.write(
+          sessionId,
+          current.run.runId,
+          data,
+          'Terminal input'
+        );
       }
     });
     pane.terminal.attachCustomKeyEventHandler((event) =>
@@ -455,11 +516,12 @@ async function bootstrapWorkspace(): Promise<boolean> {
 }
 
 async function loadShellProfiles(): Promise<boolean> {
+  const contextSessionId = selectedSessionId.value;
   try {
     const result = await window.wayterminal.terminal.listShellProfiles();
     if (!result.ok) {
       shellProfilesReady.value = false;
-      failSelected(result.error);
+      failContext(contextSessionId, result.error);
       return false;
     }
     shellProfiles.value = result.value.profiles;
@@ -473,7 +535,7 @@ async function loadShellProfiles(): Promise<boolean> {
     return true;
   } catch (cause) {
     shellProfilesReady.value = false;
-    failSelected({
+    failContext(contextSessionId, {
       code: 'INTERNAL_ERROR',
       message: `Failed to list shell profiles: ${
         cause instanceof Error ? cause.message : String(cause)
@@ -501,71 +563,84 @@ async function startTerminal(): Promise<void> {
   }
 
   const sessionId = selectedSessionId.value;
-  if (
-    selectedPersistedSession.value !== null &&
-    selectedPersistedSession.value.shellProfileId !==
-      selectedShellProfileId.value
-  ) {
-    const update = await window.wayterminal.session.updateShellProfile({
-      sessionId,
-      shellProfileId: selectedShellProfileId.value
-    });
-    if (!update.ok) {
-      failSelected({
+  const shellProfileId = selectedShellProfileId.value;
+  let markedStarting = false;
+  try {
+    if (
+      selectedPersistedSession.value !== null &&
+      selectedPersistedSession.value.shellProfileId !== shellProfileId
+    ) {
+      const update =
+        await window.wayterminal.session.updateShellProfile({
+          sessionId,
+          shellProfileId
+        });
+      if (!update.ok) {
+        failSession(sessionId, {
+          code: 'INTERNAL_ERROR',
+          message: update.error.message
+        });
+        return;
+      }
+      patchSession(update.value);
+    }
+
+    const dims = paneRegistry.fit(sessionId);
+    if (dims === null) {
+      failSession(sessionId, {
         code: 'INTERNAL_ERROR',
-        message: update.error.message
+        message: 'Terminal host is not ready for this session'
       });
       return;
     }
-    patchSession(update.value);
-  }
+    const pane = paneRegistry.get(sessionId);
+    if (pane !== undefined) {
+      pane.lastDimensions = `${dims.cols}x${dims.rows}`;
+    }
 
-  const dims = paneRegistry.fit(sessionId);
-  if (dims === null) {
-    failSelected({
-      code: 'INTERNAL_ERROR',
-      message: 'Terminal host is not ready for this session'
-    });
-    return;
-  }
-  const pane = paneRegistry.get(sessionId);
-  if (pane !== undefined) {
-    pane.lastDimensions = `${dims.cols}x${dims.rows}`;
-  }
+    paneRegistry.markStarting(sessionId);
+    markedStarting = true;
+    bumpPanes();
 
-  paneRegistry.markStarting(sessionId);
-  bumpPanes();
-
-  try {
     const result = await window.wayterminal.session.start({
       sessionId,
       cols: dims.cols,
       rows: dims.rows
     });
     if (!result.ok) {
-      failSelected({
-        code: mapStartErrorCode(result.error.code),
+      failStartSession(sessionId, {
+        code: mapTerminalErrorCode(result.error.code),
         message: result.error.message
       });
       return;
     }
-    paneRegistry.markRunning(sessionId, {
+    const becameRunning = paneRegistry.markRunning(sessionId, {
       runId: result.value.runId,
       pid: result.value.pid
     });
     bumpPanes();
-    paneRegistry.get(sessionId)?.terminal.focus();
+    if (
+      becameRunning &&
+      selectedSessionId.value === sessionId
+    ) {
+      paneRegistry.get(sessionId)?.terminal.focus();
+    }
   } catch (cause) {
-    failSelected({
+    const error = {
       code: 'INTERNAL_ERROR',
       message: `Session start failed: ${
         cause instanceof Error ? cause.message : String(cause)
       }`
-    });
+    } as const;
+    if (markedStarting) {
+      failStartSession(sessionId, error);
+    } else {
+      failSession(sessionId, error);
+    }
   }
 }
 
-function mapStartErrorCode(
+function mapTerminalErrorCode(
   code: string
 ): TerminalCommandError['code'] {
   const allowed: TerminalCommandError['code'][] = [
@@ -575,7 +650,12 @@ function mapStartErrorCode(
     'UNKNOWN_SHELL_PROFILE',
     'SHELL_NOT_FOUND',
     'SHELL_LOOKUP_FAILED',
+    'PROCESS_TREE_KILL_FAILED',
+    'PROCESS_EXIT_TIMEOUT',
+    'PTY_RESIZE_FAILED',
     'PTY_SPAWN_FAILED',
+    'PTY_WRITE_FAILED',
+    'UNKNOWN_RUN',
     'INTERNAL_ERROR'
   ];
   if ((allowed as string[]).includes(code)) {
@@ -616,21 +696,29 @@ async function stopTerminal(): Promise<void> {
     return;
   }
   const sessionId = selectedSessionId.value;
+  const runId = paneRegistry.get(sessionId)?.run?.runId;
+  if (runId === undefined) {
+    failSession(sessionId, {
+      code: 'INTERNAL_ERROR',
+      message: `Session ${sessionId} has no renderer Run to stop`
+    });
+    return;
+  }
   paneRegistry.markStopping(sessionId);
   bumpPanes();
   try {
     const result = await window.wayterminal.session.stop({ sessionId });
     if (!result.ok) {
-      failSelected({
-        code: 'INTERNAL_ERROR',
+      failSession(sessionId, {
+        code: mapTerminalErrorCode(result.error.code),
         message: result.error.message
       });
       return;
     }
-    paneRegistry.markExited(sessionId, null);
+    paneRegistry.confirmStopped(sessionId, runId);
     bumpPanes();
   } catch (cause) {
-    failSelected({
+    failSession(sessionId, {
       code: 'INTERNAL_ERROR',
       message: `Session stop failed: ${
         cause instanceof Error ? cause.message : String(cause)
@@ -681,13 +769,12 @@ async function copySelectionToClipboard(sessionId: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(pane.terminal.getSelection());
   } catch (cause) {
-    paneRegistry.markFailed(sessionId, {
+    failSession(sessionId, {
       code: 'INTERNAL_ERROR',
       message: `Clipboard copy failed: ${
         cause instanceof Error ? cause.message : String(cause)
       }`
     });
-    bumpPanes();
   }
 }
 
@@ -699,19 +786,20 @@ async function pasteFromClipboard(sessionId: string): Promise<void> {
   try {
     const text = await navigator.clipboard.readText();
     if (text.length > 0) {
-      await window.wayterminal.terminal.write({
-        runId: pane.run.runId,
-        data: text
-      });
+      await terminalIo.write(
+        sessionId,
+        pane.run.runId,
+        text,
+        'Clipboard paste'
+      );
     }
   } catch (cause) {
-    paneRegistry.markFailed(sessionId, {
+    failSession(sessionId, {
       code: 'INTERNAL_ERROR',
       message: `Clipboard paste failed: ${
         cause instanceof Error ? cause.message : String(cause)
       }`
     });
-    bumpPanes();
   }
 }
 
@@ -743,11 +831,12 @@ function fitAndResize(): void {
     }
     pane.lastDimensions = dimensions;
     if (pane.status === 'running' && pane.run !== null) {
-      void window.wayterminal.terminal.resize({
-        runId: pane.run.runId,
-        cols: dims.cols,
-        rows: dims.rows
-      });
+      void terminalIo.resize(
+        sessionId,
+        pane.run.runId,
+        dims.cols,
+        dims.rows
+      );
     }
   }
 }
@@ -761,14 +850,7 @@ async function restartTerminal(): Promise<void> {
     return;
   }
   const sessionId = selectedSessionId.value;
-  const pane = paneRegistry.get(sessionId);
-  pane?.terminal.reset();
-  if (pane !== undefined) {
-    pane.error = null;
-    if (pane.status === 'failed' || pane.status === 'exited') {
-      pane.status = 'idle';
-    }
-  }
+  paneRegistry.resetIdle(sessionId);
   bumpPanes();
   await nextTick();
   await startTerminal();
@@ -780,85 +862,89 @@ async function createSessionTab(): Promise<void> {
   }
 
   // Do not stop other Sessions — multiple Runs may stay live.
+  const contextSessionId = selectedSessionId.value;
   const index = sessionSummaries.value.length + 1;
-  const result = await window.wayterminal.session.create({
-    title: `Shell ${index}`,
-    shellProfileId: selectedShellProfileId.value,
-    cwd: workspace.value.cwd
-  });
-  if (!result.ok) {
-    failSelected({
-      code: 'INTERNAL_ERROR',
-      message: result.error.message
+  try {
+    const result = await window.wayterminal.session.create({
+      title: `Shell ${index}`,
+      shellProfileId: selectedShellProfileId.value,
+      cwd: workspace.value.cwd
     });
-    return;
-  }
-  sessionSummaries.value = [
-    ...sessionSummaries.value,
-    {
-      session: result.value,
-      latestRun: null,
-      hasActiveRun: false
+    if (!result.ok) {
+      failContext(contextSessionId, {
+        code: 'INTERNAL_ERROR',
+        message: result.error.message
+      });
+      return;
     }
-  ];
-  paneRegistry.ensure(result.value.id);
-  paneRegistry.resetIdle(result.value.id);
-  selectedSessionId.value = result.value.id;
-  selectedShellProfileId.value = result.value.shellProfileId;
-  bumpPanes();
-  await nextTick();
-  focusSelectedPane();
+    sessionSummaries.value = [
+      ...sessionSummaries.value,
+      {
+        session: result.value,
+        latestRun: null,
+        hasActiveRun: false
+      }
+    ];
+    paneRegistry.ensure(result.value.id);
+    paneRegistry.resetIdle(result.value.id);
+    selectedSessionId.value = result.value.id;
+    selectedShellProfileId.value = result.value.shellProfileId;
+    bumpPanes();
+    await nextTick();
+    focusSelectedPane();
+  } catch (cause) {
+    failContext(contextSessionId, {
+      code: 'INTERNAL_ERROR',
+      message: `Session create failed: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    });
+  }
 }
 
 async function closeSessionTab(sessionId: string): Promise<void> {
   if (paneRegistry.isRunning(sessionId) || paneRegistry.isBusy(sessionId)) {
-    failSelected({
+    failSession(sessionId, {
       code: 'INTERNAL_ERROR',
       message:
         'Stop the session run before closing it. Closing does not stop a live process automatically.'
     });
-    // Surface error on the target session if it is not the selected one.
-    if (selectedSessionId.value !== sessionId) {
-      paneRegistry.markFailed(sessionId, {
+    return;
+  }
+
+  try {
+    const result = await window.wayterminal.session.close({ sessionId });
+    if (!result.ok) {
+      failSession(sessionId, {
         code: 'INTERNAL_ERROR',
-        message:
-          'Stop the session run before closing it. Closing does not stop a live process automatically.'
+        message: result.error.message
       });
-      bumpPanes();
+      return;
     }
-    return;
-  }
 
-  const result = await window.wayterminal.session.close({ sessionId });
-  if (!result.ok) {
-    const error = {
-      code: 'INTERNAL_ERROR' as const,
-      message: result.error.message
-    };
+    paneRegistry.dispose(sessionId);
+    sessionSummaries.value = sessionSummaries.value.filter(
+      (item) => item.session.id !== sessionId
+    );
+
     if (selectedSessionId.value === sessionId) {
-      failSelected(error);
-    } else {
-      paneRegistry.markFailed(sessionId, error);
-      bumpPanes();
+      const next = sessionSummaries.value[0]?.session ?? null;
+      selectedSessionId.value = next?.id ?? null;
+      if (next !== null) {
+        selectedShellProfileId.value = next.shellProfileId;
+        await nextTick();
+        focusSelectedPane();
+      }
     }
-    return;
+    bumpPanes();
+  } catch (cause) {
+    failSession(sessionId, {
+      code: 'INTERNAL_ERROR',
+      message: `Session close failed: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    });
   }
-
-  paneRegistry.dispose(sessionId);
-  sessionSummaries.value = sessionSummaries.value.filter(
-    (item) => item.session.id !== sessionId
-  );
-
-  if (selectedSessionId.value === sessionId) {
-    const next = sessionSummaries.value[0]?.session ?? null;
-    selectedSessionId.value = next?.id ?? null;
-    if (next !== null) {
-      selectedShellProfileId.value = next.shellProfileId;
-      await nextTick();
-      focusSelectedPane();
-    }
-  }
-  bumpPanes();
 }
 
 function focusTerminal(): void {

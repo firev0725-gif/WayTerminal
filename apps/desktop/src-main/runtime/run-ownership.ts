@@ -7,6 +7,7 @@ export interface WebContentsBoundary {
 export interface OwnedRun {
   sessionId: string;
   sender: WebContentsBoundary;
+  stopReason: string | null;
   unsubscribeData: () => void;
   unsubscribeExit: () => void;
 }
@@ -17,6 +18,15 @@ export class RunOwnershipRegistry {
   readonly #bySessionId = new Map<string, string>();
 
   set(runId: string, ownership: OwnedRun): void {
+    if (this.#byRunId.has(runId)) {
+      throw new Error(`PTY Run ${runId} already has an owner`);
+    }
+    const existingRunId = this.#bySessionId.get(ownership.sessionId);
+    if (existingRunId !== undefined) {
+      throw new Error(
+        `Session ${ownership.sessionId} already owns PTY Run ${existingRunId}`
+      );
+    }
     this.#byRunId.set(runId, ownership);
     this.#bySessionId.set(ownership.sessionId, runId);
   }
@@ -29,6 +39,10 @@ export class RunOwnershipRegistry {
     return this.#bySessionId.get(sessionId);
   }
 
+  entries(): Array<readonly [string, OwnedRun]> {
+    return [...this.#byRunId.entries()];
+  }
+
   delete(runId: string): void {
     const ownership = this.#byRunId.get(runId);
     if (ownership === undefined) {
@@ -39,14 +53,5 @@ export class RunOwnershipRegistry {
     if (mapped === runId) {
       this.#bySessionId.delete(ownership.sessionId);
     }
-  }
-
-  clear(): void {
-    for (const ownership of this.#byRunId.values()) {
-      ownership.unsubscribeData();
-      ownership.unsubscribeExit();
-    }
-    this.#byRunId.clear();
-    this.#bySessionId.clear();
   }
 }

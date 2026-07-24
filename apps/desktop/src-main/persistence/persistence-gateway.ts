@@ -56,6 +56,8 @@ export interface PersistenceGatewayOptions {
 
 export class PersistenceGateway {
   readonly #db: SqliteDatabase;
+  #initialized = false;
+  #startupInterruptedRunCount = 0;
 
   constructor(private readonly options: PersistenceGatewayOptions) {
     this.#db = options.memory
@@ -74,18 +76,41 @@ export class PersistenceGateway {
     this.#db.close();
   }
 
+  initialize(): BootstrapSnapshot {
+    if (!this.#initialized) {
+      let interruptedRunCount = 0;
+      const initialize = this.#db.transaction(() => {
+        interruptedRunCount = this.#interruptUncleanRuns();
+        this.ensureDefaultWorkspace();
+      });
+      initialize();
+      this.#startupInterruptedRunCount = interruptedRunCount;
+      this.#initialized = true;
+    }
+    return this.#readBootstrapSnapshot();
+  }
+
   bootstrap(): BootstrapSnapshot {
-    const interruptedRunCount = this.interruptUncleanRuns();
-    const workspace = this.ensureDefaultWorkspace();
+    if (!this.#initialized) {
+      throw new PersistenceError(
+        'INTERNAL_ERROR',
+        'PersistenceGateway must be initialized before bootstrap'
+      );
+    }
+    return this.#readBootstrapSnapshot();
+  }
+
+  #readBootstrapSnapshot(): BootstrapSnapshot {
+    const workspace = this.getPrimaryWorkspace();
     const sessions = this.listSessionSummaries(workspace.id);
     return {
       workspace,
       sessions,
-      interruptedRunCount
+      interruptedRunCount: this.#startupInterruptedRunCount
     };
   }
 
-  interruptUncleanRuns(): number {
+  #interruptUncleanRuns(): number {
     const now = nowIso();
     const result = this.#db
       .prepare(
@@ -387,24 +412,31 @@ export class PersistenceGateway {
 
   markRunRunning(runId: string, processId: number): TerminalRunRecordDto {
     const timestamp = nowIso();
-    this.#db
+    const result = this.#db
       .prepare(
         `UPDATE terminal_runs
          SET status = 'running', process_id = ?, started_at = COALESCE(started_at, ?)
-         WHERE id = ?`
+         WHERE id = ? AND status = 'starting'`
       )
       .run(processId, timestamp, runId);
+    assertRunTransitionChanged(result.changes, runId, 'starting', 'running');
     return this.requireRun(runId);
   }
 
   markRunStopping(runId: string, stopReason: string): TerminalRunRecordDto {
-    this.#db
+    const result = this.#db
       .prepare(
         `UPDATE terminal_runs
          SET status = 'stopping', stop_reason = ?
          WHERE id = ? AND status IN ('starting', 'running')`
       )
       .run(stopReason, runId);
+    assertRunTransitionChanged(
+      result.changes,
+      runId,
+      'starting|running',
+      'stopping'
+    );
     return this.requireRun(runId);
   }
 
@@ -418,15 +450,16 @@ export class PersistenceGateway {
     }
   ): TerminalRunRecordDto {
     const timestamp = nowIso();
-    this.#db
+    const result = this.#db
       .prepare(
         `UPDATE terminal_runs
          SET status = ?,
              ended_at = ?,
              exit_code = ?,
              signal = ?,
-             stop_reason = COALESCE(?, stop_reason)
-         WHERE id = ?`
+              stop_reason = COALESCE(?, stop_reason)
+         WHERE id = ?
+           AND status IN ('starting', 'running', 'stopping')`
       )
       .run(
         input.status,
@@ -436,6 +469,12 @@ export class PersistenceGateway {
         input.stopReason ?? null,
         runId
       );
+    assertRunTransitionChanged(
+      result.changes,
+      runId,
+      'starting|running|stopping',
+      input.status
+    );
     return this.requireRun(runId);
   }
 
@@ -561,6 +600,20 @@ function assertDirectory(cwd: string): void {
       'INVALID_CWD',
       `Working directory is missing or inaccessible: ${cwd}`,
       { cause }
+    );
+  }
+}
+
+function assertRunTransitionChanged(
+  changes: number,
+  runId: string,
+  expectedStatus: string,
+  nextStatus: RunStatus
+): void {
+  if (changes !== 1) {
+    throw new PersistenceError(
+      'INTERNAL_ERROR',
+      `Cannot transition run ${runId} from ${expectedStatus} to ${nextStatus}`
     );
   }
 }

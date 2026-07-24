@@ -8,37 +8,11 @@ import {
 import { terminalChannels } from '../src-shared/terminal-contract';
 
 describe('preload terminal API', () => {
-  test('start uses only the typed terminal channel and validates its response', async () => {
-    const runId = crypto.randomUUID();
-    const invoke = vi.fn(async () => ({
-      ok: true,
-      value: {
-        runId,
-        pid: 42
-      }
-    }));
-    const ipcRenderer = createIpcRenderer({ invoke });
+  test('does not expose ad-hoc terminal start or stop commands', () => {
+    const api = createTerminalApi(createIpcRenderer({}));
 
-    const result = await createTerminalApi(ipcRenderer).start({
-      cols: 80,
-      rows: 24
-    });
-
-    expect(invoke).toHaveBeenCalledExactlyOnceWith(
-      terminalChannels.start,
-      {
-        cols: 80,
-        rows: 24,
-        shellProfileId: 'powershell-7'
-      }
-    );
-    expect(result).toEqual({
-      ok: true,
-      value: {
-        runId,
-        pid: 42
-      }
-    });
+    expect(api).not.toHaveProperty('start');
+    expect(api).not.toHaveProperty('stop');
   });
 
   test('data subscriptions validate payloads and remove the exact listener', () => {
@@ -56,6 +30,7 @@ describe('preload terminal API', () => {
     const unsubscribe = createTerminalApi(ipcRenderer).onData(onData);
     const listener = listeners.get(terminalChannels.data);
     const event = {
+      sessionId: crypto.randomUUID(),
       runId: crypto.randomUUID(),
       data: 'PowerShell output'
     };

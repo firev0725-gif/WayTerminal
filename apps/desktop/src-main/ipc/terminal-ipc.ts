@@ -11,24 +11,20 @@ import {
 import type { PtyManager } from '../pty/pty-manager';
 import {
   listShellProfileAvailability,
-  resolveShellLaunch,
   ShellResolveError
 } from '../shell/resolve-shell';
-import {
+import type {
   RunOwnershipRegistry,
-  type WebContentsBoundary
+  WebContentsBoundary
 } from '../runtime/run-ownership';
 import {
   terminalChannels,
   terminalListShellProfilesRequestSchema,
   terminalResizeRequestSchema,
-  terminalStartRequestSchema,
-  terminalStopRequestSchema,
   terminalWriteRequestSchema,
   type TerminalEmptyResult,
   type TerminalErrorCode,
-  type TerminalListShellProfilesResult,
-  type TerminalStartResult
+  type TerminalListShellProfilesResult
 } from '../../src-shared/terminal-contract';
 
 export type { WebContentsBoundary };
@@ -51,7 +47,7 @@ interface RegisterTerminalIpcOptions {
   ipcMain: IpcMainBoundary;
   ptyManager: PtyManager;
   workingDirectory: string;
-  ownership?: RunOwnershipRegistry;
+  ownership: RunOwnershipRegistry;
   logSink?: StructuredLogSink;
 }
 
@@ -64,111 +60,14 @@ export function registerTerminalIpcHandlers({
   ipcMain,
   ptyManager,
   workingDirectory,
-  ownership = new RunOwnershipRegistry(),
+  ownership,
   logSink = consoleStructuredLogSink
 }: RegisterTerminalIpcOptions): () => void {
   const channels = [
-    terminalChannels.start,
     terminalChannels.write,
     terminalChannels.resize,
-    terminalChannels.stop,
     terminalChannels.listShellProfiles
   ];
-
-  ipcMain.handle(
-    terminalChannels.start,
-    async (event, payload): Promise<TerminalStartResult> =>
-      await handleRequest(
-        terminalChannels.start,
-        event,
-        payload,
-        terminalStartRequestSchema,
-        logSink,
-        async (request) => {
-          const launch = await resolveShellLaunch({
-            profileId: request.shellProfileId,
-            cwd: request.cwd,
-            defaultCwd: workingDirectory
-          });
-
-          const run = ptyManager.start({
-            executable: launch.executablePath,
-            args: launch.args,
-            cwd: launch.cwd,
-            cols: request.cols,
-            rows: request.rows,
-            env: launch.env
-          });
-
-          const unsubscribeData = ptyManager.onData(
-            run.id,
-            (data) => {
-              sendEvent(
-                event.sender,
-                terminalChannels.data,
-                {
-                  runId: run.id,
-                  data
-                },
-                run.id,
-                logSink
-              );
-            }
-          );
-          const unsubscribeExit = ptyManager.onExit(
-            run.id,
-            ({ exitCode, signal }) => {
-              sendEvent(
-                event.sender,
-                terminalChannels.exit,
-                {
-                  runId: run.id,
-                  exitCode,
-                  signal
-                },
-                run.id,
-                logSink
-              );
-              const owner = ownership.getByRunId(run.id);
-              owner?.unsubscribeData();
-              owner?.unsubscribeExit();
-              ownership.delete(run.id);
-            }
-          );
-          ownership.set(run.id, {
-            sessionId: 'ad-hoc',
-            sender: event.sender,
-            unsubscribeData,
-            unsubscribeExit
-          });
-
-          logSink.write({
-            timestamp: new Date().toISOString(),
-            level: 'info',
-            component: 'terminal-ipc',
-            event: 'ipc.shell.started',
-            runId: run.id,
-            durationMs: undefined,
-            context: {
-              shellProfileId: launch.profile.id,
-              executable: launch.executablePath,
-              cwd: launch.cwd,
-              cols: request.cols,
-              rows: request.rows
-            },
-            error: undefined
-          });
-
-          return {
-            ok: true,
-            value: {
-              runId: run.id,
-              pid: run.pid
-            }
-          };
-        }
-      )
-  );
 
   ipcMain.handle(
     terminalChannels.write,
@@ -205,23 +104,6 @@ export function registerTerminalIpcHandlers({
   );
 
   ipcMain.handle(
-    terminalChannels.stop,
-    async (event, payload): Promise<TerminalEmptyResult> =>
-      await handleRequest(
-        terminalChannels.stop,
-        event,
-        payload,
-        terminalStopRequestSchema,
-        logSink,
-        async (request) => {
-          assertRunOwner(ownership, request.runId, event.sender);
-          await ptyManager.stop(request.runId, 'renderer-request');
-          return { ok: true };
-        }
-      )
-  );
-
-  ipcMain.handle(
     terminalChannels.listShellProfiles,
     async (event, payload): Promise<TerminalListShellProfilesResult> =>
       await handleRequest(
@@ -247,7 +129,6 @@ export function registerTerminalIpcHandlers({
     for (const channel of channels) {
       ipcMain.removeHandler(channel);
     }
-    ownership.clear();
   };
 }
 
@@ -306,42 +187,6 @@ function assertRunOwner(
       'INVALID_REQUEST',
       `Renderer ${sender.id} does not own PTY run ${runId}`
     );
-  }
-}
-
-function sendEvent(
-  sender: WebContentsBoundary,
-  channel: string,
-  payload: unknown,
-  runId: string,
-  logSink: StructuredLogSink
-): void {
-  if (sender.isDestroyed()) {
-    return;
-  }
-
-  try {
-    sender.send(channel, payload);
-  } catch (cause) {
-    const error = new TerminalIpcError(
-      'INTERNAL_ERROR',
-      `Failed to publish ${channel} for PTY run ${runId}: ${describeError(cause)}`,
-      { cause }
-    );
-    logSink.write({
-      timestamp: new Date().toISOString(),
-      level: 'error',
-      component: 'terminal-ipc',
-      event: 'ipc.event.failed',
-      runId,
-      durationMs: undefined,
-      context: {
-        channel,
-        senderId: sender.id
-      },
-      error: serializeError(error)
-    });
-    throw error;
   }
 }
 

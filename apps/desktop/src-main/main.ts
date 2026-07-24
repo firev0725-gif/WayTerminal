@@ -16,7 +16,10 @@ import {
   serializeError
 } from './observability/structured-logger';
 import { DatabaseError } from './persistence/database';
-import { PersistenceGateway } from './persistence/persistence-gateway';
+import {
+  PersistenceError,
+  PersistenceGateway
+} from './persistence/persistence-gateway';
 import { PtyManager } from './pty/pty-manager';
 import { RunOwnershipRegistry } from './runtime/run-ownership';
 import { SessionRuntime } from './runtime/session-runtime';
@@ -26,6 +29,7 @@ const ptyManager = new PtyManager();
 const ownership = new RunOwnershipRegistry();
 let mainWindow: BrowserWindow | null = null;
 let persistence: PersistenceGateway | null = null;
+let sessionRuntime: SessionRuntime | null = null;
 let unregisterTerminalIpc: (() => void) | null = null;
 let unregisterWorkspaceSessionIpc: (() => void) | null = null;
 const shutdownCoordinator = new ShutdownCoordinator({
@@ -45,13 +49,28 @@ void app.whenReady().then(() => {
       defaultWorkspaceCwd: process.cwd(),
       defaultWorkspaceName: path.basename(process.cwd()) || 'Workspace'
     });
+    const snapshot = persistence.initialize();
+    consoleStructuredLogSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'info',
+      component: 'app-lifecycle',
+      event: 'app.persistence.initialized',
+      runId: undefined,
+      durationMs: undefined,
+      context: {
+        workspaceId: snapshot.workspace.id,
+        sessionCount: snapshot.sessions.length,
+        interruptedRunCount: snapshot.interruptedRunCount
+      },
+      error: undefined
+    });
   } catch (cause) {
-    reportDatabaseOpenFailure(cause);
+    reportPersistenceStartupFailure(cause);
     app.quit();
     return;
   }
 
-  const sessionRuntime = new SessionRuntime(
+  sessionRuntime = new SessionRuntime(
     persistence,
     ptyManager,
     ownership
@@ -125,6 +144,7 @@ app.on('will-quit', () => {
     });
   }
   persistence = null;
+  sessionRuntime = null;
 });
 
 function installWindowCloseGuard(window: BrowserWindow): void {
@@ -167,7 +187,12 @@ async function showShutdownConfirmation(): Promise<boolean> {
 
 async function shutdownPtys(reason: string): Promise<void> {
   const startedAt = performance.now();
-  await ptyManager.shutdownAll(reason);
+  if (sessionRuntime === null) {
+    throw new Error(
+      `Cannot shut down ${ptyManager.activeRunCount} PTY run(s): SessionRuntime is unavailable`
+    );
+  }
+  await sessionRuntime.shutdownAll(reason);
   consoleStructuredLogSink.write({
     timestamp: new Date().toISOString(),
     level: 'info',
@@ -209,12 +234,12 @@ function reportShutdownFailure(
   );
 }
 
-function reportDatabaseOpenFailure(cause: unknown): void {
+function reportPersistenceStartupFailure(cause: unknown): void {
   const error =
-    cause instanceof DatabaseError
+    cause instanceof DatabaseError || cause instanceof PersistenceError
       ? cause
       : new Error(
-          `Failed to open persistence database: ${
+          `Failed to initialize persistence: ${
             cause instanceof Error ? cause.message : String(cause)
           }`
         );
@@ -222,16 +247,19 @@ function reportDatabaseOpenFailure(cause: unknown): void {
     timestamp: new Date().toISOString(),
     level: 'error',
     component: 'app-lifecycle',
-    event: 'app.database.open.failed',
+    event: 'app.persistence.startup.failed',
     runId: undefined,
     durationMs: undefined,
     context: {
-      code: cause instanceof DatabaseError ? cause.code : 'DATABASE_OPEN_FAILED'
+      code:
+        cause instanceof DatabaseError || cause instanceof PersistenceError
+          ? cause.code
+          : 'DATABASE_OPEN_FAILED'
     },
     error: serializeError(error)
   });
   dialog.showErrorBox(
-    'WayTerminal could not open its database',
+    'WayTerminal could not initialize persistence',
     `${error.message}\n\nThe application will exit. The database file was not wiped or rebuilt.`
   );
 }

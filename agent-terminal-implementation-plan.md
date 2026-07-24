@@ -4,7 +4,7 @@
 >
 > 执行模型从 [`docs/implementation/execution-roadmap.md`](docs/implementation/execution-roadmap.md) 开始；本文保存完整设计依据。
 
-实施状态（2026-07-24）：WP0 和 WP1 已完成并验证；结果见 [`docs/implementation/wp1-validation.md`](docs/implementation/wp1-validation.md)。`main` 含 WP1 + OTTY 初版基线。WP2（Shell Profiles）已在 `feat/wp2-shell-profiles` 完成自动化与手工验收；设计见 [`docs/superpowers/specs/2026-07-24-wp2-shell-profiles-design.md`](docs/superpowers/specs/2026-07-24-wp2-shell-profiles-design.md)，证据见 [`docs/implementation/wp2-validation.md`](docs/implementation/wp2-validation.md)。下一门禁为 WP3。
+实施状态（2026-07-24）：WP0–WP2 已完成并验证；`main` 含 WP1 + OTTY 初版基线和 WP2 Shell Profiles。WP3（Workspace / Session / Run 持久化）正在 `feat/wp3-session-persistence` 实施，自动化门禁已通过，真实窗口与重启矩阵仍待手工验收；证据见 [`docs/implementation/wp3-validation.md`](docs/implementation/wp3-validation.md)。WP3 验收前不得开始 WP4。
 
 ---
 

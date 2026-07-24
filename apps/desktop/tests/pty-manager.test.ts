@@ -202,6 +202,55 @@ describe('PtyManager', () => {
     ]);
   });
 
+  test('an initial exit observer cannot miss a process that exits immediately', async () => {
+    const manager = new PtyManager();
+    managers.push(manager);
+    const exitEvents: Array<{
+      runId: string;
+      exitCode: number;
+      signal?: number;
+    }> = [];
+    let resolveExit: () => void = () => undefined;
+    const exited = new Promise<void>((resolve) => {
+      resolveExit = resolve;
+    });
+
+    const run = manager.start(
+      {
+        executable: 'pwsh.exe',
+        args: ['-NoLogo', '-NoProfile', '-Command', 'exit 9'],
+        cwd: process.cwd(),
+        cols: 80,
+        rows: 24
+      },
+      {
+        onExit(event) {
+          exitEvents.push(event);
+          resolveExit();
+        }
+      }
+    );
+
+    await Promise.race([
+      exited,
+      new Promise<never>((_resolve, reject) => {
+        setTimeout(
+          () => reject(new Error('Immediate PTY exit was not observed')),
+          5_000
+        );
+      })
+    ]);
+
+    expect(exitEvents).toEqual([
+      {
+        runId: run.id,
+        exitCode: 9,
+        signal: undefined
+      }
+    ]);
+    expect(manager.hasActiveRun(run.id)).toBe(false);
+  });
+
   test('stopping an already exited run fails with UNKNOWN_RUN', async () => {
     const manager = new PtyManager();
     managers.push(manager);

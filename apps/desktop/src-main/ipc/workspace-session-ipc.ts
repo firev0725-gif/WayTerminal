@@ -225,29 +225,45 @@ async function handleRequest<TRequest, TResult>(
 function toIpcError(
   channel: string,
   cause: unknown
-): { code: string; message: string; name: string } {
+): WorkspaceSessionIpcError {
   if (cause instanceof DatabaseError) {
-    return { name: cause.name, code: cause.code, message: cause.message };
+    return new WorkspaceSessionIpcError(cause.code, cause.message, {
+      cause
+    });
   }
   if (cause instanceof PersistenceError) {
-    return { name: cause.name, code: cause.code, message: cause.message };
+    return new WorkspaceSessionIpcError(cause.code, cause.message, {
+      cause
+    });
   }
   if (cause instanceof SessionRuntimeError) {
-    return { name: cause.name, code: cause.code, message: cause.message };
+    return new WorkspaceSessionIpcError(cause.code, cause.message, {
+      cause
+    });
   }
   if (cause instanceof ZodError) {
-    return {
-      name: 'ZodError',
-      code: 'INVALID_REQUEST',
-      message: `Invalid ${channel} payload: ${cause.message}`
-    };
+    return new WorkspaceSessionIpcError(
+      'INVALID_REQUEST',
+      `Invalid ${channel} payload: ${cause.message}`,
+      { cause }
+    );
   }
-  return {
-    name: 'Error',
-    code: 'INTERNAL_ERROR',
-    message: `Unhandled ${channel} failure: ${
+  return new WorkspaceSessionIpcError(
+    'INTERNAL_ERROR',
+    `Unhandled ${channel} failure: ${
       cause instanceof Error ? cause.message : String(cause)
-    }`
-  };
+    }`,
+    { cause }
+  );
 }
 
+class WorkspaceSessionIpcError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    options?: ErrorOptions
+  ) {
+    super(message, options);
+    this.name = 'WorkspaceSessionIpcError';
+  }
+}

@@ -1,17 +1,55 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 import { afterEach, describe, expect, test } from 'vitest';
 
 import { PersistenceGateway } from '../src-main/persistence/persistence-gateway';
 
 const gateways: PersistenceGateway[] = [];
+const temporaryDirectories: string[] = [];
 
 afterEach(() => {
   for (const gateway of gateways.splice(0)) {
     gateway.close();
   }
+  for (const directory of temporaryDirectories.splice(0)) {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 describe('PersistenceGateway', () => {
-  test('bootstrap creates a default workspace and idle session without live runs', () => {
+  test('bootstrap fails before Main performs startup initialization', () => {
+    const gateway = new PersistenceGateway({
+      memory: true,
+      defaultWorkspaceCwd: process.cwd(),
+      defaultWorkspaceName: 'WayTerminal'
+    });
+    gateways.push(gateway);
+
+    expect(() => gateway.bootstrap()).toThrowError(
+      /must be initialized/
+    );
+  });
+
+  test('renderer bootstrap is read-only after one-time startup initialization', () => {
+    const gateway = createGateway();
+    const startup = gateway.initialize();
+    const sessionId = startup.sessions[0]!.session.id;
+    const run = gateway.beginRun(sessionId);
+    gateway.markRunRunning(run.id, 99);
+
+    const snapshot = gateway.bootstrap();
+
+    expect(snapshot.interruptedRunCount).toBe(0);
+    expect(snapshot.sessions[0]?.latestRun).toMatchObject({
+      id: run.id,
+      status: 'running',
+      processId: 99
+    });
+  });
+
+  test('initialization creates a default workspace and idle session without live runs', () => {
     const gateway = createGateway();
     const snapshot = gateway.bootstrap();
 
@@ -20,6 +58,39 @@ describe('PersistenceGateway', () => {
     expect(snapshot.sessions[0]?.hasActiveRun).toBe(false);
     expect(snapshot.sessions[0]?.latestRun).toBeNull();
     expect(snapshot.interruptedRunCount).toBe(0);
+  });
+
+  test('default Workspace and Session initialization is atomic', () => {
+    const gateway = new PersistenceGateway({
+      memory: true,
+      defaultWorkspaceCwd: process.cwd(),
+      defaultWorkspaceName: 'WayTerminal'
+    });
+    gateways.push(gateway);
+    gateway.database.exec(`
+      CREATE TRIGGER fail_default_session
+      BEFORE INSERT ON sessions
+      BEGIN
+        SELECT RAISE(ABORT, 'injected session insert failure');
+      END;
+    `);
+
+    expect(() => gateway.initialize()).toThrowError(
+      /injected session insert failure/
+    );
+    const workspaceCount = gateway.database
+      .prepare('SELECT COUNT(*) AS count FROM workspaces')
+      .get() as { count: number };
+    const sessionCount = gateway.database
+      .prepare('SELECT COUNT(*) AS count FROM sessions')
+      .get() as { count: number };
+    expect({
+      workspaces: workspaceCount.count,
+      sessions: sessionCount.count
+    }).toEqual({
+      workspaces: 0,
+      sessions: 0
+    });
   });
 
   test('stopping a run does not delete the session', () => {
@@ -50,35 +121,52 @@ describe('PersistenceGateway', () => {
     );
   });
 
-  test('unclean runs are interrupted on bootstrap without inventing exit codes', () => {
+  test('run lifecycle rejects stale transitions instead of reporting success', () => {
     const gateway = createGateway();
     const sessionId = gateway.bootstrap().sessions[0]!.session.id;
     const run = gateway.beginRun(sessionId);
-    gateway.markRunRunning(run.id, 42);
+    gateway.markRunTerminal(run.id, {
+      status: 'failed',
+      stopReason: 'start-failed'
+    });
 
-    const interrupted = gateway.interruptUncleanRuns();
-    const stored = gateway.requireRun(run.id);
+    expect(() =>
+      gateway.markRunStopping(run.id, 'renderer-request')
+    ).toThrowError(/Cannot transition run/);
+  });
 
-    expect(interrupted).toBe(1);
-    expect(stored).toMatchObject({
+  test('startup initialization interrupts an unclean run after reopening the disk database', () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'wayterminal-persistence-')
+    );
+    temporaryDirectories.push(directory);
+    const databasePath = path.join(directory, 'wayterminal.sqlite');
+    const first = new PersistenceGateway({
+      databasePath,
+      defaultWorkspaceCwd: directory,
+      defaultWorkspaceName: 'WayTerminal'
+    });
+    const sessionId = first.initialize().sessions[0]!.session.id;
+    const run = first.beginRun(sessionId);
+    first.markRunRunning(run.id, 42);
+    first.close();
+
+    const reopened = new PersistenceGateway({
+      databasePath,
+      defaultWorkspaceCwd: directory,
+      defaultWorkspaceName: 'WayTerminal'
+    });
+    gateways.push(reopened);
+    const snapshot = reopened.initialize();
+
+    expect(snapshot.interruptedRunCount).toBe(1);
+    expect(snapshot.sessions[0]?.latestRun).toMatchObject({
+      id: run.id,
       status: 'interrupted',
       stopReason: 'unclean-shutdown',
       exitCode: null,
       processId: 42
     });
-  });
-
-  test('second bootstrap still reports hasActiveRun false after interrupt', () => {
-    const gateway = createGateway();
-    const sessionId = gateway.bootstrap().sessions[0]!.session.id;
-    const run = gateway.beginRun(sessionId);
-    gateway.markRunRunning(run.id, 99);
-
-    const snapshot = gateway.bootstrap();
-    expect(snapshot.interruptedRunCount).toBe(1);
-    expect(snapshot.sessions[0]?.hasActiveRun).toBe(false);
-    expect(snapshot.sessions[0]?.latestRun?.status).toBe('interrupted');
-    expect(snapshot.sessions[0]?.latestRun?.id).toBe(run.id);
   });
 
   test('close removes a session and its run history after the run has stopped', () => {
@@ -120,6 +208,7 @@ function createGateway(): PersistenceGateway {
     defaultWorkspaceCwd: process.cwd(),
     defaultWorkspaceName: 'WayTerminal'
   });
+  gateway.initialize();
   gateways.push(gateway);
   return gateway;
 }

@@ -1,7 +1,6 @@
 import { z } from 'zod';
 
 import {
-  DEFAULT_SHELL_PROFILE_ID,
   shellProfileIds,
   type ShellProfileId as CatalogShellProfileId
 } from './shell-profiles';
@@ -9,10 +8,8 @@ import {
 export type { CatalogShellProfileId as ShellProfileId };
 
 export const terminalChannels = {
-  start: 'terminal:start',
   write: 'terminal:write',
   resize: 'terminal:resize',
-  stop: 'terminal:stop',
   listShellProfiles: 'terminal:listShellProfiles',
   data: 'terminal:data',
   exit: 'terminal:exit'
@@ -23,28 +20,6 @@ const runIdSchema = z.uuid();
 
 /** Known profile ids used by list summaries (always from the shared catalog). */
 export const shellProfileIdSchema = z.enum(shellProfileIds);
-
-/**
- * Start accepts any non-empty string so unknown ids reach domain resolution
- * and surface as UNKNOWN_SHELL_PROFILE instead of being masked as INVALID_REQUEST.
- */
-export const terminalStartRequestSchema = z
-  .object({
-    cols: terminalDimensionSchema,
-    rows: terminalDimensionSchema,
-    shellProfileId: z
-      .string()
-      .min(1)
-      .max(128)
-      .default(DEFAULT_SHELL_PROFILE_ID),
-    cwd: z.string().min(1).max(4_096).optional()
-  })
-  .strict();
-
-/** Caller payload; `shellProfileId` defaults to PowerShell 7 during parse. */
-export type TerminalStartRequest = z.input<
-  typeof terminalStartRequestSchema
->;
 
 export const terminalResizeRequestSchema = z
   .object({
@@ -67,16 +42,6 @@ export const terminalWriteRequestSchema = z
 
 export type TerminalWriteRequest = z.infer<
   typeof terminalWriteRequestSchema
->;
-
-export const terminalStopRequestSchema = z
-  .object({
-    runId: runIdSchema
-  })
-  .strict();
-
-export type TerminalStopRequest = z.infer<
-  typeof terminalStopRequestSchema
 >;
 
 export const terminalListShellProfilesRequestSchema = z
@@ -145,20 +110,6 @@ const terminalFailureResultSchema = z
   })
   .strict();
 
-export const terminalStartResultSchema = z.discriminatedUnion('ok', [
-  z
-    .object({
-      ok: z.literal(true),
-      value: terminalRunSchema
-    })
-    .strict(),
-  terminalFailureResultSchema
-]);
-
-export type TerminalStartResult = z.infer<
-  typeof terminalStartResultSchema
->;
-
 export const terminalEmptyResultSchema = z.discriminatedUnion('ok', [
   z
     .object({
@@ -195,6 +146,7 @@ export type TerminalListShellProfilesResult = z.infer<
 
 export const terminalDataEventSchema = z
   .object({
+    sessionId: z.uuid(),
     runId: runIdSchema,
     data: z.string()
   })
@@ -204,6 +156,7 @@ export type TerminalDataEvent = z.infer<typeof terminalDataEventSchema>;
 
 export const terminalExitEventSchema = z
   .object({
+    sessionId: z.uuid(),
     runId: runIdSchema,
     exitCode: z.number().int(),
     signal: z.number().int().optional()
@@ -213,10 +166,8 @@ export const terminalExitEventSchema = z
 export type TerminalExitEvent = z.infer<typeof terminalExitEventSchema>;
 
 export interface TerminalApi {
-  start(request: TerminalStartRequest): Promise<TerminalStartResult>;
   write(request: TerminalWriteRequest): Promise<TerminalEmptyResult>;
   resize(request: TerminalResizeRequest): Promise<TerminalEmptyResult>;
-  stop(request: TerminalStopRequest): Promise<TerminalEmptyResult>;
   listShellProfiles(
     request?: TerminalListShellProfilesRequest
   ): Promise<TerminalListShellProfilesResult>;

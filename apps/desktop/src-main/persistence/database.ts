@@ -22,22 +22,44 @@ export class DatabaseError extends Error {
 }
 
 export function openDatabase(databasePath: string): SqliteDatabase {
+  let db: SqliteDatabase | undefined;
   try {
     const directory = path.dirname(databasePath);
     fs.mkdirSync(directory, { recursive: true });
-    const db = new Database(databasePath);
+    db = new Database(databasePath);
     db.pragma('journal_mode = WAL');
     db.pragma('foreign_keys = ON');
     migrate(db);
     return db;
   } catch (cause) {
-    if (cause instanceof DatabaseError) {
-      throw cause;
+    let closeCause: unknown;
+    if (db !== undefined) {
+      try {
+        db.close();
+      } catch (error) {
+        closeCause = error;
+      }
+    }
+    const error =
+      cause instanceof DatabaseError
+        ? cause
+        : new DatabaseError(
+            'DATABASE_OPEN_FAILED',
+            `Failed to open WayTerminal database at ${databasePath}: ${describeError(cause)}`,
+            { cause }
+          );
+    if (closeCause === undefined) {
+      throw error;
     }
     throw new DatabaseError(
-      'DATABASE_OPEN_FAILED',
-      `Failed to open WayTerminal database at ${databasePath}: ${describeError(cause)}`,
-      { cause }
+      error.code,
+      `${error.message}; additionally failed to close the database handle: ${describeError(closeCause)}`,
+      {
+        cause: new AggregateError(
+          [error, closeCause],
+          'Database open and cleanup both failed'
+        )
+      }
     );
   }
 }

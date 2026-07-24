@@ -8,10 +8,11 @@ import {
 } from '../src-main/ipc/terminal-ipc';
 import type { StructuredLogEntry } from '../src-main/observability/structured-logger';
 import { PtyManager } from '../src-main/pty/pty-manager';
+import { RunOwnershipRegistry } from '../src-main/runtime/run-ownership';
+import { resolveShellLaunch } from '../src-main/shell/resolve-shell';
 import {
   terminalChannels,
-  terminalEmptyResultSchema,
-  terminalStartResultSchema
+  terminalEmptyResultSchema
 } from '../src-shared/terminal-contract';
 
 const managers: PtyManager[] = [];
@@ -25,84 +26,71 @@ afterEach(async () => {
 });
 
 describe('terminal IPC handlers', () => {
-  test('a renderer can start, use, resize, and stop a real PowerShell PTY', async () => {
+  test('an owning renderer can write to and resize a Session-owned PTY', async () => {
     const ipcMain = new FakeIpcMain();
     const sender = new FakeWebContents(7);
     const manager = new PtyManager();
+    const ownership = new RunOwnershipRegistry();
     managers.push(manager);
+    const launch = await resolveShellLaunch({
+      profileId: 'powershell-7',
+      defaultCwd: process.cwd()
+    });
+    const run = manager.start({
+      executable: launch.executablePath,
+      args: launch.args,
+      cwd: launch.cwd,
+      cols: 80,
+      rows: 24,
+      env: launch.env
+    });
+    const marker = `WAYTERMINAL_IPC_${crypto.randomUUID()}`;
+    const output = waitForPtyOutput(manager, run.id, marker);
+    ownership.set(run.id, {
+      sessionId: crypto.randomUUID(),
+      sender,
+      stopReason: null,
+      unsubscribeData: () => undefined,
+      unsubscribeExit: () => undefined
+    });
     const unregister = registerTerminalIpcHandlers({
       ipcMain,
       ptyManager: manager,
-      workingDirectory: process.cwd()
+      workingDirectory: process.cwd(),
+      ownership
     });
-
-    const startResult = terminalStartResultSchema.parse(
-      await ipcMain.invoke(terminalChannels.start, sender, {
-        cols: 80,
-        rows: 24,
-        shellProfileId: 'powershell-7'
-      })
-    );
-    expect(startResult.ok).toBe(true);
-    if (!startResult.ok) {
-      throw new Error(startResult.error.message);
-    }
-
-    const marker = `WAYTERMINAL_IPC_${crypto.randomUUID()}`;
-    const output = sender.waitForMessage(
-      terminalChannels.data,
-      (payload) =>
-        isRecord(payload) &&
-        typeof payload.data === 'string' &&
-        payload.data.includes(marker)
-    );
 
     expect(
       terminalEmptyResultSchema.parse(
         await ipcMain.invoke(terminalChannels.write, sender, {
-          runId: startResult.value.runId,
+          runId: run.id,
           data: `Write-Output '${marker}'\r`
         })
       )
     ).toEqual({ ok: true });
-    await expect(output).resolves.toMatchObject({
-      channel: terminalChannels.data,
-      payload: {
-        runId: startResult.value.runId,
-        data: expect.stringContaining(marker)
-      }
-    });
+    await expect(output).resolves.toContain(marker);
 
     expect(
       terminalEmptyResultSchema.parse(
         await ipcMain.invoke(terminalChannels.resize, sender, {
-          runId: startResult.value.runId,
+          runId: run.id,
           cols: 100,
           rows: 32
         })
       )
     ).toEqual({ ok: true });
 
-    expect(
-      terminalEmptyResultSchema.parse(
-        await ipcMain.invoke(terminalChannels.stop, sender, {
-          runId: startResult.value.runId
-        })
-      )
-    ).toEqual({ ok: true });
-    expect(
-      sender.messages.filter(
-        ({ channel }) => channel === terminalChannels.exit
-      )
-    ).toHaveLength(1);
-
+    await manager.stop(run.id, 'test-cleanup');
     unregister();
+    expect(ownership.getByRunId(run.id)).toBeDefined();
+    ownership.delete(run.id);
   });
 
   test('invalid IPC payloads reach the renderer as typed failures and are logged', async () => {
     const logs: StructuredLogEntry[] = [];
     const ipcMain = new FakeIpcMain();
     const sender = new FakeWebContents(11);
+    const ownership = new RunOwnershipRegistry();
     const manager = new PtyManager({
       write: (entry) => {
         logs.push(entry);
@@ -113,6 +101,7 @@ describe('terminal IPC handlers', () => {
       ipcMain,
       ptyManager: manager,
       workingDirectory: process.cwd(),
+      ownership,
       logSink: {
         write: (entry) => {
           logs.push(entry);
@@ -120,11 +109,10 @@ describe('terminal IPC handlers', () => {
       }
     });
 
-    const result = terminalStartResultSchema.parse(
-      await ipcMain.invoke(terminalChannels.start, sender, {
-        cols: 80,
-        rows: 24,
-        executable: 'cmd.exe'
+    const result = terminalEmptyResultSchema.parse(
+      await ipcMain.invoke(terminalChannels.write, sender, {
+        runId: crypto.randomUUID(),
+        data: ''
       })
     );
 
@@ -132,7 +120,7 @@ describe('terminal IPC handlers', () => {
       ok: false,
       error: {
         code: 'INVALID_REQUEST',
-        message: expect.stringContaining('terminal:start')
+        message: expect.stringContaining('terminal:write')
       }
     });
     expect(logs.at(-1)).toMatchObject({
@@ -140,7 +128,7 @@ describe('terminal IPC handlers', () => {
       component: 'terminal-ipc',
       event: 'ipc.request.failed',
       context: {
-        channel: terminalChannels.start,
+        channel: terminalChannels.write,
         senderId: sender.id
       },
       error: {
@@ -150,59 +138,40 @@ describe('terminal IPC handlers', () => {
     });
   });
 
-  test('shell profile resolution failures surface as typed SHELL_NOT_FOUND errors', async () => {
+  test('a renderer cannot control a PTY owned by another renderer', async () => {
     const ipcMain = new FakeIpcMain();
     const sender = new FakeWebContents(13);
+    const owner = new FakeWebContents(14);
     const manager = new PtyManager();
+    const ownership = new RunOwnershipRegistry();
     managers.push(manager);
+    const runId = crypto.randomUUID();
+    ownership.set(runId, {
+      sessionId: crypto.randomUUID(),
+      sender: owner,
+      stopReason: null,
+      unsubscribeData: () => undefined,
+      unsubscribeExit: () => undefined
+    });
     registerTerminalIpcHandlers({
       ipcMain,
       ptyManager: manager,
-      workingDirectory: process.cwd()
+      workingDirectory: process.cwd(),
+      ownership
     });
 
-    const result = terminalStartResultSchema.parse(
-      await ipcMain.invoke(terminalChannels.start, sender, {
-        cols: 80,
-        rows: 24,
-        shellProfileId: 'powershell-7',
-        cwd: 'C:\\wayterminal-missing-cwd-for-ipc-test'
+    const result = terminalEmptyResultSchema.parse(
+      await ipcMain.invoke(terminalChannels.write, sender, {
+        runId,
+        data: 'Get-Location\r'
       })
     );
 
     expect(result).toMatchObject({
       ok: false,
       error: {
-        code: 'INVALID_CWD',
-        message: expect.stringContaining('wayterminal-missing-cwd-for-ipc-test')
-      }
-    });
-  });
-
-  test('unknown shell profile ids surface as UNKNOWN_SHELL_PROFILE on the IPC path', async () => {
-    const ipcMain = new FakeIpcMain();
-    const sender = new FakeWebContents(19);
-    const manager = new PtyManager();
-    managers.push(manager);
-    registerTerminalIpcHandlers({
-      ipcMain,
-      ptyManager: manager,
-      workingDirectory: process.cwd()
-    });
-
-    const result = terminalStartResultSchema.parse(
-      await ipcMain.invoke(terminalChannels.start, sender, {
-        cols: 80,
-        rows: 24,
-        shellProfileId: 'fish'
-      })
-    );
-
-    expect(result).toMatchObject({
-      ok: false,
-      error: {
-        code: 'UNKNOWN_SHELL_PROFILE',
-        message: expect.stringContaining('fish')
+        code: 'INVALID_REQUEST',
+        message: expect.stringContaining('does not own')
       }
     });
   });
@@ -211,11 +180,13 @@ describe('terminal IPC handlers', () => {
     const ipcMain = new FakeIpcMain();
     const sender = new FakeWebContents(17);
     const manager = new PtyManager();
+    const ownership = new RunOwnershipRegistry();
     managers.push(manager);
     registerTerminalIpcHandlers({
       ipcMain,
       ptyManager: manager,
-      workingDirectory: process.cwd()
+      workingDirectory: process.cwd(),
+      ownership
     });
 
     const result = await ipcMain.invoke(
@@ -276,61 +247,34 @@ class FakeIpcMain implements IpcMainBoundary {
   }
 }
 
-interface SentMessage {
-  channel: string;
-  payload: unknown;
-}
-
 class FakeWebContents implements WebContentsBoundary {
-  readonly messages: SentMessage[] = [];
-  readonly #listeners = new Set<(message: SentMessage) => void>();
-
   constructor(readonly id: number) {}
 
   isDestroyed(): boolean {
     return false;
   }
 
-  send(channel: string, payload: unknown): void {
-    const message = { channel, payload };
-    this.messages.push(message);
-    for (const listener of this.#listeners) {
-      listener(message);
-    }
-  }
-
-  waitForMessage(
-    channel: string,
-    predicate: (payload: unknown) => boolean
-  ): Promise<SentMessage> {
-    const existing = this.messages.find(
-      (message) =>
-        message.channel === channel && predicate(message.payload)
-    );
-    if (existing !== undefined) {
-      return Promise.resolve(existing);
-    }
-
-    return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        this.#listeners.delete(listener);
-        reject(new Error(`Timed out waiting for IPC message: ${channel}`));
-      }, 10_000);
-      const listener = (message: SentMessage): void => {
-        if (
-          message.channel === channel &&
-          predicate(message.payload)
-        ) {
-          clearTimeout(timeout);
-          this.#listeners.delete(listener);
-          resolve(message);
-        }
-      };
-      this.#listeners.add(listener);
-    });
-  }
+  send(): void {}
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+function waitForPtyOutput(
+  manager: PtyManager,
+  runId: string,
+  marker: string
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let aggregate = '';
+    const timeout = setTimeout(() => {
+      unsubscribe();
+      reject(new Error(`Timed out waiting for PTY output: ${marker}`));
+    }, 10_000);
+    const unsubscribe = manager.onData(runId, (data) => {
+      aggregate += data;
+      if (aggregate.includes(marker)) {
+        clearTimeout(timeout);
+        unsubscribe();
+        resolve(aggregate);
+      }
+    });
+  });
 }

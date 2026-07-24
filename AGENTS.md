@@ -41,10 +41,10 @@
 - Planning is complete.
 - Work Package 0 and the initial product baseline are on `main` (`8231878` and later): WP1 PowerShell vertical slice + OTTY-inspired three-column shell. `origin/main` is the default remote branch.
 - Work Package 1 evidence: `docs/implementation/wp1-validation.md`. OTTY visual/interaction evidence: `design-qa.md`.
-- The application is a durable PTY terminal through xterm.js, a sandboxed narrow Preload API, validated Typed IPC, and node-pty, wrapped in an OTTY-inspired light shell. Tab and file sidebars remain local UI scaffolding (no Session/Workspace/filesystem provider).
+- The application is a durable PTY terminal through xterm.js, a sandboxed narrow Preload API, validated Typed IPC, and node-pty, wrapped in an OTTY-inspired light shell. Tabs now represent persisted Sessions in the primary Workspace; the file sidebar remains local UI scaffolding with no filesystem provider.
 - Renderer icons use `@phosphor-icons/vue`. Do not replace them with text glyphs, emoji, CSS drawings, or handcrafted SVGs.
-- The WP1 harness temporarily starts a sole terminal Run on mount to exercise the hard gate. This exception ends when persistent Session/Run UI is introduced; ADR-0008 remains the product behavior.
+- The WP1 auto-start harness has been removed. ADR-0008 is now enforced: launch initializes persistence and hydrates metadata without creating a PTY or Run.
 - Work Package 2 is implemented and validated: Shell Profiles evidence in `docs/implementation/wp2-validation.md` (on `main`).
-- Work Package 3 is in progress on `feat/wp3-session-persistence`: better-sqlite3 Workspace/Session/Run persistence, bootstrap interrupt, ADR-0008 hydrate-only launch, explicit Start/Stop (`docs/implementation/wp3-validation.md`).
+- Work Package 3 is in progress on `feat/wp3-session-persistence`: better-sqlite3 Workspace/Session/Run persistence, one-time startup interruption recovery, ADR-0008 hydrate-only launch, Session-owned PTYs, explicit Start/Stop, correlated events, and typed cleanup failures. Automated gates pass; the manual matrix remains pending (`docs/implementation/wp3-validation.md`).
 - Split layout and Agent Adapter work have not started.
 - Do not start WP4+ without treating WP1–WP3 validation records as the baseline.
