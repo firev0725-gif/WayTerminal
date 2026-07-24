@@ -34,6 +34,10 @@ import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 
 import { useTerminalSession } from './composables/use-terminal-session';
+import type {
+  ShellProfileId,
+  ShellProfileSummary
+} from '../src-shared/terminal-contract';
 
 interface ProjectEntry {
   name: string;
@@ -179,13 +183,25 @@ const adapterRoadmap = [
   { name: 'Pi', state: 'planned' }
 ];
 
-const terminalTitle = 'PowerShell';
 const terminalHost = ref<HTMLElement | null>(null);
 const showTabs = ref(true);
 const showFiles = ref(true);
 const fileQuery = ref('');
 const expandedPaths = ref(
   new Set(['apps', 'apps/desktop', 'apps/desktop/src-renderer', 'docs'])
+);
+const shellProfiles = ref<ShellProfileSummary[]>([]);
+const selectedShellProfileId = ref<ShellProfileId>('powershell-7');
+const activeShellProfileId = ref<ShellProfileId | null>(null);
+
+const selectedShellProfile = computed(
+  () =>
+    shellProfiles.value.find(
+      (profile) => profile.id === selectedShellProfileId.value
+    ) ?? null
+);
+const terminalTitle = computed(
+  () => selectedShellProfile.value?.name ?? 'Shell'
 );
 
 const terminal = new Terminal({
@@ -232,13 +248,19 @@ const session = useTerminalSession(
 
 const statusLabel = computed(() => {
   const status = session.status.value;
+  const shellName =
+    shellProfiles.value.find(
+      (profile) =>
+        profile.id ===
+        (activeShellProfileId.value ?? selectedShellProfileId.value)
+    )?.name ?? 'Shell';
   switch (status) {
     case 'idle':
       return 'Idle';
     case 'starting':
-      return 'Starting PowerShell';
+      return `Starting ${shellName}`;
     case 'running':
-      return `PowerShell · PID ${session.run.value?.pid ?? '—'}`;
+      return `${shellName} · PID ${session.run.value?.pid ?? '—'}`;
     case 'stopping':
       return 'Stopping';
     case 'exited':
@@ -255,7 +277,15 @@ const isBusy = computed(
     session.status.value === 'starting' ||
     session.status.value === 'stopping'
 );
-const canRestart = computed(() => session.status.value === 'exited');
+const canRestart = computed(
+  () =>
+    session.status.value === 'exited' ||
+    session.status.value === 'failed' ||
+    session.status.value === 'idle'
+);
+const canChangeShell = computed(
+  () => !isRunning.value && !isBusy.value
+);
 
 const visibleProjectEntries = computed(() => {
   const query = fileQuery.value.trim().toLocaleLowerCase();
@@ -290,6 +320,9 @@ onMounted(async () => {
       void session.write(data);
     }
   });
+  terminal.attachCustomKeyEventHandler((event) =>
+    handleTerminalKeyEvent(event)
+  );
 
   resizeObserver = new ResizeObserver(() => {
     if (resizeFrame !== null) {
@@ -302,6 +335,7 @@ onMounted(async () => {
   });
   resizeObserver.observe(host);
 
+  await loadShellProfiles();
   await startTerminal();
 });
 
@@ -317,11 +351,86 @@ onBeforeUnmount(() => {
   terminal.dispose();
 });
 
+async function loadShellProfiles(): Promise<void> {
+  try {
+    const result = await window.wayterminal.terminal.listShellProfiles();
+    if (!result.ok) {
+      session.error.value = result.error;
+      return;
+    }
+    shellProfiles.value = result.value.profiles;
+    const preferred = result.value.profiles.find(
+      (profile) => profile.id === 'powershell-7' && profile.available
+    );
+    const firstAvailable = result.value.profiles.find(
+      (profile) => profile.available
+    );
+    selectedShellProfileId.value =
+      preferred?.id ?? firstAvailable?.id ?? 'powershell-7';
+  } catch (cause) {
+    session.error.value = {
+      code: 'INTERNAL_ERROR',
+      message: `Failed to list shell profiles: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    };
+  }
+}
+
 async function startTerminal(): Promise<void> {
   fitAddon.fit();
   lastDimensions = `${terminal.cols}x${terminal.rows}`;
-  await session.start(terminal.cols, terminal.rows);
+  const profileId = selectedShellProfileId.value;
+  activeShellProfileId.value = profileId;
+  await session.start(terminal.cols, terminal.rows, {
+    shellProfileId: profileId
+  });
   terminal.focus();
+}
+
+function handleTerminalKeyEvent(event: KeyboardEvent): boolean {
+  if (event.type !== 'keydown') {
+    return true;
+  }
+
+  const isModified = event.ctrlKey || event.metaKey;
+  if (isModified && event.key.toLowerCase() === 'v') {
+    void pasteFromClipboard();
+    return false;
+  }
+  if (event.shiftKey && event.key === 'Insert') {
+    void pasteFromClipboard();
+    return false;
+  }
+  if (
+    isModified &&
+    event.key.toLowerCase() === 'c' &&
+    terminal.hasSelection()
+  ) {
+    void navigator.clipboard.writeText(terminal.getSelection());
+    return false;
+  }
+
+  return true;
+}
+
+async function pasteFromClipboard(): Promise<void> {
+  if (session.status.value !== 'running') {
+    return;
+  }
+  try {
+    const text = await navigator.clipboard.readText();
+    if (text.length > 0) {
+      await session.write(text);
+    }
+  } catch (cause) {
+    session.error.value = {
+      code: 'INTERNAL_ERROR',
+      message: `Clipboard paste failed: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    };
+  }
 }
 
 function fitAndResize(): void {
@@ -565,7 +674,7 @@ function iconForEntry(entry: ProjectEntry): Component {
 
       <section
         class="terminal-pane"
-        aria-label="PowerShell terminal"
+        aria-label="Terminal"
       >
         <header class="terminal-heading">
           <div class="breadcrumb">
@@ -584,7 +693,27 @@ function iconForEntry(entry: ProjectEntry): Component {
             />
             <strong>{{ terminalTitle }}</strong>
           </div>
-          <span class="encoding">UTF-8 · xterm-256color</span>
+          <div class="terminal-heading-meta">
+            <label class="shell-picker">
+              <span class="sr-only">Shell profile</span>
+              <select
+                v-model="selectedShellProfileId"
+                :disabled="!canChangeShell"
+                aria-label="Shell profile"
+              >
+                <option
+                  v-for="profile in shellProfiles"
+                  :key="profile.id"
+                  :value="profile.id"
+                  :disabled="!profile.available"
+                >
+                  {{ profile.name
+                  }}{{ profile.available ? '' : ' (unavailable)' }}
+                </option>
+              </select>
+            </label>
+            <span class="encoding">UTF-8 · xterm-256color</span>
+          </div>
         </header>
 
         <div class="terminal-surface">
@@ -602,7 +731,7 @@ function iconForEntry(entry: ProjectEntry): Component {
               <p class="error-code">
                 {{ session.error.value.code }}
               </p>
-              <h2>PowerShell could not continue</h2>
+              <h2>Shell could not continue</h2>
               <p>{{ session.error.value.message }}</p>
             </div>
             <button
@@ -642,7 +771,7 @@ function iconForEntry(entry: ProjectEntry): Component {
           </div>
 
           <div class="terminal-controls">
-            <span>Ctrl+C interrupts</span>
+            <span>Ctrl+C copy/interrupt · Ctrl+V paste</span>
             <button
               v-if="isRunning"
               class="text-button danger"
@@ -665,7 +794,7 @@ function iconForEntry(entry: ProjectEntry): Component {
                 :size="14"
                 weight="bold"
               />
-              Restart
+              {{ session.status.value === 'idle' ? 'Start' : 'Restart' }}
             </button>
           </div>
         </footer>

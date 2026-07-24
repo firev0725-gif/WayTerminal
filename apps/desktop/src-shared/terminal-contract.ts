@@ -5,6 +5,7 @@ export const terminalChannels = {
   write: 'terminal:write',
   resize: 'terminal:resize',
   stop: 'terminal:stop',
+  listShellProfiles: 'terminal:listShellProfiles',
   data: 'terminal:data',
   exit: 'terminal:exit'
 } as const;
@@ -12,14 +13,26 @@ export const terminalChannels = {
 const terminalDimensionSchema = z.number().int().min(1).max(1_000);
 const runIdSchema = z.uuid();
 
+export const shellProfileIdSchema = z.enum([
+  'powershell-7',
+  'windows-powershell',
+  'cmd',
+  'wsl-ubuntu'
+]);
+
+export type ShellProfileId = z.infer<typeof shellProfileIdSchema>;
+
 export const terminalStartRequestSchema = z
   .object({
     cols: terminalDimensionSchema,
-    rows: terminalDimensionSchema
+    rows: terminalDimensionSchema,
+    shellProfileId: shellProfileIdSchema.default('powershell-7'),
+    cwd: z.string().min(1).max(4_096).optional()
   })
   .strict();
 
-export type TerminalStartRequest = z.infer<
+/** Caller payload; `shellProfileId` defaults to `powershell-7` during parse. */
+export type TerminalStartRequest = z.input<
   typeof terminalStartRequestSchema
 >;
 
@@ -56,6 +69,27 @@ export type TerminalStopRequest = z.infer<
   typeof terminalStopRequestSchema
 >;
 
+export const terminalListShellProfilesRequestSchema = z
+  .object({})
+  .strict();
+
+export type TerminalListShellProfilesRequest = z.infer<
+  typeof terminalListShellProfilesRequestSchema
+>;
+
+export const shellProfileSummarySchema = z
+  .object({
+    id: shellProfileIdSchema,
+    name: z.string().min(1),
+    available: z.boolean(),
+    detail: z.string().min(1).optional()
+  })
+  .strict();
+
+export type ShellProfileSummary = z.infer<
+  typeof shellProfileSummarySchema
+>;
+
 export const terminalRunSchema = z
   .object({
     runId: runIdSchema,
@@ -68,6 +102,9 @@ export type TerminalRun = z.infer<typeof terminalRunSchema>;
 export const terminalErrorCodeSchema = z.enum([
   'INVALID_REQUEST',
   'INVALID_DIMENSIONS',
+  'INVALID_CWD',
+  'UNKNOWN_SHELL_PROFILE',
+  'SHELL_NOT_FOUND',
   'PROCESS_TREE_KILL_FAILED',
   'PROCESS_EXIT_TIMEOUT',
   'PTY_RESIZE_FAILED',
@@ -124,6 +161,27 @@ export type TerminalEmptyResult = z.infer<
   typeof terminalEmptyResultSchema
 >;
 
+export const terminalListShellProfilesResultSchema = z.discriminatedUnion(
+  'ok',
+  [
+    z
+      .object({
+        ok: z.literal(true),
+        value: z
+          .object({
+            profiles: z.array(shellProfileSummarySchema).min(1)
+          })
+          .strict()
+      })
+      .strict(),
+    terminalFailureResultSchema
+  ]
+);
+
+export type TerminalListShellProfilesResult = z.infer<
+  typeof terminalListShellProfilesResultSchema
+>;
+
 export const terminalDataEventSchema = z
   .object({
     runId: runIdSchema,
@@ -148,6 +206,9 @@ export interface TerminalApi {
   write(request: TerminalWriteRequest): Promise<TerminalEmptyResult>;
   resize(request: TerminalResizeRequest): Promise<TerminalEmptyResult>;
   stop(request: TerminalStopRequest): Promise<TerminalEmptyResult>;
+  listShellProfiles(
+    request?: TerminalListShellProfilesRequest
+  ): Promise<TerminalListShellProfilesResult>;
   onData(listener: (event: TerminalDataEvent) => void): () => void;
   onExit(listener: (event: TerminalExitEvent) => void): () => void;
 }

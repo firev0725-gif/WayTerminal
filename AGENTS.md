@@ -39,13 +39,10 @@
 ## Current Status
 
 - Planning is complete.
-- Work Package 0 is complete: `main` contains planning commit `ec4ea4d`; `origin` is `git@github.com:firev0725-gif/WayTerminal.git`.
-- Work Package 1 is implemented and validated on `feat/terminal-vertical-slice` (`27910dd`).
-- Remote write has occurred for `feat/otty-inspired-shell` (`cb247aa`); no pull request has been opened. At last sync, remote tracking showed only `origin/feat/otty-inspired-shell` (no `origin/main`).
-- The current application is a single PowerShell 7 vertical slice through xterm.js, a sandboxed narrow Preload API, validated Typed IPC, and node-pty.
-- `feat/otty-inspired-shell` adds the first renderer design sample: an OTTY-inspired light, three-column shell around the same live PowerShell Run. Its tab and file sidebars are explicitly local UI scaffolding; no persistent Session, Workspace, or filesystem provider has been implemented.
+- Work Package 0 and the initial product baseline are on `main` (`8231878` and later): WP1 PowerShell vertical slice + OTTY-inspired three-column shell. `origin/main` is the default remote branch.
+- Work Package 1 evidence: `docs/implementation/wp1-validation.md`. OTTY visual/interaction evidence: `design-qa.md`.
+- The application is a durable PTY terminal through xterm.js, a sandboxed narrow Preload API, validated Typed IPC, and node-pty, wrapped in an OTTY-inspired light shell. Tab and file sidebars remain local UI scaffolding (no Session/Workspace/filesystem provider).
 - Renderer icons use `@phosphor-icons/vue`. Do not replace them with text glyphs, emoji, CSS drawings, or handcrafted SVGs.
-- `pnpm lint`, `pnpm typecheck`, `pnpm test` (21 tests), and `pnpm build` pass. Manual runtime evidence is recorded in `docs/implementation/wp1-validation.md`, and the visual comparison and interaction evidence are recorded in `design-qa.md`.
-- The WP1 harness temporarily starts its sole PowerShell Run on mount to exercise the hard gate. This exception ends when persistent Session/Run UI is introduced; ADR-0008 remains the product behavior.
-- Work Package 2 (Shell profiles and native TUI compatibility) is the next ordered gate. Workspace, persistence, split, and Agent Adapter work have not started.
-- Do not start downstream work without treating the WP1 implementation and validation record as the new baseline.
+- The WP1 harness temporarily starts a sole terminal Run on mount to exercise the hard gate. This exception ends when persistent Session/Run UI is introduced; ADR-0008 remains the product behavior.
+- Work Package 2 is in progress on `feat/wp2-shell-profiles`: built-in Shell Profiles, fail-fast resolution, toolbar picker, copy/paste, and compatibility evidence (`docs/implementation/wp2-validation.md`). Workspace, persistence, split, and Agent Adapter work have not started.
+- Do not start WP3+ without treating the WP1 validation record and WP2 shell gate as the baseline.

@@ -10,13 +10,20 @@ import {
 } from '../pty/pty-manager';
 import type { PtyManager } from '../pty/pty-manager';
 import {
+  listShellProfileAvailability,
+  resolveShellLaunch,
+  ShellResolveError
+} from '../shell/resolve-shell';
+import {
   terminalChannels,
+  terminalListShellProfilesRequestSchema,
   terminalResizeRequestSchema,
   terminalStartRequestSchema,
   terminalStopRequestSchema,
   terminalWriteRequestSchema,
   type TerminalEmptyResult,
   type TerminalErrorCode,
+  type TerminalListShellProfilesResult,
   type TerminalStartResult
 } from '../../src-shared/terminal-contract';
 
@@ -69,7 +76,8 @@ export function registerTerminalIpcHandlers({
     terminalChannels.start,
     terminalChannels.write,
     terminalChannels.resize,
-    terminalChannels.stop
+    terminalChannels.stop,
+    terminalChannels.listShellProfiles
   ];
 
   ipcMain.handle(
@@ -82,12 +90,19 @@ export function registerTerminalIpcHandlers({
         terminalStartRequestSchema,
         logSink,
         async (request) => {
+          const launch = await resolveShellLaunch({
+            profileId: request.shellProfileId,
+            cwd: request.cwd,
+            defaultCwd: workingDirectory
+          });
+
           const run = ptyManager.start({
-            executable: 'pwsh.exe',
-            args: ['-NoLogo', '-NoProfile'],
-            cwd: workingDirectory,
+            executable: launch.executablePath,
+            args: launch.args,
+            cwd: launch.cwd,
             cols: request.cols,
-            rows: request.rows
+            rows: request.rows,
+            env: launch.env
           });
 
           const unsubscribeData = ptyManager.onData(
@@ -129,6 +144,23 @@ export function registerTerminalIpcHandlers({
             sender: event.sender,
             unsubscribeData,
             unsubscribeExit
+          });
+
+          logSink.write({
+            timestamp: new Date().toISOString(),
+            level: 'info',
+            component: 'terminal-ipc',
+            event: 'ipc.shell.started',
+            runId: run.id,
+            durationMs: undefined,
+            context: {
+              shellProfileId: launch.profile.id,
+              executable: launch.executablePath,
+              cwd: launch.cwd,
+              cols: request.cols,
+              rows: request.rows
+            },
+            error: undefined
           });
 
           return {
@@ -189,6 +221,25 @@ export function registerTerminalIpcHandlers({
           assertRunOwner(owners, request.runId, event.sender);
           await ptyManager.stop(request.runId, 'renderer-request');
           return { ok: true };
+        }
+      )
+  );
+
+  ipcMain.handle(
+    terminalChannels.listShellProfiles,
+    async (event, payload): Promise<TerminalListShellProfilesResult> =>
+      await handleRequest(
+        terminalChannels.listShellProfiles,
+        event,
+        payload ?? {},
+        terminalListShellProfilesRequestSchema,
+        logSink,
+        async () => {
+          const profiles = await listShellProfileAvailability();
+          return {
+            ok: true,
+            value: { profiles }
+          };
         }
       )
   );
@@ -316,6 +367,9 @@ function toTerminalIpcError(
 ): TerminalIpcError {
   if (cause instanceof TerminalIpcError) {
     return cause;
+  }
+  if (cause instanceof ShellResolveError) {
+    return new TerminalIpcError(cause.code, cause.message, { cause });
   }
   if (cause instanceof PtyManagerError) {
     return new TerminalIpcError(cause.code, cause.message, { cause });

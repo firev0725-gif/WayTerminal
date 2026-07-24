@@ -1,6 +1,7 @@
 import { ref, type Ref } from 'vue';
 
 import type {
+  ShellProfileId,
   TerminalApi,
   TerminalCommandError,
   TerminalRun
@@ -14,12 +15,21 @@ export type TerminalSessionStatus =
   | 'exited'
   | 'failed';
 
+export interface TerminalStartOptions {
+  shellProfileId?: ShellProfileId;
+  cwd?: string;
+}
+
 export interface TerminalSession {
   status: Ref<TerminalSessionStatus>;
   run: Ref<TerminalRun | null>;
   error: Ref<TerminalCommandError | null>;
   exitCode: Ref<number | null>;
-  start(cols: number, rows: number): Promise<void>;
+  start(
+    cols: number,
+    rows: number,
+    options?: TerminalStartOptions
+  ): Promise<void>;
   write(data: string): Promise<void>;
   resize(cols: number, rows: number): Promise<void>;
   stop(): Promise<void>;
@@ -61,14 +71,23 @@ export function useTerminalSession(
     status.value = 'exited';
   });
 
-  async function start(cols: number, rows: number): Promise<void> {
+  async function start(
+    cols: number,
+    rows: number,
+    options: TerminalStartOptions = {}
+  ): Promise<void> {
     assertStatus(['idle', 'exited', 'failed'], 'start');
     status.value = 'starting';
     error.value = null;
     exitCode.value = null;
 
     try {
-      const result = await api.start({ cols, rows });
+      const result = await api.start({
+        cols,
+        rows,
+        shellProfileId: options.shellProfileId ?? 'powershell-7',
+        cwd: options.cwd
+      });
       if (!result.ok) {
         recordFailure(result.error);
         return;

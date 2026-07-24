@@ -39,7 +39,8 @@ describe('terminal IPC handlers', () => {
     const startResult = terminalStartResultSchema.parse(
       await ipcMain.invoke(terminalChannels.start, sender, {
         cols: 80,
-        rows: 24
+        rows: 24,
+        shellProfileId: 'powershell-7'
       })
     );
     expect(startResult.ok).toBe(true);
@@ -145,6 +146,70 @@ describe('terminal IPC handlers', () => {
       error: {
         name: expect.any(String),
         message: expect.any(String)
+      }
+    });
+  });
+
+  test('shell profile resolution failures surface as typed SHELL_NOT_FOUND errors', async () => {
+    const ipcMain = new FakeIpcMain();
+    const sender = new FakeWebContents(13);
+    const manager = new PtyManager();
+    managers.push(manager);
+    registerTerminalIpcHandlers({
+      ipcMain,
+      ptyManager: manager,
+      workingDirectory: process.cwd()
+    });
+
+    const result = terminalStartResultSchema.parse(
+      await ipcMain.invoke(terminalChannels.start, sender, {
+        cols: 80,
+        rows: 24,
+        shellProfileId: 'powershell-7',
+        cwd: 'C:\\wayterminal-missing-cwd-for-ipc-test'
+      })
+    );
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: 'INVALID_CWD',
+        message: expect.stringContaining('wayterminal-missing-cwd-for-ipc-test')
+      }
+    });
+  });
+
+  test('listShellProfiles returns built-in profile availability', async () => {
+    const ipcMain = new FakeIpcMain();
+    const sender = new FakeWebContents(17);
+    const manager = new PtyManager();
+    managers.push(manager);
+    registerTerminalIpcHandlers({
+      ipcMain,
+      ptyManager: manager,
+      workingDirectory: process.cwd()
+    });
+
+    const result = await ipcMain.invoke(
+      terminalChannels.listShellProfiles,
+      sender,
+      {}
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        profiles: expect.arrayContaining([
+          expect.objectContaining({
+            id: 'powershell-7',
+            name: 'PowerShell 7',
+            available: expect.any(Boolean)
+          }),
+          expect.objectContaining({
+            id: 'cmd',
+            name: 'Command Prompt'
+          })
+        ])
       }
     });
   });

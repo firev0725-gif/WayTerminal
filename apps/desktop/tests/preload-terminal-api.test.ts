@@ -28,7 +28,8 @@ describe('preload terminal API', () => {
       terminalChannels.start,
       {
         cols: 80,
-        rows: 24
+        rows: 24,
+        shellProfileId: 'powershell-7'
       }
     );
     expect(result).toEqual({

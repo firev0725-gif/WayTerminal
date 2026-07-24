@@ -19,6 +19,7 @@ export interface StartPtyRequest {
   cwd: string;
   cols: number;
   rows: number;
+  env?: Record<string, string>;
 }
 
 export interface PtyRun {
@@ -110,7 +111,7 @@ export class PtyManager {
         cwd: request.cwd,
         cols: request.cols,
         rows: request.rows,
-        env: globalThis.process.env
+        env: mergeProcessEnv(request.env)
       });
     } catch (cause) {
       const error = new PtyManagerError(
@@ -455,6 +456,21 @@ function isProcessAlive(pid: number): boolean {
 
     throw error;
   }
+}
+
+function mergeProcessEnv(
+  overrides?: Record<string, string>
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(globalThis.process.env)) {
+    if (value !== undefined) {
+      env[key] = value;
+    }
+  }
+  if (overrides !== undefined) {
+    Object.assign(env, overrides);
+  }
+  return env;
 }
 
 function describeError(error: unknown): string {

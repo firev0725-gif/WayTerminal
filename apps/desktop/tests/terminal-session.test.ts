@@ -46,6 +46,7 @@ function createTerminalApi(
     write: unexpected,
     resize: unexpected,
     stop: unexpected,
+    listShellProfiles: unexpected,
     onData: () => () => undefined,
     onExit: () => () => undefined,
     ...overrides

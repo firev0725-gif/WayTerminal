@@ -3,6 +3,8 @@ import {
   terminalDataEventSchema,
   terminalEmptyResultSchema,
   terminalExitEventSchema,
+  terminalListShellProfilesRequestSchema,
+  terminalListShellProfilesResultSchema,
   terminalResizeRequestSchema,
   terminalStartRequestSchema,
   terminalStartResultSchema,
@@ -60,6 +62,15 @@ export function createTerminalApi(
         payload
       );
       return terminalEmptyResultSchema.parse(response);
+    },
+
+    async listShellProfiles(request = {}) {
+      const payload = terminalListShellProfilesRequestSchema.parse(request);
+      const response = await ipcRenderer.invoke(
+        terminalChannels.listShellProfiles,
+        payload
+      );
+      return terminalListShellProfilesResultSchema.parse(response);
     },
 
     onData(listener) {

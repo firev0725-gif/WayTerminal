@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 
 import {
   terminalEmptyResultSchema,
+  terminalListShellProfilesResultSchema,
   terminalResizeRequestSchema,
   terminalStartResultSchema,
   terminalStartRequestSchema,
@@ -15,6 +16,37 @@ describe('terminal IPC contract', () => {
       cols: 80,
       rows: 24,
       executable: 'cmd.exe'
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  test('start accepts a built-in shell profile id and defaults to PowerShell 7', () => {
+    const withProfile = terminalStartRequestSchema.safeParse({
+      cols: 80,
+      rows: 24,
+      shellProfileId: 'cmd'
+    });
+    const withDefault = terminalStartRequestSchema.safeParse({
+      cols: 80,
+      rows: 24
+    });
+
+    expect(withProfile.success).toBe(true);
+    if (withProfile.success) {
+      expect(withProfile.data.shellProfileId).toBe('cmd');
+    }
+    expect(withDefault.success).toBe(true);
+    if (withDefault.success) {
+      expect(withDefault.data.shellProfileId).toBe('powershell-7');
+    }
+  });
+
+  test('start rejects unknown shell profile ids', () => {
+    const result = terminalStartRequestSchema.safeParse({
+      cols: 80,
+      rows: 24,
+      shellProfileId: 'fish'
     });
 
     expect(result.success).toBe(false);
@@ -58,13 +90,27 @@ describe('terminal IPC contract', () => {
     const failure = {
       ok: false,
       error: {
-        code: 'UNKNOWN_RUN',
-        message: 'The PTY no longer exists'
+        code: 'SHELL_NOT_FOUND',
+        message: 'pwsh.exe was not found on PATH'
       }
     };
 
     expect(terminalStartResultSchema.safeParse(failure).success).toBe(true);
     expect(terminalEmptyResultSchema.safeParse(failure).success).toBe(true);
+    expect(
+      terminalListShellProfilesResultSchema.safeParse({
+        ok: true,
+        value: {
+          profiles: [
+            {
+              id: 'powershell-7',
+              name: 'PowerShell 7',
+              available: true
+            }
+          ]
+        }
+      }).success
+    ).toBe(true);
     expect(
       terminalEmptyResultSchema.safeParse({
         ok: false,
