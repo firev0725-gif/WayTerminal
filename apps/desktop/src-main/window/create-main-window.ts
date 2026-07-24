@@ -4,13 +4,20 @@ import { BrowserWindow } from 'electron';
 
 export function createMainWindow(): BrowserWindow {
   const window = new BrowserWindow({
-    width: 1180,
-    height: 760,
-    minWidth: 720,
-    minHeight: 480,
+    width: 1280,
+    height: 820,
+    minWidth: 760,
+    minHeight: 520,
     show: false,
-    backgroundColor: '#0a0d12',
+    autoHideMenuBar: true,
+    backgroundColor: '#d9dde1',
     title: 'WayTerminal',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#efeee9',
+      symbolColor: '#62655f',
+      height: 42
+    },
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,

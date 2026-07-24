@@ -1,41 +1,222 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  type Component
+} from 'vue';
+import {
+  PhArrowClockwise,
+  PhCaretDown,
+  PhCaretRight,
+  PhCircle,
+  PhFile,
+  PhFileCode,
+  PhFileMd,
+  PhFileTs,
+  PhFileVue,
+  PhFolder,
+  PhFolderOpen,
+  PhGitBranch,
+  PhMagnifyingGlass,
+  PhPlay,
+  PhRobot,
+  PhSidebar,
+  PhSidebarSimple,
+  PhSpinnerGap,
+  PhStop,
+  PhTerminalWindow
+} from '@phosphor-icons/vue';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 
 import { useTerminalSession } from './composables/use-terminal-session';
 
+interface ProjectEntry {
+  name: string;
+  path: string;
+  kind: 'file' | 'folder';
+  depth: number;
+  parents: string[];
+}
+
+const projectEntries: ProjectEntry[] = [
+  {
+    name: 'apps',
+    path: 'apps',
+    kind: 'folder',
+    depth: 0,
+    parents: []
+  },
+  {
+    name: 'desktop',
+    path: 'apps/desktop',
+    kind: 'folder',
+    depth: 1,
+    parents: ['apps']
+  },
+  {
+    name: 'src-main',
+    path: 'apps/desktop/src-main',
+    kind: 'folder',
+    depth: 2,
+    parents: ['apps', 'apps/desktop']
+  },
+  {
+    name: 'src-renderer',
+    path: 'apps/desktop/src-renderer',
+    kind: 'folder',
+    depth: 2,
+    parents: ['apps', 'apps/desktop']
+  },
+  {
+    name: 'App.vue',
+    path: 'apps/desktop/src-renderer/App.vue',
+    kind: 'file',
+    depth: 3,
+    parents: ['apps', 'apps/desktop', 'apps/desktop/src-renderer']
+  },
+  {
+    name: 'styles.css',
+    path: 'apps/desktop/src-renderer/styles.css',
+    kind: 'file',
+    depth: 3,
+    parents: ['apps', 'apps/desktop', 'apps/desktop/src-renderer']
+  },
+  {
+    name: 'docs',
+    path: 'docs',
+    kind: 'folder',
+    depth: 0,
+    parents: []
+  },
+  {
+    name: 'adr',
+    path: 'docs/adr',
+    kind: 'folder',
+    depth: 1,
+    parents: ['docs']
+  },
+  {
+    name: 'implementation',
+    path: 'docs/implementation',
+    kind: 'folder',
+    depth: 1,
+    parents: ['docs']
+  },
+  {
+    name: 'wp1-validation.md',
+    path: 'docs/implementation/wp1-validation.md',
+    kind: 'file',
+    depth: 2,
+    parents: ['docs', 'docs/implementation']
+  },
+  {
+    name: 'agent-terminal-implementation-plan.md',
+    path: 'agent-terminal-implementation-plan.md',
+    kind: 'file',
+    depth: 0,
+    parents: []
+  },
+  {
+    name: 'AGENTS.md',
+    path: 'AGENTS.md',
+    kind: 'file',
+    depth: 0,
+    parents: []
+  },
+  {
+    name: 'CONTEXT.md',
+    path: 'CONTEXT.md',
+    kind: 'file',
+    depth: 0,
+    parents: []
+  },
+  {
+    name: 'eslint.config.mjs',
+    path: 'eslint.config.mjs',
+    kind: 'file',
+    depth: 0,
+    parents: []
+  },
+  {
+    name: 'package.json',
+    path: 'package.json',
+    kind: 'file',
+    depth: 0,
+    parents: []
+  },
+  {
+    name: 'pnpm-workspace.yaml',
+    path: 'pnpm-workspace.yaml',
+    kind: 'file',
+    depth: 0,
+    parents: []
+  },
+  {
+    name: 'tsconfig.base.json',
+    path: 'tsconfig.base.json',
+    kind: 'file',
+    depth: 0,
+    parents: []
+  },
+  {
+    name: 'vitest.config.ts',
+    path: 'vitest.config.ts',
+    kind: 'file',
+    depth: 0,
+    parents: []
+  }
+];
+
+const adapterRoadmap = [
+  { name: 'Grok Build', state: 'next' },
+  { name: 'Codex', state: 'planned' },
+  { name: 'OpenCode', state: 'planned' },
+  { name: 'Pi', state: 'planned' }
+];
+
+const terminalTitle = 'PowerShell';
 const terminalHost = ref<HTMLElement | null>(null);
+const showTabs = ref(true);
+const showFiles = ref(true);
+const fileQuery = ref('');
+const expandedPaths = ref(
+  new Set(['apps', 'apps/desktop', 'apps/desktop/src-renderer', 'docs'])
+);
+
 const terminal = new Terminal({
   cursorBlink: true,
   cursorStyle: 'bar',
   fontFamily:
     '"Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, monospace',
   fontSize: 14,
-  lineHeight: 1.25,
+  lineHeight: 1.28,
   scrollback: 10_000,
   theme: {
-    background: '#0a0d12',
-    foreground: '#dce3ec',
-    cursor: '#75d8a3',
-    cursorAccent: '#0a0d12',
-    selectionBackground: '#315f4c99',
-    black: '#0a0d12',
-    brightBlack: '#59636f',
-    green: '#75d8a3',
-    brightGreen: '#9aebbc',
-    cyan: '#66c9d5',
-    brightCyan: '#91e3ec',
-    blue: '#79a7ff',
-    brightBlue: '#a4c4ff',
-    red: '#ff7b86',
-    brightRed: '#ff9ca5',
-    yellow: '#e3c66d',
-    brightYellow: '#f2da8e',
-    magenta: '#c59cff',
-    brightMagenta: '#d9bdff',
-    white: '#dce3ec',
+    background: '#fbfbf8',
+    foreground: '#303330',
+    cursor: '#267a57',
+    cursorAccent: '#fbfbf8',
+    selectionBackground: '#79c9e84d',
+    black: '#202321',
+    brightBlack: '#7f827d',
+    green: '#267a57',
+    brightGreen: '#35976f',
+    cyan: '#2195bd',
+    brightCyan: '#42b6d7',
+    blue: '#3e7fb2',
+    brightBlue: '#61a4cf',
+    red: '#b54c57',
+    brightRed: '#d36a74',
+    yellow: '#a96a22',
+    brightYellow: '#ca8737',
+    magenta: '#7b5fa6',
+    brightMagenta: '#987bc0',
+    white: '#d6d6d0',
     brightWhite: '#ffffff'
   }
 });
@@ -48,6 +229,7 @@ const session = useTerminalSession(
     terminal.write(data);
   }
 );
+
 const statusLabel = computed(() => {
   const status = session.status.value;
   switch (status) {
@@ -66,9 +248,28 @@ const statusLabel = computed(() => {
   }
   return assertNever(status);
 });
-const isRunning = computed(
-  () => session.status.value === 'running'
+
+const isRunning = computed(() => session.status.value === 'running');
+const isBusy = computed(
+  () =>
+    session.status.value === 'starting' ||
+    session.status.value === 'stopping'
 );
+const canRestart = computed(() => session.status.value === 'exited');
+
+const visibleProjectEntries = computed(() => {
+  const query = fileQuery.value.trim().toLocaleLowerCase();
+  if (query.length > 0) {
+    return projectEntries.filter((entry) =>
+      entry.path.toLocaleLowerCase().includes(query)
+    );
+  }
+
+  return projectEntries.filter((entry) =>
+    entry.parents.every((parent) => expandedPaths.value.has(parent))
+  );
+});
+
 let resizeObserver: ResizeObserver | null = null;
 let resizeFrame: number | null = null;
 let lastDimensions = '';
@@ -109,6 +310,9 @@ onBeforeUnmount(() => {
     cancelAnimationFrame(resizeFrame);
   }
   resizeObserver?.disconnect();
+  if (session.status.value === 'running') {
+    void session.stop();
+  }
   session.dispose();
   terminal.dispose();
 });
@@ -137,84 +341,431 @@ function assertNever(value: never): never {
   throw new Error(`Unhandled terminal status: ${String(value)}`);
 }
 
-async function retry(): Promise<void> {
+async function restartTerminal(): Promise<void> {
   session.clearError();
   terminal.reset();
+  await nextTick();
   await startTerminal();
+}
+
+function focusTerminal(): void {
+  terminal.focus();
+}
+
+function toggleTabs(): void {
+  showTabs.value = !showTabs.value;
+  refitAfterLayoutChange();
+}
+
+function toggleFiles(): void {
+  showFiles.value = !showFiles.value;
+  refitAfterLayoutChange();
+}
+
+function refitAfterLayoutChange(): void {
+  void nextTick(() => {
+    fitAndResize();
+    terminal.focus();
+  });
+}
+
+function toggleFolder(path: string): void {
+  const nextPaths = new Set(expandedPaths.value);
+  if (nextPaths.has(path)) {
+    nextPaths.delete(path);
+  } else {
+    nextPaths.add(path);
+  }
+  expandedPaths.value = nextPaths;
+}
+
+function isFolderOpen(entry: ProjectEntry): boolean {
+  return (
+    fileQuery.value.trim().length > 0 || expandedPaths.value.has(entry.path)
+  );
+}
+
+function iconForEntry(entry: ProjectEntry): Component {
+  if (entry.kind === 'folder') {
+    return isFolderOpen(entry) ? PhFolderOpen : PhFolder;
+  }
+  if (entry.name.endsWith('.vue')) {
+    return PhFileVue;
+  }
+  if (entry.name.endsWith('.ts')) {
+    return PhFileTs;
+  }
+  if (entry.name.endsWith('.md')) {
+    return PhFileMd;
+  }
+  if (
+    entry.name.endsWith('.json') ||
+    entry.name.endsWith('.css') ||
+    entry.name.endsWith('.yaml')
+  ) {
+    return PhFileCode;
+  }
+  return PhFile;
 }
 </script>
 
 <template>
   <main class="app-shell">
-    <header class="topbar">
-      <div class="brand-lockup">
-        <div
-          class="brand-mark"
-          aria-hidden="true"
-        >
-          <span>&gt;_</span>
-        </div>
-        <div>
-          <h1>WayTerminal</h1>
-          <p>PowerShell vertical slice</p>
-        </div>
-      </div>
-
-      <div class="run-state">
-        <span
-          class="status-dot"
-          :class="{ active: isRunning, failed: session.error.value }"
-          aria-hidden="true"
+    <header class="window-bar">
+      <button
+        class="brand-button"
+        type="button"
+        title="Focus PowerShell"
+        aria-label="Focus PowerShell terminal"
+        @click="focusTerminal"
+      >
+        <PhTerminalWindow
+          :size="17"
+          weight="regular"
         />
-        <span>{{ statusLabel }}</span>
+        <span>WayTerminal</span>
+      </button>
+
+      <p class="window-title">
+        {{ terminalTitle }}
+      </p>
+
+      <nav
+        class="window-actions"
+        aria-label="Workspace panels"
+      >
         <button
-          v-if="isRunning"
-          class="quiet-button"
+          class="icon-button"
+          :class="{ selected: showTabs }"
           type="button"
-          @click="session.stop"
+          title="Toggle terminal tabs"
+          :aria-pressed="showTabs"
+          @click="toggleTabs"
         >
-          Stop
+          <PhSidebar
+            :size="17"
+            weight="regular"
+          />
+          <span class="sr-only">Toggle terminal tabs</span>
         </button>
-      </div>
+        <button
+          class="toolbar-button"
+          :class="{ selected: showFiles }"
+          type="button"
+          title="Toggle project files"
+          :aria-pressed="showFiles"
+          @click="toggleFiles"
+        >
+          <PhFolder
+            :size="16"
+            weight="regular"
+          />
+          <span>Files</span>
+        </button>
+      </nav>
     </header>
 
-    <section
-      class="terminal-card"
-      aria-label="PowerShell terminal"
+    <div
+      class="workspace-frame"
+      :class="{
+        'tabs-hidden': !showTabs,
+        'files-hidden': !showFiles
+      }"
     >
-      <div class="terminal-chrome">
-        <span>pwsh.exe</span>
-        <span class="terminal-meta">UTF-8 · xterm-256color</span>
-      </div>
-      <div
-        ref="terminalHost"
-        class="terminal-host"
-      />
-
-      <div
-        v-if="session.error.value"
-        class="error-panel"
-        role="alert"
+      <aside
+        v-if="showTabs"
+        class="session-sidebar"
+        aria-label="Terminal tabs and adapter roadmap"
       >
-        <div>
-          <p class="error-code">
-            {{ session.error.value.code }}
-          </p>
-          <h2>PowerShell could not continue</h2>
-          <p>{{ session.error.value.message }}</p>
+        <div class="panel-heading">
+          <span>TABS</span>
+          <button
+            class="icon-button subtle"
+            type="button"
+            title="Hide terminal tabs"
+            aria-label="Hide terminal tabs"
+            @click="toggleTabs"
+          >
+            <PhSidebarSimple
+              :size="16"
+              weight="regular"
+            />
+          </button>
         </div>
-        <button
-          type="button"
-          @click="retry"
-        >
-          Retry
-        </button>
-      </div>
-    </section>
 
-    <footer>
-      <span>Ctrl+C interrupts the foreground command</span>
-      <span>Close protection verifies the full process tree</span>
-    </footer>
+        <div class="session-list">
+          <button
+            class="session-row active"
+            type="button"
+            @click="focusTerminal"
+          >
+            <PhTerminalWindow
+              class="row-icon"
+              :size="17"
+              weight="regular"
+            />
+            <span class="session-copy">
+              <strong>PowerShell</strong>
+              <small>WayTerminal</small>
+            </span>
+            <span class="session-state">
+              <PhSpinnerGap
+                v-if="isBusy"
+                class="spin"
+                :size="13"
+                weight="bold"
+              />
+              <PhCircle
+                v-else
+                :class="{
+                  online: isRunning,
+                  failed: session.error.value
+                }"
+                :size="8"
+                weight="fill"
+              />
+              <code>pwsh</code>
+            </span>
+          </button>
+        </div>
+
+        <section
+          class="roadmap"
+          aria-labelledby="adapter-roadmap-heading"
+        >
+          <div class="section-label">
+            <span id="adapter-roadmap-heading">NEXT ADAPTERS</span>
+            <span>V1</span>
+          </div>
+          <div
+            v-for="adapter in adapterRoadmap"
+            :key="adapter.name"
+            class="roadmap-row"
+          >
+            <PhRobot
+              :size="16"
+              weight="regular"
+            />
+            <span>{{ adapter.name }}</span>
+            <small>{{ adapter.state }}</small>
+          </div>
+        </section>
+
+        <div class="sidebar-note">
+          <PhFileMd
+            :size="16"
+            weight="regular"
+          />
+          <span>
+            <strong>Implementation plan</strong>
+            <small>WP1 baseline · single live Run</small>
+          </span>
+        </div>
+      </aside>
+
+      <section
+        class="terminal-pane"
+        aria-label="PowerShell terminal"
+      >
+        <header class="terminal-heading">
+          <div class="breadcrumb">
+            <span class="working-directory">~/work/WayTerminal</span>
+            <span class="branch">
+              <PhGitBranch
+                :size="15"
+                weight="regular"
+              />
+              feat/otty-inspired-shell
+            </span>
+            <PhPlay
+              class="play-icon"
+              :size="15"
+              weight="fill"
+            />
+            <strong>{{ terminalTitle }}</strong>
+          </div>
+          <span class="encoding">UTF-8 · xterm-256color</span>
+        </header>
+
+        <div class="terminal-surface">
+          <div
+            ref="terminalHost"
+            class="terminal-host"
+          />
+
+          <div
+            v-if="session.error.value"
+            class="error-panel"
+            role="alert"
+          >
+            <div>
+              <p class="error-code">
+                {{ session.error.value.code }}
+              </p>
+              <h2>PowerShell could not continue</h2>
+              <p>{{ session.error.value.message }}</p>
+            </div>
+            <button
+              type="button"
+              @click="restartTerminal"
+            >
+              <PhArrowClockwise
+                :size="16"
+                weight="bold"
+              />
+              Retry
+            </button>
+          </div>
+        </div>
+
+        <footer class="terminal-statusbar">
+          <div
+            class="run-state"
+            aria-live="polite"
+          >
+            <PhSpinnerGap
+              v-if="isBusy"
+              class="spin"
+              :size="13"
+              weight="bold"
+            />
+            <PhCircle
+              v-else
+              :class="{
+                online: isRunning,
+                failed: session.error.value
+              }"
+              :size="8"
+              weight="fill"
+            />
+            <span>{{ statusLabel }}</span>
+          </div>
+
+          <div class="terminal-controls">
+            <span>Ctrl+C interrupts</span>
+            <button
+              v-if="isRunning"
+              class="text-button danger"
+              type="button"
+              @click="session.stop"
+            >
+              <PhStop
+                :size="13"
+                weight="fill"
+              />
+              Stop
+            </button>
+            <button
+              v-else-if="canRestart"
+              class="text-button"
+              type="button"
+              @click="restartTerminal"
+            >
+              <PhArrowClockwise
+                :size="14"
+                weight="bold"
+              />
+              Restart
+            </button>
+          </div>
+        </footer>
+      </section>
+
+      <aside
+        v-if="showFiles"
+        class="file-sidebar"
+        aria-label="Project file snapshot"
+      >
+        <div class="panel-heading">
+          <span>FILES</span>
+          <button
+            class="icon-button subtle"
+            type="button"
+            title="Hide project files"
+            aria-label="Hide project files"
+            @click="toggleFiles"
+          >
+            <PhSidebarSimple
+              :size="16"
+              weight="regular"
+            />
+          </button>
+        </div>
+
+        <label class="file-search">
+          <span class="sr-only">Filter project files</span>
+          <PhMagnifyingGlass
+            :size="15"
+            weight="regular"
+          />
+          <input
+            v-model="fileQuery"
+            type="search"
+            placeholder="Find"
+            autocomplete="off"
+          >
+        </label>
+
+        <div
+          class="file-tree"
+          role="tree"
+          aria-label="WayTerminal project snapshot"
+        >
+          <template
+            v-for="entry in visibleProjectEntries"
+            :key="entry.path"
+          >
+            <button
+              v-if="entry.kind === 'folder'"
+              class="tree-row folder-row"
+              type="button"
+              role="treeitem"
+              :aria-expanded="isFolderOpen(entry)"
+              :style="{ paddingLeft: `${10 + entry.depth * 14}px` }"
+              :title="entry.path"
+              @click="toggleFolder(entry.path)"
+            >
+              <component
+                :is="isFolderOpen(entry) ? PhCaretDown : PhCaretRight"
+                class="tree-caret"
+                :size="12"
+                weight="bold"
+              />
+              <component
+                :is="iconForEntry(entry)"
+                :size="16"
+                weight="regular"
+              />
+              <span>{{ entry.name }}</span>
+            </button>
+            <div
+              v-else
+              class="tree-row file-row"
+              role="treeitem"
+              :style="{ paddingLeft: `${25 + entry.depth * 14}px` }"
+              :title="`${entry.path} · file opening follows a later work package`"
+            >
+              <component
+                :is="iconForEntry(entry)"
+                :size="16"
+                weight="regular"
+              />
+              <span>{{ entry.name }}</span>
+            </div>
+          </template>
+
+          <p
+            v-if="visibleProjectEntries.length === 0"
+            class="empty-tree"
+          >
+            No matching files
+          </p>
+        </div>
+
+        <p class="snapshot-note">
+          Project snapshot · file opening is not part of WP1
+        </p>
+      </aside>
+    </div>
   </main>
 </template>
