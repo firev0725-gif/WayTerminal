@@ -1,6 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 import {
+  createSessionApi,
+  createWorkspaceApi
+} from './session-api';
+import {
   createTerminalApi,
   type IpcRendererBoundary
 } from './terminal-api';
@@ -19,6 +23,8 @@ const ipcRendererBoundary: IpcRendererBoundary = {
 contextBridge.exposeInMainWorld(
   'wayterminal',
   Object.freeze({
-    terminal: Object.freeze(createTerminalApi(ipcRendererBoundary))
+    terminal: Object.freeze(createTerminalApi(ipcRendererBoundary)),
+    workspace: Object.freeze(createWorkspaceApi(ipcRendererBoundary)),
+    session: Object.freeze(createSessionApi(ipcRendererBoundary))
   })
 );

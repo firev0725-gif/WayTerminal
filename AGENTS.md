@@ -44,6 +44,7 @@
 - The application is a durable PTY terminal through xterm.js, a sandboxed narrow Preload API, validated Typed IPC, and node-pty, wrapped in an OTTY-inspired light shell. Tab and file sidebars remain local UI scaffolding (no Session/Workspace/filesystem provider).
 - Renderer icons use `@phosphor-icons/vue`. Do not replace them with text glyphs, emoji, CSS drawings, or handcrafted SVGs.
 - The WP1 harness temporarily starts a sole terminal Run on mount to exercise the hard gate. This exception ends when persistent Session/Run UI is introduced; ADR-0008 remains the product behavior.
-- Work Package 2 is implemented and validated on `feat/wp2-shell-profiles`: built-in Shell Profiles, fail-fast resolution, toolbar picker, copy/paste, and compatibility evidence (`docs/implementation/wp2-validation.md`).
-- Workspace, persistence, split, and Agent Adapter work have not started. Next ordered gate is WP3.
-- Do not start WP3+ without treating the WP1 and WP2 validation records as the baseline.
+- Work Package 2 is implemented and validated: Shell Profiles evidence in `docs/implementation/wp2-validation.md` (on `main`).
+- Work Package 3 is in progress on `feat/wp3-session-persistence`: better-sqlite3 Workspace/Session/Run persistence, bootstrap interrupt, ADR-0008 hydrate-only launch, explicit Start/Stop (`docs/implementation/wp3-validation.md`).
+- Split layout and Agent Adapter work have not started.
+- Do not start WP4+ without treating WP1–WP3 validation records as the baseline.

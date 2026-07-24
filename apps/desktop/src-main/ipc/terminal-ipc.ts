@@ -15,6 +15,10 @@ import {
   ShellResolveError
 } from '../shell/resolve-shell';
 import {
+  RunOwnershipRegistry,
+  type WebContentsBoundary
+} from '../runtime/run-ownership';
+import {
   terminalChannels,
   terminalListShellProfilesRequestSchema,
   terminalResizeRequestSchema,
@@ -27,11 +31,7 @@ import {
   type TerminalStartResult
 } from '../../src-shared/terminal-contract';
 
-export interface WebContentsBoundary {
-  readonly id: number;
-  isDestroyed(): boolean;
-  send(channel: string, payload: unknown): void;
-}
+export type { WebContentsBoundary };
 
 export interface TerminalInvokeEvent {
   readonly sender: WebContentsBoundary;
@@ -51,13 +51,8 @@ interface RegisterTerminalIpcOptions {
   ipcMain: IpcMainBoundary;
   ptyManager: PtyManager;
   workingDirectory: string;
+  ownership?: RunOwnershipRegistry;
   logSink?: StructuredLogSink;
-}
-
-interface RunOwner {
-  sender: WebContentsBoundary;
-  unsubscribeData: () => void;
-  unsubscribeExit: () => void;
 }
 
 type TerminalFailureResult = Extract<
@@ -69,9 +64,9 @@ export function registerTerminalIpcHandlers({
   ipcMain,
   ptyManager,
   workingDirectory,
+  ownership = new RunOwnershipRegistry(),
   logSink = consoleStructuredLogSink
 }: RegisterTerminalIpcOptions): () => void {
-  const owners = new Map<string, RunOwner>();
   const channels = [
     terminalChannels.start,
     terminalChannels.write,
@@ -134,13 +129,14 @@ export function registerTerminalIpcHandlers({
                 run.id,
                 logSink
               );
-              const owner = owners.get(run.id);
+              const owner = ownership.getByRunId(run.id);
               owner?.unsubscribeData();
               owner?.unsubscribeExit();
-              owners.delete(run.id);
+              ownership.delete(run.id);
             }
           );
-          owners.set(run.id, {
+          ownership.set(run.id, {
+            sessionId: 'ad-hoc',
             sender: event.sender,
             unsubscribeData,
             unsubscribeExit
@@ -184,7 +180,7 @@ export function registerTerminalIpcHandlers({
         terminalWriteRequestSchema,
         logSink,
         (request) => {
-          assertRunOwner(owners, request.runId, event.sender);
+          assertRunOwner(ownership, request.runId, event.sender);
           ptyManager.write(request.runId, request.data);
           return { ok: true };
         }
@@ -201,7 +197,7 @@ export function registerTerminalIpcHandlers({
         terminalResizeRequestSchema,
         logSink,
         (request) => {
-          assertRunOwner(owners, request.runId, event.sender);
+          assertRunOwner(ownership, request.runId, event.sender);
           ptyManager.resize(request.runId, request.cols, request.rows);
           return { ok: true };
         }
@@ -218,7 +214,7 @@ export function registerTerminalIpcHandlers({
         terminalStopRequestSchema,
         logSink,
         async (request) => {
-          assertRunOwner(owners, request.runId, event.sender);
+          assertRunOwner(ownership, request.runId, event.sender);
           await ptyManager.stop(request.runId, 'renderer-request');
           return { ok: true };
         }
@@ -251,11 +247,7 @@ export function registerTerminalIpcHandlers({
     for (const channel of channels) {
       ipcMain.removeHandler(channel);
     }
-    for (const owner of owners.values()) {
-      owner.unsubscribeData();
-      owner.unsubscribeExit();
-    }
-    owners.clear();
+    ownership.clear();
   };
 }
 
@@ -298,11 +290,11 @@ async function handleRequest<TRequest, TResult>(
 }
 
 function assertRunOwner(
-  owners: Map<string, RunOwner>,
+  ownership: RunOwnershipRegistry,
   runId: string,
   sender: WebContentsBoundary
 ): void {
-  const owner = owners.get(runId);
+  const owner = ownership.getByRunId(runId);
   if (owner === undefined) {
     throw new PtyManagerError(
       'UNKNOWN_RUN',

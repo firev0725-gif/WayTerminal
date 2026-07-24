@@ -34,6 +34,11 @@ import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 
 import { useTerminalSession } from './composables/use-terminal-session';
+import type {
+  SessionDto,
+  SessionSummaryDto,
+  WorkspaceDto
+} from '../src-shared/persistence-contract';
 import {
   DEFAULT_SHELL_PROFILE_ID,
   type ShellProfileId
@@ -195,6 +200,10 @@ const shellProfiles = ref<ShellProfileSummary[]>([]);
 const selectedShellProfileId = ref<ShellProfileId>(DEFAULT_SHELL_PROFILE_ID);
 const activeShellProfileId = ref<ShellProfileId | null>(null);
 const shellProfilesReady = ref(false);
+const workspace = ref<WorkspaceDto | null>(null);
+const sessionSummaries = ref<SessionSummaryDto[]>([]);
+const selectedSessionId = ref<string | null>(null);
+const bootstrapReady = ref(false);
 
 const selectedShellProfile = computed(
   () =>
@@ -202,8 +211,17 @@ const selectedShellProfile = computed(
       (profile) => profile.id === selectedShellProfileId.value
     ) ?? null
 );
+const selectedPersistedSession = computed(
+  () =>
+    sessionSummaries.value.find(
+      (item) => item.session.id === selectedSessionId.value
+    )?.session ?? null
+);
 const terminalTitle = computed(
-  () => selectedShellProfile.value?.name ?? 'Shell'
+  () =>
+    selectedPersistedSession.value?.title ??
+    selectedShellProfile.value?.name ??
+    'Shell'
 );
 
 const terminal = new Terminal({
@@ -243,6 +261,7 @@ terminal.loadAddon(fitAddon);
 
 const session = useTerminalSession(
   window.wayterminal.terminal,
+  window.wayterminal.session,
   (data) => {
     terminal.write(data);
   }
@@ -337,10 +356,10 @@ onMounted(async () => {
   });
   resizeObserver.observe(host);
 
-  const profilesReady = await loadShellProfiles();
-  // Fail-fast: never auto-start after a profile enumeration failure.
-  if (profilesReady) {
-    await startTerminal();
+  // ADR-0008: hydrate metadata only. Never auto-create a PTY/Run on launch.
+  const bootstrapped = await bootstrapWorkspace();
+  if (bootstrapped) {
+    await loadShellProfiles();
   }
 });
 
@@ -349,12 +368,48 @@ onBeforeUnmount(() => {
     cancelAnimationFrame(resizeFrame);
   }
   resizeObserver?.disconnect();
-  if (session.status.value === 'running') {
-    void session.stop();
+  if (
+    session.status.value === 'running' &&
+    selectedSessionId.value !== null
+  ) {
+    void session.stopForSession(selectedSessionId.value);
   }
   session.dispose();
   terminal.dispose();
 });
+
+async function bootstrapWorkspace(): Promise<boolean> {
+  try {
+    const result = await window.wayterminal.workspace.bootstrap();
+    if (!result.ok) {
+      bootstrapReady.value = false;
+      session.fail({
+        code: 'INTERNAL_ERROR',
+        message: result.error.message
+      });
+      return false;
+    }
+    workspace.value = result.value.workspace;
+    sessionSummaries.value = result.value.sessions;
+    selectedSessionId.value =
+      result.value.sessions[0]?.session.id ?? null;
+    if (result.value.sessions[0] !== undefined) {
+      selectedShellProfileId.value =
+        result.value.sessions[0].session.shellProfileId;
+    }
+    bootstrapReady.value = true;
+    return true;
+  } catch (cause) {
+    bootstrapReady.value = false;
+    session.fail({
+      code: 'INTERNAL_ERROR',
+      message: `Failed to bootstrap workspace: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    });
+    return false;
+  }
+}
 
 async function loadShellProfiles(): Promise<boolean> {
   try {
@@ -365,8 +420,12 @@ async function loadShellProfiles(): Promise<boolean> {
       return false;
     }
     shellProfiles.value = result.value.profiles;
-    // Spec default is always PowerShell 7 — never silently switch to another shell.
-    selectedShellProfileId.value = DEFAULT_SHELL_PROFILE_ID;
+    if (selectedPersistedSession.value !== null) {
+      selectedShellProfileId.value =
+        selectedPersistedSession.value.shellProfileId;
+    } else {
+      selectedShellProfileId.value = DEFAULT_SHELL_PROFILE_ID;
+    }
     shellProfilesReady.value = true;
     return true;
   } catch (cause) {
@@ -382,6 +441,13 @@ async function loadShellProfiles(): Promise<boolean> {
 }
 
 async function startTerminal(): Promise<void> {
+  if (!bootstrapReady.value || selectedSessionId.value === null) {
+    session.fail({
+      code: 'INTERNAL_ERROR',
+      message: 'Cannot start until workspace sessions are bootstrapped'
+    });
+    return;
+  }
   if (!shellProfilesReady.value) {
     session.fail({
       code: 'INTERNAL_ERROR',
@@ -390,14 +456,64 @@ async function startTerminal(): Promise<void> {
     });
     return;
   }
+
+  if (
+    selectedPersistedSession.value !== null &&
+    selectedPersistedSession.value.shellProfileId !==
+      selectedShellProfileId.value
+  ) {
+    const update = await window.wayterminal.session.updateShellProfile({
+      sessionId: selectedSessionId.value,
+      shellProfileId: selectedShellProfileId.value
+    });
+    if (!update.ok) {
+      session.fail({
+        code: 'INTERNAL_ERROR',
+        message: update.error.message
+      });
+      return;
+    }
+    patchSession(update.value);
+  }
+
   fitAddon.fit();
   lastDimensions = `${terminal.cols}x${terminal.rows}`;
-  const profileId = selectedShellProfileId.value;
-  activeShellProfileId.value = profileId;
-  await session.start(terminal.cols, terminal.rows, {
-    shellProfileId: profileId
-  });
+  activeShellProfileId.value = selectedShellProfileId.value;
+  await session.startForSession(
+    selectedSessionId.value,
+    terminal.cols,
+    terminal.rows
+  );
   terminal.focus();
+}
+
+function patchSession(next: SessionDto): void {
+  sessionSummaries.value = sessionSummaries.value.map((item) =>
+    item.session.id === next.id
+      ? { ...item, session: next }
+      : item
+  );
+}
+
+function selectSession(sessionId: string): void {
+  if (isRunning.value || isBusy.value) {
+    return;
+  }
+  selectedSessionId.value = sessionId;
+  const selected = sessionSummaries.value.find(
+    (item) => item.session.id === sessionId
+  );
+  if (selected !== undefined) {
+    selectedShellProfileId.value = selected.session.shellProfileId;
+  }
+  terminal.focus();
+}
+
+async function stopTerminal(): Promise<void> {
+  if (selectedSessionId.value === null) {
+    return;
+  }
+  await session.stopForSession(selectedSessionId.value);
 }
 
 function handleTerminalKeyEvent(event: KeyboardEvent): boolean {
@@ -490,6 +606,35 @@ async function restartTerminal(): Promise<void> {
   terminal.reset();
   await nextTick();
   await startTerminal();
+}
+
+async function createSessionTab(): Promise<void> {
+  if (!bootstrapReady.value || workspace.value === null) {
+    return;
+  }
+  const index = sessionSummaries.value.length + 1;
+  const result = await window.wayterminal.session.create({
+    title: `Shell ${index}`,
+    shellProfileId: selectedShellProfileId.value,
+    cwd: workspace.value.cwd
+  });
+  if (!result.ok) {
+    session.fail({
+      code: 'INTERNAL_ERROR',
+      message: result.error.message
+    });
+    return;
+  }
+  sessionSummaries.value = [
+    ...sessionSummaries.value,
+    {
+      session: result.value,
+      latestRun: null,
+      hasActiveRun: false
+    }
+  ];
+  selectedSessionId.value = result.value.id;
+  selectedShellProfileId.value = result.value.shellProfileId;
 }
 
 function focusTerminal(): void {
@@ -639,9 +784,14 @@ function iconForEntry(entry: ProjectEntry): Component {
 
         <div class="session-list">
           <button
-            class="session-row active"
+            v-for="item in sessionSummaries"
+            :key="item.session.id"
+            class="session-row"
+            :class="{
+              active: item.session.id === selectedSessionId
+            }"
             type="button"
-            @click="focusTerminal"
+            @click="selectSession(item.session.id)"
           >
             <PhTerminalWindow
               class="row-icon"
@@ -649,12 +799,14 @@ function iconForEntry(entry: ProjectEntry): Component {
               weight="regular"
             />
             <span class="session-copy">
-              <strong>PowerShell</strong>
-              <small>WayTerminal</small>
+              <strong>{{ item.session.title }}</strong>
+              <small>{{ item.session.shellProfileId }}</small>
             </span>
             <span class="session-state">
               <PhSpinnerGap
-                v-if="isBusy"
+                v-if="
+                  item.session.id === selectedSessionId && isBusy
+                "
                 class="spin"
                 :size="13"
                 weight="bold"
@@ -662,14 +814,27 @@ function iconForEntry(entry: ProjectEntry): Component {
               <PhCircle
                 v-else
                 :class="{
-                  online: isRunning,
-                  failed: session.error.value
+                  online:
+                    item.session.id === selectedSessionId && isRunning,
+                  failed:
+                    item.session.id === selectedSessionId &&
+                    session.error.value
                 }"
                 :size="8"
                 weight="fill"
               />
-              <code>pwsh</code>
+              <code>{{
+                item.latestRun?.status ?? 'idle'
+              }}</code>
             </span>
+          </button>
+          <button
+            class="text-button"
+            type="button"
+            :disabled="isRunning || isBusy"
+            @click="createSessionTab"
+          >
+            New session
           </button>
         </div>
 
@@ -811,7 +976,7 @@ function iconForEntry(entry: ProjectEntry): Component {
               v-if="isRunning"
               class="text-button danger"
               type="button"
-              @click="session.stop"
+              @click="stopTerminal"
             >
               <PhStop
                 :size="13"

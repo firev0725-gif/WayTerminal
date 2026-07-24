@@ -14,6 +14,8 @@ const execFileAsync = promisify(execFile);
 const PROCESS_EXIT_TIMEOUT_MS = 5_000;
 
 export interface StartPtyRequest {
+  /** Optional stable id so persistence Run rows share the PTY id. */
+  id?: string;
   executable: string;
   args: string[];
   cwd: string;
@@ -78,7 +80,7 @@ export class PtyManager {
   }
 
   start(request: StartPtyRequest): PtyRun {
-    const id = randomUUID();
+    const id = request.id ?? randomUUID();
     const startedAt = performance.now();
     try {
       validateDimensions(request.cols, request.rows);

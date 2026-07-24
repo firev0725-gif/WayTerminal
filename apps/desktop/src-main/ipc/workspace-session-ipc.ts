@@ -1,0 +1,234 @@
+import { z, ZodError, type ZodType } from 'zod';
+
+import {
+  consoleStructuredLogSink,
+  serializeError,
+  type StructuredLogSink
+} from '../observability/structured-logger';
+import type { PersistenceGateway } from '../persistence/persistence-gateway';
+import { PersistenceError } from '../persistence/persistence-gateway';
+import { DatabaseError } from '../persistence/database';
+import type { SessionRuntime } from '../runtime/session-runtime';
+import { SessionRuntimeError } from '../runtime/session-runtime';
+import type { WebContentsBoundary } from '../runtime/run-ownership';
+import {
+  sessionChannels,
+  sessionCreateRequestSchema,
+  sessionStartRequestSchema,
+  sessionStopRequestSchema,
+  sessionUpdateShellProfileRequestSchema,
+  workspaceChannels,
+  type SessionCreateResult,
+  type SessionStartResult,
+  type SessionStopResult,
+  type SessionUpdateShellProfileResult,
+  type WorkspaceBootstrapResult
+} from '../../src-shared/persistence-contract';
+
+const emptyObjectSchema = z.object({}).strict();
+
+export interface TerminalInvokeEvent {
+  readonly sender: WebContentsBoundary;
+}
+
+type InvokeHandler = (
+  event: TerminalInvokeEvent,
+  payload: unknown
+) => Promise<unknown> | unknown;
+
+export interface IpcMainBoundary {
+  handle(channel: string, listener: InvokeHandler): void;
+  removeHandler(channel: string): void;
+}
+
+interface RegisterWorkspaceSessionIpcOptions {
+  ipcMain: IpcMainBoundary;
+  persistence: PersistenceGateway;
+  sessionRuntime: SessionRuntime;
+  logSink?: StructuredLogSink;
+}
+
+export function registerWorkspaceSessionIpcHandlers({
+  ipcMain,
+  persistence,
+  sessionRuntime,
+  logSink = consoleStructuredLogSink
+}: RegisterWorkspaceSessionIpcOptions): () => void {
+  const channels = [
+    workspaceChannels.bootstrap,
+    sessionChannels.create,
+    sessionChannels.start,
+    sessionChannels.stop,
+    sessionChannels.updateShellProfile
+  ];
+
+  ipcMain.handle(
+    workspaceChannels.bootstrap,
+    async (event, payload): Promise<WorkspaceBootstrapResult> =>
+      await handleRequest(
+        workspaceChannels.bootstrap,
+        event,
+        payload ?? {},
+        emptyObjectSchema,
+        logSink,
+        () => {
+          const snapshot = persistence.bootstrap();
+          return {
+            ok: true as const,
+            value: snapshot
+          };
+        }
+      )
+  );
+
+  ipcMain.handle(
+    sessionChannels.create,
+    async (event, payload): Promise<SessionCreateResult> =>
+      await handleRequest(
+        sessionChannels.create,
+        event,
+        payload,
+        sessionCreateRequestSchema,
+        logSink,
+        (request) => {
+          const workspace = persistence.getPrimaryWorkspace();
+          const session = persistence.createSession({
+            workspaceId: workspace.id,
+            title: request.title,
+            cwd: request.cwd ?? workspace.cwd,
+            shellProfileId: request.shellProfileId
+          });
+          return { ok: true as const, value: session };
+        }
+      )
+  );
+
+  ipcMain.handle(
+    sessionChannels.start,
+    async (event, payload): Promise<SessionStartResult> =>
+      await handleRequest(
+        sessionChannels.start,
+        event,
+        payload,
+        sessionStartRequestSchema,
+        logSink,
+        async (request) => {
+          const started = await sessionRuntime.startSession({
+            sessionId: request.sessionId,
+            cols: request.cols,
+            rows: request.rows,
+            sender: event.sender
+          });
+          return { ok: true as const, value: started };
+        }
+      )
+  );
+
+  ipcMain.handle(
+    sessionChannels.stop,
+    async (event, payload): Promise<SessionStopResult> =>
+      await handleRequest(
+        sessionChannels.stop,
+        event,
+        payload,
+        sessionStopRequestSchema,
+        logSink,
+        async (request) => {
+          await sessionRuntime.stopSession(request.sessionId);
+          return { ok: true as const };
+        }
+      )
+  );
+
+  ipcMain.handle(
+    sessionChannels.updateShellProfile,
+    async (event, payload): Promise<SessionUpdateShellProfileResult> =>
+      await handleRequest(
+        sessionChannels.updateShellProfile,
+        event,
+        payload,
+        sessionUpdateShellProfileRequestSchema,
+        logSink,
+        (request) => {
+          const session = persistence.updateSessionShellProfile(
+            request.sessionId,
+            request.shellProfileId
+          );
+          return { ok: true as const, value: session };
+        }
+      )
+  );
+
+  return () => {
+    for (const channel of channels) {
+      ipcMain.removeHandler(channel);
+    }
+  };
+}
+
+async function handleRequest<TRequest, TResult>(
+  channel: string,
+  event: TerminalInvokeEvent,
+  payload: unknown,
+  schema: ZodType<TRequest>,
+  logSink: StructuredLogSink,
+  operation: (request: TRequest) => TResult | Promise<TResult>
+): Promise<TResult> {
+  const startedAt = performance.now();
+  try {
+    const request = schema.parse(payload);
+    return await operation(request);
+  } catch (cause) {
+    const error = toIpcError(channel, cause);
+    logSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'error',
+      component: 'workspace-session-ipc',
+      event: 'ipc.request.failed',
+      runId: undefined,
+      durationMs: performance.now() - startedAt,
+      context: {
+        channel,
+        senderId: event.sender.id
+      },
+      error: serializeError(error)
+    });
+    return {
+      ok: false,
+      error: {
+        code: error.code,
+        message: error.message
+      }
+    } as TResult;
+  }
+}
+
+function toIpcError(
+  channel: string,
+  cause: unknown
+): { code: string; message: string; name: string } {
+  if (cause instanceof DatabaseError) {
+    return { name: cause.name, code: cause.code, message: cause.message };
+  }
+  if (cause instanceof PersistenceError) {
+    return { name: cause.name, code: cause.code, message: cause.message };
+  }
+  if (cause instanceof SessionRuntimeError) {
+    return { name: cause.name, code: cause.code, message: cause.message };
+  }
+  if (cause instanceof ZodError) {
+    return {
+      name: 'ZodError',
+      code: 'INVALID_REQUEST',
+      message: `Invalid ${channel} payload: ${cause.message}`
+    };
+  }
+  return {
+    name: 'Error',
+    code: 'INTERNAL_ERROR',
+    message: `Unhandled ${channel} failure: ${
+      cause instanceof Error ? cause.message : String(cause)
+    }`
+  };
+}
+

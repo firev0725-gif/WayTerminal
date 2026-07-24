@@ -1,12 +1,11 @@
 import { ref, type Ref } from 'vue';
 
+import type { SessionApi } from '../../src-shared/persistence-contract';
 import type {
-  ShellProfileId,
   TerminalApi,
   TerminalCommandError,
   TerminalRun
 } from '../../src-shared/terminal-contract';
-import { DEFAULT_SHELL_PROFILE_ID } from '../../src-shared/shell-profiles';
 
 export type TerminalSessionStatus =
   | 'idle'
@@ -16,24 +15,19 @@ export type TerminalSessionStatus =
   | 'exited'
   | 'failed';
 
-export interface TerminalStartOptions {
-  shellProfileId?: ShellProfileId | string;
-  cwd?: string;
-}
-
 export interface TerminalSession {
   status: Ref<TerminalSessionStatus>;
   run: Ref<TerminalRun | null>;
   error: Ref<TerminalCommandError | null>;
   exitCode: Ref<number | null>;
-  start(
+  startForSession(
+    sessionId: string,
     cols: number,
-    rows: number,
-    options?: TerminalStartOptions
+    rows: number
   ): Promise<void>;
   write(data: string): Promise<void>;
   resize(cols: number, rows: number): Promise<void>;
-  stop(): Promise<void>;
+  stopForSession(sessionId: string): Promise<void>;
   fail(failure: TerminalCommandError): void;
   clearError(): void;
   dispose(): void;
@@ -41,6 +35,7 @@ export interface TerminalSession {
 
 export function useTerminalSession(
   api: TerminalApi,
+  sessionApi: SessionApi,
   onOutput: (data: string) => void = () => undefined
 ): TerminalSession {
   const status = ref<TerminalSessionStatus>('idle');
@@ -73,10 +68,10 @@ export function useTerminalSession(
     status.value = 'exited';
   });
 
-  async function start(
+  async function startForSession(
+    sessionId: string,
     cols: number,
-    rows: number,
-    options: TerminalStartOptions = {}
+    rows: number
   ): Promise<void> {
     assertStatus(['idle', 'exited', 'failed'], 'start');
     status.value = 'starting';
@@ -84,14 +79,16 @@ export function useTerminalSession(
     exitCode.value = null;
 
     try {
-      const result = await api.start({
+      const result = await sessionApi.start({
+        sessionId,
         cols,
-        rows,
-        shellProfileId: options.shellProfileId ?? DEFAULT_SHELL_PROFILE_ID,
-        cwd: options.cwd
+        rows
       });
       if (!result.ok) {
-        recordFailure(result.error);
+        recordFailure({
+          code: mapSessionErrorCode(result.error.code),
+          message: result.error.message
+        });
         return;
       }
 
@@ -100,7 +97,10 @@ export function useTerminalSession(
         status.value = 'exited';
         return;
       }
-      run.value = result.value;
+      run.value = {
+        runId: result.value.runId,
+        pid: result.value.pid
+      };
       status.value = 'running';
     } catch (cause) {
       recordFailure(toRendererError('start', cause));
@@ -138,15 +138,20 @@ export function useTerminalSession(
     }
   }
 
-  async function stop(): Promise<void> {
-    const activeRun = requireActiveRun('stop');
+  async function stopForSession(sessionId: string): Promise<void> {
+    if (status.value !== 'running' && status.value !== 'starting') {
+      throw new Error(
+        `Cannot stop terminal while status is ${status.value}`
+      );
+    }
     status.value = 'stopping';
     try {
-      const result = await api.stop({
-        runId: activeRun.runId
-      });
+      const result = await sessionApi.stop({ sessionId });
       if (!result.ok) {
-        recordFailure(result.error);
+        recordFailure({
+          code: mapSessionErrorCode(result.error.code),
+          message: result.error.message
+        });
         return;
       }
       run.value = null;
@@ -206,14 +211,38 @@ export function useTerminalSession(
     run,
     error,
     exitCode,
-    start,
+    startForSession,
     write,
     resize,
-    stop,
+    stopForSession,
     fail,
     clearError,
     dispose
   };
+}
+
+function mapSessionErrorCode(
+  code: string
+): TerminalCommandError['code'] {
+  const allowed: TerminalCommandError['code'][] = [
+    'INVALID_REQUEST',
+    'INVALID_DIMENSIONS',
+    'INVALID_CWD',
+    'UNKNOWN_SHELL_PROFILE',
+    'SHELL_NOT_FOUND',
+    'SHELL_LOOKUP_FAILED',
+    'PROCESS_TREE_KILL_FAILED',
+    'PROCESS_EXIT_TIMEOUT',
+    'PTY_RESIZE_FAILED',
+    'PTY_SPAWN_FAILED',
+    'PTY_WRITE_FAILED',
+    'UNKNOWN_RUN',
+    'INTERNAL_ERROR'
+  ];
+  if ((allowed as string[]).includes(code)) {
+    return code as TerminalCommandError['code'];
+  }
+  return 'INTERNAL_ERROR';
 }
 
 function toRendererError(

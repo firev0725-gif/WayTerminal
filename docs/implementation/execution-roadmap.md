@@ -1,6 +1,6 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0、WP1 与 OTTY 初版已合入 `main`；WP2 Shell Profiles 已在 `feat/wp2-shell-profiles` 通过自动化与手工验收；WP3 未开始
+状态：WP0–WP2 已在 `main`；WP3 Session 持久化在 `feat/wp3-session-persistence` 实施中（自动化已绿，手工矩阵待填）
 更新日期：2026-07-24
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。

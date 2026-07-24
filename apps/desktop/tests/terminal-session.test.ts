@@ -1,19 +1,21 @@
 import { describe, expect, test } from 'vitest';
 
 import { useTerminalSession } from '../src-renderer/composables/use-terminal-session';
+import type { SessionApi } from '../src-shared/persistence-contract';
 import type {
   TerminalApi,
   TerminalCommandError
 } from '../src-shared/terminal-contract';
 
 describe('renderer terminal session', () => {
-  test('an IPC command failure becomes visible renderer error state', async () => {
-    const failure: TerminalCommandError = {
-      code: 'PTY_SPAWN_FAILED',
+  test('a session start failure becomes visible renderer error state', async () => {
+    const failure = {
+      code: 'PTY_SPAWN_FAILED' as const,
       message: 'pwsh.exe could not be started'
     };
     const session = useTerminalSession(
-      createTerminalApi({
+      createTerminalApi({}),
+      createSessionApi({
         start: async () => ({
           ok: false,
           error: failure
@@ -21,7 +23,7 @@ describe('renderer terminal session', () => {
       })
     );
 
-    await session.start(80, 24);
+    await session.startForSession(crypto.randomUUID(), 80, 24);
 
     expect({
       status: session.status.value,
@@ -33,8 +35,11 @@ describe('renderer terminal session', () => {
     session.dispose();
   });
 
-  test('fail records a diagnostic without clearing it via a hidden start path', () => {
-    const session = useTerminalSession(createTerminalApi({}));
+  test('fail records a diagnostic without requiring a start path', () => {
+    const session = useTerminalSession(
+      createTerminalApi({}),
+      createSessionApi({})
+    );
     const failure: TerminalCommandError = {
       code: 'INTERNAL_ERROR',
       message: 'Failed to list shell profiles: boom'
@@ -68,6 +73,20 @@ function createTerminalApi(
     listShellProfiles: unexpected,
     onData: () => () => undefined,
     onExit: () => () => undefined,
+    ...overrides
+  };
+}
+
+function createSessionApi(overrides: Partial<SessionApi>): SessionApi {
+  const unexpected = async (): Promise<never> => {
+    throw new Error('Unexpected session API command');
+  };
+
+  return {
+    create: unexpected,
+    start: unexpected,
+    stop: unexpected,
+    updateShellProfile: unexpected,
     ...overrides
   };
 }

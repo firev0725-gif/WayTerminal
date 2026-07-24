@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 import {
   app,
   dialog,
@@ -7,17 +9,25 @@ import {
 } from 'electron';
 
 import { registerTerminalIpcHandlers } from './ipc/terminal-ipc';
+import { registerWorkspaceSessionIpcHandlers } from './ipc/workspace-session-ipc';
 import { ShutdownCoordinator } from './lifecycle/shutdown-coordinator';
 import {
   consoleStructuredLogSink,
   serializeError
 } from './observability/structured-logger';
+import { DatabaseError } from './persistence/database';
+import { PersistenceGateway } from './persistence/persistence-gateway';
 import { PtyManager } from './pty/pty-manager';
+import { RunOwnershipRegistry } from './runtime/run-ownership';
+import { SessionRuntime } from './runtime/session-runtime';
 import { createMainWindow } from './window/create-main-window';
 
 const ptyManager = new PtyManager();
+const ownership = new RunOwnershipRegistry();
 let mainWindow: BrowserWindow | null = null;
+let persistence: PersistenceGateway | null = null;
 let unregisterTerminalIpc: (() => void) | null = null;
+let unregisterWorkspaceSessionIpc: (() => void) | null = null;
 const shutdownCoordinator = new ShutdownCoordinator({
   getActiveRunCount: () => ptyManager.activeRunCount,
   confirm: showShutdownConfirmation,
@@ -29,10 +39,34 @@ const shutdownCoordinator = new ShutdownCoordinator({
 });
 
 void app.whenReady().then(() => {
+  try {
+    persistence = new PersistenceGateway({
+      databasePath: path.join(app.getPath('userData'), 'wayterminal.sqlite'),
+      defaultWorkspaceCwd: process.cwd(),
+      defaultWorkspaceName: path.basename(process.cwd()) || 'Workspace'
+    });
+  } catch (cause) {
+    reportDatabaseOpenFailure(cause);
+    app.quit();
+    return;
+  }
+
+  const sessionRuntime = new SessionRuntime(
+    persistence,
+    ptyManager,
+    ownership
+  );
+
   unregisterTerminalIpc = registerTerminalIpcHandlers({
     ipcMain,
     ptyManager,
-    workingDirectory: process.cwd()
+    workingDirectory: process.cwd(),
+    ownership
+  });
+  unregisterWorkspaceSessionIpc = registerWorkspaceSessionIpcHandlers({
+    ipcMain,
+    persistence,
+    sessionRuntime
   });
   mainWindow = createMainWindow();
   installWindowCloseGuard(mainWindow);
@@ -74,6 +108,23 @@ app.on('window-all-closed', () => {
 app.on('will-quit', () => {
   unregisterTerminalIpc?.();
   unregisterTerminalIpc = null;
+  unregisterWorkspaceSessionIpc?.();
+  unregisterWorkspaceSessionIpc = null;
+  try {
+    persistence?.close();
+  } catch (cause) {
+    consoleStructuredLogSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'error',
+      component: 'app-lifecycle',
+      event: 'app.database.close.failed',
+      runId: undefined,
+      durationMs: undefined,
+      context: {},
+      error: serializeError(cause)
+    });
+  }
+  persistence = null;
 });
 
 function installWindowCloseGuard(window: BrowserWindow): void {
@@ -94,7 +145,7 @@ async function showShutdownConfirmation(): Promise<boolean> {
   const options = {
     type: 'warning' as const,
     title: 'Stop the active terminal?',
-    message: 'A PowerShell process is still running.',
+    message: 'A terminal process is still running.',
     detail:
       'WayTerminal will stop the complete process tree before exiting.',
     buttons: ['Stop and exit', 'Cancel'],
@@ -155,5 +206,32 @@ function reportShutdownFailure(
   dialog.showErrorBox(
     'WayTerminal could not stop the terminal',
     `${error.message}\n\nThe application will remain open so the process can be inspected.`
+  );
+}
+
+function reportDatabaseOpenFailure(cause: unknown): void {
+  const error =
+    cause instanceof DatabaseError
+      ? cause
+      : new Error(
+          `Failed to open persistence database: ${
+            cause instanceof Error ? cause.message : String(cause)
+          }`
+        );
+  consoleStructuredLogSink.write({
+    timestamp: new Date().toISOString(),
+    level: 'error',
+    component: 'app-lifecycle',
+    event: 'app.database.open.failed',
+    runId: undefined,
+    durationMs: undefined,
+    context: {
+      code: cause instanceof DatabaseError ? cause.code : 'DATABASE_OPEN_FAILED'
+    },
+    error: serializeError(error)
+  });
+  dialog.showErrorBox(
+    'WayTerminal could not open its database',
+    `${error.message}\n\nThe application will exit. The database file was not wiped or rebuilt.`
   );
 }
