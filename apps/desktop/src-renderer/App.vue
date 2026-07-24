@@ -29,11 +29,9 @@ import {
   PhStop,
   PhTerminalWindow
 } from '@phosphor-icons/vue';
-import { FitAddon } from '@xterm/addon-fit';
-import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 
-import { useTerminalSession } from './composables/use-terminal-session';
+import { SessionPaneRegistry } from './composables/session-pane-registry';
 import type {
   SessionDto,
   SessionSummaryDto,
@@ -43,7 +41,10 @@ import {
   DEFAULT_SHELL_PROFILE_ID,
   type ShellProfileId
 } from '../src-shared/shell-profiles';
-import type { ShellProfileSummary } from '../src-shared/terminal-contract';
+import type {
+  ShellProfileSummary,
+  TerminalCommandError
+} from '../src-shared/terminal-contract';
 
 interface ProjectEntry {
   name: string;
@@ -189,7 +190,6 @@ const adapterRoadmap = [
   { name: 'Pi', state: 'planned' }
 ];
 
-const terminalHost = ref<HTMLElement | null>(null);
 const showTabs = ref(true);
 const showFiles = ref(true);
 const fileQuery = ref('');
@@ -198,12 +198,18 @@ const expandedPaths = ref(
 );
 const shellProfiles = ref<ShellProfileSummary[]>([]);
 const selectedShellProfileId = ref<ShellProfileId>(DEFAULT_SHELL_PROFILE_ID);
-const activeShellProfileId = ref<ShellProfileId | null>(null);
 const shellProfilesReady = ref(false);
 const workspace = ref<WorkspaceDto | null>(null);
 const sessionSummaries = ref<SessionSummaryDto[]>([]);
 const selectedSessionId = ref<string | null>(null);
 const bootstrapReady = ref(false);
+/** Bumps when any pane lifecycle changes so computed status stays fresh. */
+const paneTick = ref(0);
+const paneRegistry = new SessionPaneRegistry();
+const globalError = ref<TerminalCommandError | null>(null);
+
+let unsubscribeData: (() => void) | null = null;
+let unsubscribeExit: (() => void) | null = null;
 
 const selectedShellProfile = computed(
   () =>
@@ -224,89 +230,73 @@ const terminalTitle = computed(
     'Shell'
 );
 
-const terminal = new Terminal({
-  cursorBlink: true,
-  cursorStyle: 'bar',
-  fontFamily:
-    '"Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, monospace',
-  fontSize: 14,
-  lineHeight: 1.28,
-  scrollback: 10_000,
-  theme: {
-    background: '#fbfbf8',
-    foreground: '#303330',
-    cursor: '#267a57',
-    cursorAccent: '#fbfbf8',
-    selectionBackground: '#79c9e84d',
-    black: '#202321',
-    brightBlack: '#7f827d',
-    green: '#267a57',
-    brightGreen: '#35976f',
-    cyan: '#2195bd',
-    brightCyan: '#42b6d7',
-    blue: '#3e7fb2',
-    brightBlue: '#61a4cf',
-    red: '#b54c57',
-    brightRed: '#d36a74',
-    yellow: '#a96a22',
-    brightYellow: '#ca8737',
-    magenta: '#7b5fa6',
-    brightMagenta: '#987bc0',
-    white: '#d6d6d0',
-    brightWhite: '#ffffff'
+const activePane = computed(() => {
+  void paneTick.value;
+  if (selectedSessionId.value === null) {
+    return null;
   }
+  return paneRegistry.snapshot(selectedSessionId.value);
 });
-const fitAddon = new FitAddon();
-terminal.loadAddon(fitAddon);
-
-const session = useTerminalSession(
-  window.wayterminal.terminal,
-  window.wayterminal.session,
-  (data) => {
-    terminal.write(data);
-  }
-);
 
 const statusLabel = computed(() => {
-  const status = session.status.value;
-  const shellName =
-    shellProfiles.value.find(
-      (profile) =>
-        profile.id ===
-        (activeShellProfileId.value ?? selectedShellProfileId.value)
-    )?.name ?? 'Shell';
+  const pane = activePane.value;
+  const status = pane?.status ?? 'idle';
+  const shellName = selectedShellProfile.value?.name ?? 'Shell';
   switch (status) {
     case 'idle':
       return 'Idle';
     case 'starting':
       return `Starting ${shellName}`;
     case 'running':
-      return `${shellName} · PID ${session.run.value?.pid ?? '—'}`;
+      return `${shellName} · PID ${pane?.run?.pid ?? '—'}`;
     case 'stopping':
       return 'Stopping';
     case 'exited':
-      return `Exited${session.exitCode.value === null ? '' : ` · code ${session.exitCode.value}`}`;
+      return `Exited${pane?.exitCode === null || pane?.exitCode === undefined ? '' : ` · code ${pane.exitCode}`}`;
     case 'failed':
       return 'Needs attention';
   }
   return assertNever(status);
 });
 
-const isRunning = computed(() => session.status.value === 'running');
+const isRunning = computed(() => activePane.value?.status === 'running');
 const isBusy = computed(
   () =>
-    session.status.value === 'starting' ||
-    session.status.value === 'stopping'
+    activePane.value?.status === 'starting' ||
+    activePane.value?.status === 'stopping'
 );
 const canRestart = computed(
   () =>
-    session.status.value === 'exited' ||
-    session.status.value === 'failed' ||
-    session.status.value === 'idle'
+    activePane.value?.status === 'exited' ||
+    activePane.value?.status === 'failed' ||
+    activePane.value?.status === 'idle' ||
+    activePane.value === null
 );
 const canChangeShell = computed(
   () => !isRunning.value && !isBusy.value
 );
+const activeError = computed(
+  () => activePane.value?.error ?? globalError.value
+);
+
+function bumpPanes(): void {
+  paneTick.value += 1;
+}
+
+function paneStatus(sessionId: string): string {
+  void paneTick.value;
+  return paneRegistry.snapshot(sessionId)?.status ?? 'idle';
+}
+
+function paneIsRunning(sessionId: string): boolean {
+  void paneTick.value;
+  return paneRegistry.isRunning(sessionId);
+}
+
+function paneIsBusy(sessionId: string): boolean {
+  void paneTick.value;
+  return paneRegistry.isBusy(sessionId);
+}
 
 const visibleProjectEntries = computed(() => {
   const query = fileQuery.value.trim().toLocaleLowerCase();
@@ -323,27 +313,16 @@ const visibleProjectEntries = computed(() => {
 
 let resizeObserver: ResizeObserver | null = null;
 let resizeFrame: number | null = null;
-let lastDimensions = '';
+const surfaceHost = ref<HTMLElement | null>(null);
 
 onMounted(async () => {
-  const host = terminalHost.value;
-  if (host === null) {
-    throw new Error('Terminal host element was not mounted');
-  }
-
-  terminal.open(host);
-  await nextTick();
-  fitAddon.fit();
-  terminal.focus();
-
-  terminal.onData((data) => {
-    if (session.status.value === 'running') {
-      void session.write(data);
-    }
+  unsubscribeData = window.wayterminal.terminal.onData((event) => {
+    paneRegistry.writeOutput(event.runId, event.data);
   });
-  terminal.attachCustomKeyEventHandler((event) =>
-    handleTerminalKeyEvent(event)
-  );
+  unsubscribeExit = window.wayterminal.terminal.onExit((event) => {
+    paneRegistry.handleExit(event.runId, event.exitCode);
+    bumpPanes();
+  });
 
   resizeObserver = new ResizeObserver(() => {
     if (resizeFrame !== null) {
@@ -354,12 +333,16 @@ onMounted(async () => {
       fitAndResize();
     });
   });
-  resizeObserver.observe(host);
+  if (surfaceHost.value !== null) {
+    resizeObserver.observe(surfaceHost.value);
+  }
 
   // ADR-0008: hydrate metadata only. Never auto-create a PTY/Run on launch.
   const bootstrapped = await bootstrapWorkspace();
   if (bootstrapped) {
     await loadShellProfiles();
+    await nextTick();
+    focusSelectedPane();
   }
 });
 
@@ -368,29 +351,87 @@ onBeforeUnmount(() => {
     cancelAnimationFrame(resizeFrame);
   }
   resizeObserver?.disconnect();
-  if (
-    session.status.value === 'running' &&
-    selectedSessionId.value !== null
-  ) {
-    void session.stopForSession(selectedSessionId.value);
-  }
-  session.dispose();
-  terminal.dispose();
+  unsubscribeData?.();
+  unsubscribeExit?.();
+  paneRegistry.disposeAll();
 });
+
+function failSelected(error: TerminalCommandError): void {
+  if (selectedSessionId.value === null) {
+    globalError.value = error;
+    return;
+  }
+  paneRegistry.markFailed(selectedSessionId.value, error);
+  bumpPanes();
+}
+
+function onHostRef(
+  sessionId: string,
+  el: Element | null | { $el?: unknown }
+): void {
+  const host =
+    el instanceof HTMLElement
+      ? el
+      : el !== null &&
+          typeof el === 'object' &&
+          '$el' in el &&
+          el.$el instanceof HTMLElement
+        ? el.$el
+        : null;
+  if (host === null) {
+    return;
+  }
+  const pane = paneRegistry.openIfNeeded(sessionId, host);
+  if (!pane.inputBound) {
+    pane.terminal.onData((data) => {
+      const current = paneRegistry.get(sessionId);
+      if (
+        current?.status === 'running' &&
+        current.run !== null
+      ) {
+        void window.wayterminal.terminal.write({
+          runId: current.run.runId,
+          data
+        });
+      }
+    });
+    pane.terminal.attachCustomKeyEventHandler((event) =>
+      handleTerminalKeyEvent(sessionId, event)
+    );
+    pane.inputBound = true;
+  }
+}
+
+function focusSelectedPane(): void {
+  if (selectedSessionId.value === null) {
+    return;
+  }
+  const dims = paneRegistry.fit(selectedSessionId.value);
+  if (dims !== null) {
+    const pane = paneRegistry.get(selectedSessionId.value);
+    if (pane !== undefined) {
+      pane.lastDimensions = `${dims.cols}x${dims.rows}`;
+    }
+  }
+  paneRegistry.get(selectedSessionId.value)?.terminal.focus();
+}
 
 async function bootstrapWorkspace(): Promise<boolean> {
   try {
     const result = await window.wayterminal.workspace.bootstrap();
     if (!result.ok) {
       bootstrapReady.value = false;
-      session.fail({
+      globalError.value = {
         code: 'INTERNAL_ERROR',
         message: result.error.message
-      });
+      };
       return false;
     }
     workspace.value = result.value.workspace;
     sessionSummaries.value = result.value.sessions;
+    for (const item of result.value.sessions) {
+      paneRegistry.ensure(item.session.id);
+    }
     selectedSessionId.value =
       result.value.sessions[0]?.session.id ?? null;
     if (result.value.sessions[0] !== undefined) {
@@ -398,15 +439,16 @@ async function bootstrapWorkspace(): Promise<boolean> {
         result.value.sessions[0].session.shellProfileId;
     }
     bootstrapReady.value = true;
+    bumpPanes();
     return true;
   } catch (cause) {
     bootstrapReady.value = false;
-    session.fail({
+    globalError.value = {
       code: 'INTERNAL_ERROR',
       message: `Failed to bootstrap workspace: ${
         cause instanceof Error ? cause.message : String(cause)
       }`
-    });
+    };
     return false;
   }
 }
@@ -416,7 +458,7 @@ async function loadShellProfiles(): Promise<boolean> {
     const result = await window.wayterminal.terminal.listShellProfiles();
     if (!result.ok) {
       shellProfilesReady.value = false;
-      session.fail(result.error);
+      failSelected(result.error);
       return false;
     }
     shellProfiles.value = result.value.profiles;
@@ -430,7 +472,7 @@ async function loadShellProfiles(): Promise<boolean> {
     return true;
   } catch (cause) {
     shellProfilesReady.value = false;
-    session.fail({
+    failSelected({
       code: 'INTERNAL_ERROR',
       message: `Failed to list shell profiles: ${
         cause instanceof Error ? cause.message : String(cause)
@@ -442,14 +484,14 @@ async function loadShellProfiles(): Promise<boolean> {
 
 async function startTerminal(): Promise<void> {
   if (!bootstrapReady.value || selectedSessionId.value === null) {
-    session.fail({
+    failSelected({
       code: 'INTERNAL_ERROR',
       message: 'Cannot start until workspace sessions are bootstrapped'
     });
     return;
   }
   if (!shellProfilesReady.value) {
-    session.fail({
+    failSelected({
       code: 'INTERNAL_ERROR',
       message:
         'Cannot start a shell until shell profiles have been listed successfully'
@@ -457,17 +499,18 @@ async function startTerminal(): Promise<void> {
     return;
   }
 
+  const sessionId = selectedSessionId.value;
   if (
     selectedPersistedSession.value !== null &&
     selectedPersistedSession.value.shellProfileId !==
       selectedShellProfileId.value
   ) {
     const update = await window.wayterminal.session.updateShellProfile({
-      sessionId: selectedSessionId.value,
+      sessionId,
       shellProfileId: selectedShellProfileId.value
     });
     if (!update.ok) {
-      session.fail({
+      failSelected({
         code: 'INTERNAL_ERROR',
         message: update.error.message
       });
@@ -476,15 +519,68 @@ async function startTerminal(): Promise<void> {
     patchSession(update.value);
   }
 
-  fitAddon.fit();
-  lastDimensions = `${terminal.cols}x${terminal.rows}`;
-  activeShellProfileId.value = selectedShellProfileId.value;
-  await session.startForSession(
-    selectedSessionId.value,
-    terminal.cols,
-    terminal.rows
-  );
-  terminal.focus();
+  const dims = paneRegistry.fit(sessionId);
+  if (dims === null) {
+    failSelected({
+      code: 'INTERNAL_ERROR',
+      message: 'Terminal host is not ready for this session'
+    });
+    return;
+  }
+  const pane = paneRegistry.get(sessionId);
+  if (pane !== undefined) {
+    pane.lastDimensions = `${dims.cols}x${dims.rows}`;
+  }
+
+  paneRegistry.markStarting(sessionId);
+  bumpPanes();
+
+  try {
+    const result = await window.wayterminal.session.start({
+      sessionId,
+      cols: dims.cols,
+      rows: dims.rows
+    });
+    if (!result.ok) {
+      failSelected({
+        code: mapStartErrorCode(result.error.code),
+        message: result.error.message
+      });
+      return;
+    }
+    paneRegistry.markRunning(sessionId, {
+      runId: result.value.runId,
+      pid: result.value.pid
+    });
+    bumpPanes();
+    paneRegistry.get(sessionId)?.terminal.focus();
+  } catch (cause) {
+    failSelected({
+      code: 'INTERNAL_ERROR',
+      message: `Session start failed: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    });
+  }
+}
+
+function mapStartErrorCode(
+  code: string
+): TerminalCommandError['code'] {
+  const allowed: TerminalCommandError['code'][] = [
+    'INVALID_REQUEST',
+    'INVALID_DIMENSIONS',
+    'INVALID_CWD',
+    'UNKNOWN_SHELL_PROFILE',
+    'SHELL_NOT_FOUND',
+    'SHELL_LOOKUP_FAILED',
+    'PTY_SPAWN_FAILED',
+    'INTERNAL_ERROR'
+  ];
+  if ((allowed as string[]).includes(code)) {
+    return code as TerminalCommandError['code'];
+  }
+  return 'INTERNAL_ERROR';
 }
 
 function patchSession(next: SessionDto): void {
@@ -497,15 +593,11 @@ function patchSession(next: SessionDto): void {
 
 async function selectSession(sessionId: string): Promise<void> {
   if (sessionId === selectedSessionId.value) {
-    terminal.focus();
+    focusSelectedPane();
     return;
   }
 
-  // Single visible pane: stop the live Run before switching focus.
-  if (isRunning.value || isBusy.value) {
-    await stopTerminal();
-  }
-
+  // Keep other Sessions' Runs alive — only switch the focused pane.
   selectedSessionId.value = sessionId;
   const selected = sessionSummaries.value.find(
     (item) => item.session.id === sessionId
@@ -513,82 +605,112 @@ async function selectSession(sessionId: string): Promise<void> {
   if (selected !== undefined) {
     selectedShellProfileId.value = selected.session.shellProfileId;
   }
-  // A different Session is a fresh pane — show Start, not Restart.
-  prepareIdlePane();
-  terminal.focus();
+  await nextTick();
+  focusSelectedPane();
+  bumpPanes();
 }
 
 async function stopTerminal(): Promise<void> {
   if (selectedSessionId.value === null) {
     return;
   }
-  await session.stopForSession(selectedSessionId.value);
-}
-
-/** Clear exited/failed pane state when focusing a Session that is not live. */
-function prepareIdlePane(): void {
-  if (isRunning.value || isBusy.value) {
-    return;
+  const sessionId = selectedSessionId.value;
+  paneRegistry.markStopping(sessionId);
+  bumpPanes();
+  try {
+    const result = await window.wayterminal.session.stop({ sessionId });
+    if (!result.ok) {
+      failSelected({
+        code: 'INTERNAL_ERROR',
+        message: result.error.message
+      });
+      return;
+    }
+    paneRegistry.markExited(sessionId, null);
+    bumpPanes();
+  } catch (cause) {
+    failSelected({
+      code: 'INTERNAL_ERROR',
+      message: `Session stop failed: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    });
   }
-  session.resetToIdle();
-  terminal.reset();
 }
 
-function handleTerminalKeyEvent(event: KeyboardEvent): boolean {
+function handleTerminalKeyEvent(
+  sessionId: string,
+  event: KeyboardEvent
+): boolean {
   if (event.type !== 'keydown') {
+    return true;
+  }
+
+  const pane = paneRegistry.get(sessionId);
+  if (pane === undefined) {
     return true;
   }
 
   const isModified = event.ctrlKey || event.metaKey;
   if (isModified && event.key.toLowerCase() === 'v') {
-    void pasteFromClipboard();
+    void pasteFromClipboard(sessionId);
     return false;
   }
   if (event.shiftKey && event.key === 'Insert') {
-    void pasteFromClipboard();
+    void pasteFromClipboard(sessionId);
     return false;
   }
   if (
     isModified &&
     event.key.toLowerCase() === 'c' &&
-    terminal.hasSelection()
+    pane.terminal.hasSelection()
   ) {
-    void copySelectionToClipboard();
+    void copySelectionToClipboard(sessionId);
     return false;
   }
 
   return true;
 }
 
-async function copySelectionToClipboard(): Promise<void> {
+async function copySelectionToClipboard(sessionId: string): Promise<void> {
+  const pane = paneRegistry.get(sessionId);
+  if (pane === undefined) {
+    return;
+  }
   try {
-    await navigator.clipboard.writeText(terminal.getSelection());
+    await navigator.clipboard.writeText(pane.terminal.getSelection());
   } catch (cause) {
-    session.fail({
+    paneRegistry.markFailed(sessionId, {
       code: 'INTERNAL_ERROR',
       message: `Clipboard copy failed: ${
         cause instanceof Error ? cause.message : String(cause)
       }`
     });
+    bumpPanes();
   }
 }
 
-async function pasteFromClipboard(): Promise<void> {
-  if (session.status.value !== 'running') {
+async function pasteFromClipboard(sessionId: string): Promise<void> {
+  const pane = paneRegistry.get(sessionId);
+  if (pane?.status !== 'running' || pane.run === null) {
     return;
   }
   try {
     const text = await navigator.clipboard.readText();
     if (text.length > 0) {
-      await session.write(text);
+      await window.wayterminal.terminal.write({
+        runId: pane.run.runId,
+        data: text
+      });
     }
   } catch (cause) {
-    session.fail({
+    paneRegistry.markFailed(sessionId, {
       code: 'INTERNAL_ERROR',
       message: `Clipboard paste failed: ${
         cause instanceof Error ? cause.message : String(cause)
       }`
     });
+    bumpPanes();
   }
 }
 
@@ -603,16 +725,30 @@ function profileOptionLabel(profile: ShellProfileSummary): string {
 }
 
 function fitAndResize(): void {
-  fitAddon.fit();
-  const dimensions = `${terminal.cols}x${terminal.rows}`;
-  if (
-    dimensions === lastDimensions ||
-    session.status.value !== 'running'
-  ) {
-    return;
+  // Resize every open pane so background Runs keep correct TUI dimensions.
+  for (const item of sessionSummaries.value) {
+    const sessionId = item.session.id;
+    const dims = paneRegistry.fit(sessionId);
+    if (dims === null) {
+      continue;
+    }
+    const pane = paneRegistry.get(sessionId);
+    if (pane === undefined) {
+      continue;
+    }
+    const dimensions = `${dims.cols}x${dims.rows}`;
+    if (dimensions === pane.lastDimensions) {
+      continue;
+    }
+    pane.lastDimensions = dimensions;
+    if (pane.status === 'running' && pane.run !== null) {
+      void window.wayterminal.terminal.resize({
+        runId: pane.run.runId,
+        cols: dims.cols,
+        rows: dims.rows
+      });
+    }
   }
-  lastDimensions = dimensions;
-  void session.resize(terminal.cols, terminal.rows);
 }
 
 function assertNever(value: never): never {
@@ -620,8 +756,19 @@ function assertNever(value: never): never {
 }
 
 async function restartTerminal(): Promise<void> {
-  session.clearError();
-  terminal.reset();
+  if (selectedSessionId.value === null) {
+    return;
+  }
+  const sessionId = selectedSessionId.value;
+  const pane = paneRegistry.get(sessionId);
+  pane?.terminal.reset();
+  if (pane !== undefined) {
+    pane.error = null;
+    if (pane.status === 'failed' || pane.status === 'exited') {
+      pane.status = 'idle';
+    }
+  }
+  bumpPanes();
   await nextTick();
   await startTerminal();
 }
@@ -631,10 +778,7 @@ async function createSessionTab(): Promise<void> {
     return;
   }
 
-  if (isRunning.value || isBusy.value) {
-    await stopTerminal();
-  }
-
+  // Do not stop other Sessions — multiple Runs may stay live.
   const index = sessionSummaries.value.length + 1;
   const result = await window.wayterminal.session.create({
     title: `Shell ${index}`,
@@ -642,7 +786,7 @@ async function createSessionTab(): Promise<void> {
     cwd: workspace.value.cwd
   });
   if (!result.ok) {
-    session.fail({
+    failSelected({
       code: 'INTERNAL_ERROR',
       message: result.error.message
     });
@@ -656,15 +800,17 @@ async function createSessionTab(): Promise<void> {
       hasActiveRun: false
     }
   ];
+  paneRegistry.ensure(result.value.id);
+  paneRegistry.resetIdle(result.value.id);
   selectedSessionId.value = result.value.id;
   selectedShellProfileId.value = result.value.shellProfileId;
-  // New Session has never run in this pane — always Start, never Restart.
-  prepareIdlePane();
-  terminal.focus();
+  bumpPanes();
+  await nextTick();
+  focusSelectedPane();
 }
 
 function focusTerminal(): void {
-  terminal.focus();
+  focusSelectedPane();
 }
 
 function toggleTabs(): void {
@@ -680,7 +826,7 @@ function toggleFiles(): void {
 function refitAfterLayoutChange(): void {
   void nextTick(() => {
     fitAndResize();
-    terminal.focus();
+    focusSelectedPane();
   });
 }
 
@@ -830,9 +976,7 @@ function iconForEntry(entry: ProjectEntry): Component {
             </span>
             <span class="session-state">
               <PhSpinnerGap
-                v-if="
-                  item.session.id === selectedSessionId && isBusy
-                "
+                v-if="paneIsBusy(item.session.id)"
                 class="spin"
                 :size="13"
                 weight="bold"
@@ -840,24 +984,18 @@ function iconForEntry(entry: ProjectEntry): Component {
               <PhCircle
                 v-else
                 :class="{
-                  online:
-                    item.session.id === selectedSessionId && isRunning,
-                  failed:
-                    item.session.id === selectedSessionId &&
-                    session.error.value
+                  online: paneIsRunning(item.session.id),
+                  failed: paneStatus(item.session.id) === 'failed'
                 }"
                 :size="8"
                 weight="fill"
               />
-              <code>{{
-                item.latestRun?.status ?? 'idle'
-              }}</code>
+              <code>{{ paneStatus(item.session.id) }}</code>
             </span>
           </button>
           <button
             class="text-button"
             type="button"
-            :disabled="isRunning || isBusy"
             @click="createSessionTab"
           >
             New session
@@ -893,7 +1031,7 @@ function iconForEntry(entry: ProjectEntry): Component {
           />
           <span>
             <strong>Implementation plan</strong>
-            <small>WP1 baseline · single live Run</small>
+            <small>WP3 · multi-session concurrent Runs</small>
           </span>
         </div>
       </aside>
@@ -942,23 +1080,31 @@ function iconForEntry(entry: ProjectEntry): Component {
           </div>
         </header>
 
-        <div class="terminal-surface">
+        <div
+          ref="surfaceHost"
+          class="terminal-surface"
+        >
           <div
-            ref="terminalHost"
+            v-for="item in sessionSummaries"
+            :key="item.session.id"
+            :ref="(el) => onHostRef(item.session.id, el as Element | null)"
             class="terminal-host"
+            :class="{
+              inactive: item.session.id !== selectedSessionId
+            }"
           />
 
           <div
-            v-if="session.error.value"
+            v-if="activeError"
             class="error-panel"
             role="alert"
           >
             <div>
               <p class="error-code">
-                {{ session.error.value.code }}
+                {{ activeError.code }}
               </p>
               <h2>Shell could not continue</h2>
-              <p>{{ session.error.value.message }}</p>
+              <p>{{ activeError.message }}</p>
             </div>
             <button
               type="button"
@@ -988,7 +1134,7 @@ function iconForEntry(entry: ProjectEntry): Component {
               v-else
               :class="{
                 online: isRunning,
-                failed: session.error.value
+                failed: activeError
               }"
               :size="8"
               weight="fill"
@@ -1020,7 +1166,11 @@ function iconForEntry(entry: ProjectEntry): Component {
                 :size="14"
                 weight="bold"
               />
-              {{ session.status.value === 'idle' ? 'Start' : 'Restart' }}
+              {{
+                activePane?.status === 'idle' || activePane === null
+                  ? 'Start'
+                  : 'Restart'
+              }}
             </button>
           </div>
         </footer>

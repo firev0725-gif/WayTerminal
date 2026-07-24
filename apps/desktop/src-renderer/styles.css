@@ -447,6 +447,20 @@ p {
   padding: 10px 15px 8px;
 }
 
+/* Keep inactive Session xterms mounted so background Runs keep scrollback. */
+.terminal-host.inactive {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.terminal-host:not(.inactive) {
+  position: relative;
+  z-index: 1;
+}
+
 .terminal-host .xterm {
   height: 100%;
   outline: 0;
