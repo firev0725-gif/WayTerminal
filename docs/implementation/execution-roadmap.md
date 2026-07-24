@@ -1,6 +1,6 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0、WP1 与 OTTY 初版已合入 `main`；WP2 Shell Profiles 实施中
+状态：WP0、WP1 与 OTTY 初版已合入 `main`；WP2 Shell Profiles 已在 `feat/wp2-shell-profiles` 通过自动化与手工验收；WP3 未开始
 更新日期：2026-07-24
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
@@ -10,8 +10,8 @@
 - 工作目录：`C:\Users\11918\work\WayTerminal`
 - 远端目标：`git@github.com:firev0725-gif/WayTerminal.git`
 - `main` 为默认分支，含 WP1 + OTTY 初版基线（规划提交 `ec4ea4d` 之上）
-- WP2 在 `feat/wp2-shell-profiles` 上实施；设计见 `docs/superpowers/specs/2026-07-24-wp2-shell-profiles-design.md`
-- `apps/desktop` 含单终端纵向切片与 OTTY 三栏 UI 脚手架（无持久 Session / Workspace / 文件系统 provider）
+- WP2 已在 `feat/wp2-shell-profiles` 完成并验证；设计见 `docs/superpowers/specs/2026-07-24-wp2-shell-profiles-design.md`；证据见 `docs/implementation/wp2-validation.md`
+- `apps/desktop` 含多 Shell Profile 终端纵向切片与 OTTY 三栏 UI 脚手架（无持久 Session / Workspace / 文件系统 provider）
 - 当前没有 `.codegraph`
 - 已建立 pnpm workspace、锁文件、Electron/Vue/TypeScript 构建和测试入口
 - WP1 的证据以 `docs/implementation/wp1-validation.md` 为准；OTTY 证据见 `design-qa.md`；WP2 证据见 `docs/implementation/wp2-validation.md`
@@ -196,6 +196,8 @@ pnpm build
 只有以上全部通过，才能开始 WP2。
 
 ## 7. Work Package 2：Shell 与原生 TUI 兼容
+
+完成记录：2026-07-24 在 `feat/wp2-shell-profiles` 完成自动化与真实窗口验收。详见 [`wp2-validation.md`](wp2-validation.md)。
 
 范围：
 

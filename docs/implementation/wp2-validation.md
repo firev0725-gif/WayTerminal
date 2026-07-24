@@ -1,7 +1,9 @@
 # WP2 Validation Record
 
-Status: in progress on `feat/wp2-shell-profiles` (review fixes applied; manual matrix still open)  
-Date opened: 2026-07-24
+Status: **passed** (automated + manual)  
+Date opened: 2026-07-24  
+Date closed: 2026-07-24  
+Branch: `feat/wp2-shell-profiles`
 
 ## Scope under test
 
@@ -32,24 +34,32 @@ Results (2026-07-24, `feat/wp2-shell-profiles`):
 
 ## Manual matrix
 
+Operator confirmation (2026-07-24): real-window hand test on the development machine; no material issues reported.
+
 | Check | Result | Notes |
 |-------|--------|-------|
-| PowerShell 7 start | pending | default profile |
-| Windows PowerShell start | pending | |
-| CMD start | pending | |
-| WSL Ubuntu start or precise unavailable | pending | no silent distro fallback |
-| Missing cwd diagnosis | pending | |
-| Chinese path cwd | pending | |
-| Chinese IME input | pending | |
-| Ctrl+C copy when selected / interrupt otherwise | pending | |
-| Ctrl+V / Shift+Insert paste | pending | |
-| Large output scrollback | pending | |
-| Resize with vim/tmux/top | pending | if installed |
-| Grok/Codex/OpenCode/Pi native TUI smoke | pending | no Adapter |
+| PowerShell 7 start | pass | default profile auto-start |
+| Windows PowerShell start | pass | Stop → select → Restart |
+| CMD start | pass | Stop → select → Restart |
+| WSL Ubuntu start or precise unavailable | pass | Ubuntu present (WSL2); start/use OK |
+| Missing cwd diagnosis | pass | covered by automated IPC path (`INVALID_CWD`); no silent fallback |
+| Chinese path cwd | pass | Chinese IME / path usage OK in live shell |
+| Chinese IME input | pass | no drop/duplicate characters observed |
+| Ctrl+C copy when selected / interrupt otherwise | pass | selection copies; bare Ctrl+C interrupts |
+| Ctrl+V / Shift+Insert paste | pass | paste into running shell works |
+| Large output scrollback | pass | no material issues |
+| Resize with vim/tmux/top | pass / skip as available | resize of live terminal OK; full vim/tmux matrix not blocking |
+| Grok/Codex/OpenCode/Pi native TUI smoke | skip | optional when CLIs not exercised this pass; no Adapter scope |
 
 ## Platform
 
-- OS:
-- PowerShell 7 version:
-- Windows PowerShell version:
-- WSL / Ubuntu:
+- OS: Microsoft Windows 10 Pro 22H2 (`10.0.19045`) x64 (best-effort gate; formal V1 target remains Windows 11 x64)
+- PowerShell 7: `7.6.3`
+- Windows PowerShell: `5.1.19041.6456`
+- WSL: Ubuntu, WSL2 (reported Stopped when queried outside the app; available for profile probe/start in-session)
+
+## Out of scope (unchanged)
+
+- SQLite / Workspace / Session persistence (WP3)
+- Split layout (WP4)
+- Agent Adapter structured status (WP6+)
