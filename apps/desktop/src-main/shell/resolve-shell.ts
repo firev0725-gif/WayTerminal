@@ -4,6 +4,11 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import {
+  serializeError,
+  type StructuredLogSink
+} from '../observability/structured-logger';
+import {
+  builtinShellProfiles,
   getBuiltinShellProfile,
   type BuiltinShellProfile,
   type ShellProfileId
@@ -14,6 +19,7 @@ const execFileAsync = promisify(execFile);
 export type ShellResolveErrorCode =
   | 'UNKNOWN_SHELL_PROFILE'
   | 'SHELL_NOT_FOUND'
+  | 'SHELL_LOOKUP_FAILED'
   | 'INVALID_CWD';
 
 export class ShellResolveError extends Error {
@@ -42,51 +48,86 @@ export interface ShellProfileAvailability {
   detail?: string;
 }
 
+export type ShellPathLookup = (executable: string) => Promise<string>;
+
 export interface ResolveShellOptions {
   profileId: string;
   cwd?: string;
   defaultCwd: string;
-  pathLookup?: (executable: string) => Promise<string | undefined>;
+  pathLookup?: ShellPathLookup;
   probeWslUbuntu?: () => Promise<void>;
 }
 
 export async function listShellProfileAvailability(
   options: {
-    pathLookup?: (executable: string) => Promise<string | undefined>;
+    pathLookup?: ShellPathLookup;
     probeWslUbuntu?: () => Promise<void>;
+    logSink?: StructuredLogSink;
+    defaultCwd?: string;
   } = {}
 ): Promise<ShellProfileAvailability[]> {
   const results: ShellProfileAvailability[] = [];
-  for (const profile of [
-    'powershell-7',
-    'windows-powershell',
-    'cmd',
-    'wsl-ubuntu'
-  ] as const) {
+  const defaultCwd = options.defaultCwd ?? process.cwd();
+  const logSink = options.logSink;
+
+  for (const profile of builtinShellProfiles) {
     try {
       await resolveShellLaunch({
-        profileId: profile,
-        defaultCwd: process.cwd(),
+        profileId: profile.id,
+        defaultCwd,
         pathLookup: options.pathLookup,
         probeWslUbuntu: options.probeWslUbuntu
       });
-      const builtin = getBuiltinShellProfile(profile);
       results.push({
-        id: profile,
-        name: builtin?.name ?? profile,
+        id: profile.id,
+        name: profile.name,
         available: true
       });
     } catch (cause) {
-      const builtin = getBuiltinShellProfile(profile);
+      if (!isExpectedAvailabilityMiss(cause)) {
+        logSink?.write({
+          timestamp: new Date().toISOString(),
+          level: 'error',
+          component: 'shell-resolve',
+          event: 'shell.profile.probe.failed',
+          runId: undefined,
+          durationMs: undefined,
+          context: {
+            shellProfileId: profile.id,
+            executable: profile.executable
+          },
+          error: serializeError(cause)
+        });
+        throw cause;
+      }
+
+      const detail =
+        cause instanceof Error ? cause.message : String(cause);
+      logSink?.write({
+        timestamp: new Date().toISOString(),
+        level: 'warn',
+        component: 'shell-resolve',
+        event: 'shell.profile.unavailable',
+        runId: undefined,
+        durationMs: undefined,
+        context: {
+          shellProfileId: profile.id,
+          executable: profile.executable,
+          code:
+            cause instanceof ShellResolveError ? cause.code : 'UNKNOWN',
+          detail
+        },
+        error: serializeError(cause)
+      });
       results.push({
-        id: profile,
-        name: builtin?.name ?? profile,
+        id: profile.id,
+        name: profile.name,
         available: false,
-        detail:
-          cause instanceof Error ? cause.message : String(cause)
+        detail
       });
     }
   }
+
   return results;
 }
 
@@ -107,12 +148,6 @@ export async function resolveShellLaunch(
   );
   const pathLookup = options.pathLookup ?? lookupExecutableOnPath;
   const executablePath = await pathLookup(profile.executable);
-  if (executablePath === undefined) {
-    throw new ShellResolveError(
-      'SHELL_NOT_FOUND',
-      `Shell executable not found for profile "${profile.id}": ${profile.executable}`
-    );
-  }
 
   if (profile.id === 'wsl-ubuntu') {
     const probe = options.probeWslUbuntu ?? probeUbuntuDistribution;
@@ -162,20 +197,31 @@ async function resolveWorkingDirectory(
   }
 }
 
+/**
+ * Resolves an executable on PATH. Throws with a preserved cause:
+ * - SHELL_NOT_FOUND when the binary is simply absent
+ * - SHELL_LOOKUP_FAILED when where.exe/access itself fails
+ */
 export async function lookupExecutableOnPath(
   executable: string
-): Promise<string | undefined> {
+): Promise<string> {
   if (path.isAbsolute(executable)) {
     try {
-      await access(executable, constants.X_OK);
+      await access(executable, constants.F_OK);
       return executable;
-    } catch {
-      try {
-        await access(executable, constants.F_OK);
-        return executable;
-      } catch {
-        return undefined;
+    } catch (cause) {
+      if (isNotFoundFsError(cause)) {
+        throw new ShellResolveError(
+          'SHELL_NOT_FOUND',
+          `Shell executable not found: ${executable}`,
+          { cause }
+        );
       }
+      throw new ShellResolveError(
+        'SHELL_LOOKUP_FAILED',
+        `Failed to access shell executable ${executable}: ${describeError(cause)}`,
+        { cause }
+      );
     }
   }
 
@@ -188,9 +234,29 @@ export async function lookupExecutableOnPath(
       .split(/\r?\n/)
       .map((line) => line.trim())
       .find((line) => line.length > 0);
+    if (first === undefined) {
+      throw new ShellResolveError(
+        'SHELL_NOT_FOUND',
+        `Shell executable not found on PATH: ${executable}`
+      );
+    }
     return first;
-  } catch {
-    return undefined;
+  } catch (cause) {
+    if (cause instanceof ShellResolveError) {
+      throw cause;
+    }
+    if (isWhereNotFoundExit(cause)) {
+      throw new ShellResolveError(
+        'SHELL_NOT_FOUND',
+        `Shell executable not found on PATH: ${executable}`,
+        { cause }
+      );
+    }
+    throw new ShellResolveError(
+      'SHELL_LOOKUP_FAILED',
+      `Failed to resolve executable ${executable} via where.exe: ${describeError(cause)}`,
+      { cause }
+    );
   }
 }
 
@@ -203,6 +269,32 @@ export async function probeUbuntuDistribution(): Promise<void> {
       timeout: 5_000,
       maxBuffer: 1024 * 1024
     }
+  );
+}
+
+function isExpectedAvailabilityMiss(cause: unknown): boolean {
+  return (
+    cause instanceof ShellResolveError &&
+    (cause.code === 'SHELL_NOT_FOUND' ||
+      cause.code === 'UNKNOWN_SHELL_PROFILE')
+  );
+}
+
+function isWhereNotFoundExit(cause: unknown): boolean {
+  return (
+    typeof cause === 'object' &&
+    cause !== null &&
+    'code' in cause &&
+    (cause as { code: unknown }).code === 1
+  );
+}
+
+function isNotFoundFsError(cause: unknown): boolean {
+  return (
+    typeof cause === 'object' &&
+    cause !== null &&
+    'code' in cause &&
+    (cause as { code: unknown }).code === 'ENOENT'
   );
 }
 

@@ -29,6 +29,10 @@ Renderer toolbar <select shellProfileId>
 - Profile catalog and resolution live in Main only.
 - Renderer receives display summaries (`id`, `name`, `available`, `detail`).
 - Missing shells do not fall back to PowerShell 7.
+- Profile catalog is single-sourced in `src-shared/shell-profiles.ts`.
+- `terminal:start` accepts any non-empty `shellProfileId` string so unknown ids reach domain resolution as `UNKNOWN_SHELL_PROFILE` (not Zod `INVALID_REQUEST`).
+- Listing profiles: expected absences (`SHELL_NOT_FOUND`) become `available:false` + `detail` + structured warn logs; unexpected errors (`SHELL_LOOKUP_FAILED`, `INVALID_CWD`, …) fail the list IPC and block auto-start.
+- Default selection is always `powershell-7`; never silently switch to the first available profile.
 
 ## Built-in profiles
 

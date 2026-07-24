@@ -6,6 +6,7 @@ import type {
   TerminalCommandError,
   TerminalRun
 } from '../../src-shared/terminal-contract';
+import { DEFAULT_SHELL_PROFILE_ID } from '../../src-shared/shell-profiles';
 
 export type TerminalSessionStatus =
   | 'idle'
@@ -16,7 +17,7 @@ export type TerminalSessionStatus =
   | 'failed';
 
 export interface TerminalStartOptions {
-  shellProfileId?: ShellProfileId;
+  shellProfileId?: ShellProfileId | string;
   cwd?: string;
 }
 
@@ -33,6 +34,7 @@ export interface TerminalSession {
   write(data: string): Promise<void>;
   resize(cols: number, rows: number): Promise<void>;
   stop(): Promise<void>;
+  fail(failure: TerminalCommandError): void;
   clearError(): void;
   dispose(): void;
 }
@@ -85,7 +87,7 @@ export function useTerminalSession(
       const result = await api.start({
         cols,
         rows,
-        shellProfileId: options.shellProfileId ?? 'powershell-7',
+        shellProfileId: options.shellProfileId ?? DEFAULT_SHELL_PROFILE_ID,
         cwd: options.cwd
       });
       if (!result.ok) {
@@ -154,6 +156,10 @@ export function useTerminalSession(
     }
   }
 
+  function fail(failure: TerminalCommandError): void {
+    recordFailure(failure);
+  }
+
   function clearError(): void {
     error.value = null;
     if (status.value === 'failed') {
@@ -204,6 +210,7 @@ export function useTerminalSession(
     write,
     resize,
     stop,
+    fail,
     clearError,
     dispose
   };

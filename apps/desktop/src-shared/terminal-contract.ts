@@ -1,5 +1,13 @@
 import { z } from 'zod';
 
+import {
+  DEFAULT_SHELL_PROFILE_ID,
+  shellProfileIds,
+  type ShellProfileId as CatalogShellProfileId
+} from './shell-profiles';
+
+export type { CatalogShellProfileId as ShellProfileId };
+
 export const terminalChannels = {
   start: 'terminal:start',
   write: 'terminal:write',
@@ -13,25 +21,27 @@ export const terminalChannels = {
 const terminalDimensionSchema = z.number().int().min(1).max(1_000);
 const runIdSchema = z.uuid();
 
-export const shellProfileIdSchema = z.enum([
-  'powershell-7',
-  'windows-powershell',
-  'cmd',
-  'wsl-ubuntu'
-]);
+/** Known profile ids used by list summaries (always from the shared catalog). */
+export const shellProfileIdSchema = z.enum(shellProfileIds);
 
-export type ShellProfileId = z.infer<typeof shellProfileIdSchema>;
-
+/**
+ * Start accepts any non-empty string so unknown ids reach domain resolution
+ * and surface as UNKNOWN_SHELL_PROFILE instead of being masked as INVALID_REQUEST.
+ */
 export const terminalStartRequestSchema = z
   .object({
     cols: terminalDimensionSchema,
     rows: terminalDimensionSchema,
-    shellProfileId: shellProfileIdSchema.default('powershell-7'),
+    shellProfileId: z
+      .string()
+      .min(1)
+      .max(128)
+      .default(DEFAULT_SHELL_PROFILE_ID),
     cwd: z.string().min(1).max(4_096).optional()
   })
   .strict();
 
-/** Caller payload; `shellProfileId` defaults to `powershell-7` during parse. */
+/** Caller payload; `shellProfileId` defaults to PowerShell 7 during parse. */
 export type TerminalStartRequest = z.input<
   typeof terminalStartRequestSchema
 >;
@@ -105,6 +115,7 @@ export const terminalErrorCodeSchema = z.enum([
   'INVALID_CWD',
   'UNKNOWN_SHELL_PROFILE',
   'SHELL_NOT_FOUND',
+  'SHELL_LOOKUP_FAILED',
   'PROCESS_TREE_KILL_FAILED',
   'PROCESS_EXIT_TIMEOUT',
   'PTY_RESIZE_FAILED',

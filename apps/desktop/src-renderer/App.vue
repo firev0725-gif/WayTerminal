@@ -34,10 +34,11 @@ import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 
 import { useTerminalSession } from './composables/use-terminal-session';
-import type {
-  ShellProfileId,
-  ShellProfileSummary
-} from '../src-shared/terminal-contract';
+import {
+  DEFAULT_SHELL_PROFILE_ID,
+  type ShellProfileId
+} from '../src-shared/shell-profiles';
+import type { ShellProfileSummary } from '../src-shared/terminal-contract';
 
 interface ProjectEntry {
   name: string;
@@ -191,8 +192,9 @@ const expandedPaths = ref(
   new Set(['apps', 'apps/desktop', 'apps/desktop/src-renderer', 'docs'])
 );
 const shellProfiles = ref<ShellProfileSummary[]>([]);
-const selectedShellProfileId = ref<ShellProfileId>('powershell-7');
+const selectedShellProfileId = ref<ShellProfileId>(DEFAULT_SHELL_PROFILE_ID);
 const activeShellProfileId = ref<ShellProfileId | null>(null);
+const shellProfilesReady = ref(false);
 
 const selectedShellProfile = computed(
   () =>
@@ -335,8 +337,11 @@ onMounted(async () => {
   });
   resizeObserver.observe(host);
 
-  await loadShellProfiles();
-  await startTerminal();
+  const profilesReady = await loadShellProfiles();
+  // Fail-fast: never auto-start after a profile enumeration failure.
+  if (profilesReady) {
+    await startTerminal();
+  }
 });
 
 onBeforeUnmount(() => {
@@ -351,33 +356,40 @@ onBeforeUnmount(() => {
   terminal.dispose();
 });
 
-async function loadShellProfiles(): Promise<void> {
+async function loadShellProfiles(): Promise<boolean> {
   try {
     const result = await window.wayterminal.terminal.listShellProfiles();
     if (!result.ok) {
-      session.error.value = result.error;
-      return;
+      shellProfilesReady.value = false;
+      session.fail(result.error);
+      return false;
     }
     shellProfiles.value = result.value.profiles;
-    const preferred = result.value.profiles.find(
-      (profile) => profile.id === 'powershell-7' && profile.available
-    );
-    const firstAvailable = result.value.profiles.find(
-      (profile) => profile.available
-    );
-    selectedShellProfileId.value =
-      preferred?.id ?? firstAvailable?.id ?? 'powershell-7';
+    // Spec default is always PowerShell 7 — never silently switch to another shell.
+    selectedShellProfileId.value = DEFAULT_SHELL_PROFILE_ID;
+    shellProfilesReady.value = true;
+    return true;
   } catch (cause) {
-    session.error.value = {
+    shellProfilesReady.value = false;
+    session.fail({
       code: 'INTERNAL_ERROR',
       message: `Failed to list shell profiles: ${
         cause instanceof Error ? cause.message : String(cause)
       }`
-    };
+    });
+    return false;
   }
 }
 
 async function startTerminal(): Promise<void> {
+  if (!shellProfilesReady.value) {
+    session.fail({
+      code: 'INTERNAL_ERROR',
+      message:
+        'Cannot start a shell until shell profiles have been listed successfully'
+    });
+    return;
+  }
   fitAddon.fit();
   lastDimensions = `${terminal.cols}x${terminal.rows}`;
   const profileId = selectedShellProfileId.value;
@@ -407,11 +419,24 @@ function handleTerminalKeyEvent(event: KeyboardEvent): boolean {
     event.key.toLowerCase() === 'c' &&
     terminal.hasSelection()
   ) {
-    void navigator.clipboard.writeText(terminal.getSelection());
+    void copySelectionToClipboard();
     return false;
   }
 
   return true;
+}
+
+async function copySelectionToClipboard(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(terminal.getSelection());
+  } catch (cause) {
+    session.fail({
+      code: 'INTERNAL_ERROR',
+      message: `Clipboard copy failed: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    });
+  }
 }
 
 async function pasteFromClipboard(): Promise<void> {
@@ -424,13 +449,23 @@ async function pasteFromClipboard(): Promise<void> {
       await session.write(text);
     }
   } catch (cause) {
-    session.error.value = {
+    session.fail({
       code: 'INTERNAL_ERROR',
       message: `Clipboard paste failed: ${
         cause instanceof Error ? cause.message : String(cause)
       }`
-    };
+    });
   }
+}
+
+function profileOptionLabel(profile: ShellProfileSummary): string {
+  if (profile.available) {
+    return profile.name;
+  }
+  const detail = profile.detail?.trim();
+  return detail === undefined || detail.length === 0
+    ? `${profile.name} (unavailable)`
+    : `${profile.name} (unavailable: ${detail})`;
 }
 
 function fitAndResize(): void {
@@ -706,9 +741,9 @@ function iconForEntry(entry: ProjectEntry): Component {
                   :key="profile.id"
                   :value="profile.id"
                   :disabled="!profile.available"
+                  :title="profile.detail ?? profile.name"
                 >
-                  {{ profile.name
-                  }}{{ profile.available ? '' : ' (unavailable)' }}
+                  {{ profileOptionLabel(profile) }}
                 </option>
               </select>
             </label>

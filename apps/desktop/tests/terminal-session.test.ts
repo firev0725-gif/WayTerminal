@@ -32,6 +32,25 @@ describe('renderer terminal session', () => {
     });
     session.dispose();
   });
+
+  test('fail records a diagnostic without clearing it via a hidden start path', () => {
+    const session = useTerminalSession(createTerminalApi({}));
+    const failure: TerminalCommandError = {
+      code: 'INTERNAL_ERROR',
+      message: 'Failed to list shell profiles: boom'
+    };
+
+    session.fail(failure);
+
+    expect({
+      status: session.status.value,
+      error: session.error.value
+    }).toEqual({
+      status: 'failed',
+      error: failure
+    });
+    session.dispose();
+  });
 });
 
 function createTerminalApi(

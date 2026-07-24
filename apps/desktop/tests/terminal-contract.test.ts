@@ -42,14 +42,17 @@ describe('terminal IPC contract', () => {
     }
   });
 
-  test('start rejects unknown shell profile ids', () => {
+  test('start parses unknown shell profile ids so domain can return UNKNOWN_SHELL_PROFILE', () => {
     const result = terminalStartRequestSchema.safeParse({
       cols: 80,
       rows: 24,
       shellProfileId: 'fish'
     });
 
-    expect(result.success).toBe(false);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.shellProfileId).toBe('fish');
+    }
   });
 
   test('resize rejects dimensions outside the supported terminal range', () => {
@@ -97,6 +100,15 @@ describe('terminal IPC contract', () => {
 
     expect(terminalStartResultSchema.safeParse(failure).success).toBe(true);
     expect(terminalEmptyResultSchema.safeParse(failure).success).toBe(true);
+    expect(
+      terminalStartResultSchema.safeParse({
+        ok: false,
+        error: {
+          code: 'UNKNOWN_SHELL_PROFILE',
+          message: 'Unknown shell profile: fish'
+        }
+      }).success
+    ).toBe(true);
     expect(
       terminalListShellProfilesResultSchema.safeParse({
         ok: true,

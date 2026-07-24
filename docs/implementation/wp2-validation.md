@@ -1,6 +1,6 @@
 # WP2 Validation Record
 
-Status: in progress on `feat/wp2-shell-profiles`  
+Status: in progress on `feat/wp2-shell-profiles` (review fixes applied; manual matrix still open)  
 Date opened: 2026-07-24
 
 ## Scope under test
@@ -27,7 +27,7 @@ Results (2026-07-24, `feat/wp2-shell-profiles`):
 
 - `pnpm lint` — pass
 - `pnpm typecheck` — pass
-- `pnpm test` — 30 tests pass
+- `pnpm test` — 36 tests pass (includes review-fix regressions for fail-fast profile list, lookup errors, and UNKNOWN_SHELL_PROFILE IPC path)
 - `pnpm build` — pass
 
 ## Manual matrix

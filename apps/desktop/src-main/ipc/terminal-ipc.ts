@@ -235,7 +235,10 @@ export function registerTerminalIpcHandlers({
         terminalListShellProfilesRequestSchema,
         logSink,
         async () => {
-          const profiles = await listShellProfileAvailability();
+          const profiles = await listShellProfileAvailability({
+            defaultCwd: workingDirectory,
+            logSink
+          });
           return {
             ok: true,
             value: { profiles }

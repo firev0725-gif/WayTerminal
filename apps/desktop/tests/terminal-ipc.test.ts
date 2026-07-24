@@ -179,6 +179,34 @@ describe('terminal IPC handlers', () => {
     });
   });
 
+  test('unknown shell profile ids surface as UNKNOWN_SHELL_PROFILE on the IPC path', async () => {
+    const ipcMain = new FakeIpcMain();
+    const sender = new FakeWebContents(19);
+    const manager = new PtyManager();
+    managers.push(manager);
+    registerTerminalIpcHandlers({
+      ipcMain,
+      ptyManager: manager,
+      workingDirectory: process.cwd()
+    });
+
+    const result = terminalStartResultSchema.parse(
+      await ipcMain.invoke(terminalChannels.start, sender, {
+        cols: 80,
+        rows: 24,
+        shellProfileId: 'fish'
+      })
+    );
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: 'UNKNOWN_SHELL_PROFILE',
+        message: expect.stringContaining('fish')
+      }
+    });
+  });
+
   test('listShellProfiles returns built-in profile availability', async () => {
     const ipcMain = new FakeIpcMain();
     const sender = new FakeWebContents(17);

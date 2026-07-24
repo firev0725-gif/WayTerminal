@@ -4,7 +4,7 @@
 >
 > 执行模型从 [`docs/implementation/execution-roadmap.md`](docs/implementation/execution-roadmap.md) 开始；本文保存完整设计依据。
 
-实施状态（2026-07-24）：WP0 和 WP1 已完成并验证；结果与已知环境条件见 [`docs/implementation/wp1-validation.md`](docs/implementation/wp1-validation.md)。`feat/otty-inspired-shell` 已 push（OTTY UI 脚手架，非 WP2）。WP2 及后续工作尚未开始。
+实施状态（2026-07-24）：WP0 和 WP1 已完成并验证；结果与已知环境条件见 [`docs/implementation/wp1-validation.md`](docs/implementation/wp1-validation.md)。`main` 含 WP1 + OTTY 初版基线。WP2（Shell Profiles）在 `feat/wp2-shell-profiles` 实施中；设计见 [`docs/superpowers/specs/2026-07-24-wp2-shell-profiles-design.md`](docs/superpowers/specs/2026-07-24-wp2-shell-profiles-design.md)，自动化与手工矩阵见 [`docs/implementation/wp2-validation.md`](docs/implementation/wp2-validation.md)。
 
 ---
 
@@ -796,13 +796,13 @@ const profiles: ShellProfile[] = [
     id: 'powershell-7',
     name: 'PowerShell 7',
     executable: 'pwsh.exe',
-    args: []
+    args: ['-NoLogo']
   },
   {
     id: 'windows-powershell',
     name: 'Windows PowerShell',
     executable: 'powershell.exe',
-    args: []
+    args: ['-NoLogo']
   },
   {
     id: 'cmd',
@@ -818,6 +818,8 @@ const profiles: ShellProfile[] = [
   }
 ];
 ```
+
+V1 不使用 `-NoProfile`，以便用户 profile 与区域设置生效。可执行文件与 ID 的唯一目录在 `apps/desktop/src-shared/shell-profiles.ts`。
 
 Agent Profile：
 
