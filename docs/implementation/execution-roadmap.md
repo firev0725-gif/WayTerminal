@@ -1,7 +1,7 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0–WP3 已完成并验证；下一门禁为 WP4 Split Tree 与布局恢复
-更新日期：2026-07-24
+状态：WP0–WP4 已完成并验证；下一门禁为 WP5（Composer / Run 状态 / 未读 / 退出确认）
+更新日期：2026-07-25
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
 
@@ -12,6 +12,7 @@
 - `main` 为默认分支，含 WP1 + OTTY 初版基线（规划提交 `ec4ea4d` 之上）
 - WP2 已在 `feat/wp2-shell-profiles` 完成并验证；设计见 `docs/superpowers/specs/2026-07-24-wp2-shell-profiles-design.md`；证据见 `docs/implementation/wp2-validation.md`
 - WP3 已完成并验证；设计见 `docs/superpowers/specs/2026-07-24-wp3-session-persistence-design.md`；证据见 `docs/implementation/wp3-validation.md`
+- WP4 已完成、review hardening 并验证；证据见 `docs/implementation/wp4-validation.md`（分支 `feat/wp4-split-layout`）
 - `apps/desktop` 已包含持久 Workspace / Session / Run、Session-owned PTY 生命周期与 OTTY 三栏 UI；文件侧栏仍是无 filesystem provider 的本地脚手架
 - 当前没有 `.codegraph`
 - 已建立 pnpm workspace、锁文件、Electron/Vue/TypeScript 构建和测试入口
@@ -239,6 +240,8 @@ pnpm build
 - 不持久化终端全文、凭证或陈旧 Agent Status 作为当前事实
 
 ## 9. Work Package 4：分屏和布局
+
+完成记录：2026-07-25 已实现、完成 review hardening，并通过自动化与真实 Electron 门禁。详见 [`wp4-validation.md`](wp4-validation.md)。分支：`feat/wp4-split-layout`。
 
 范围：
 

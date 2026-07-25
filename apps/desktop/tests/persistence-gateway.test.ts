@@ -200,6 +200,225 @@ describe('PersistenceGateway', () => {
       /stop the run first/
     );
   });
+
+  test('bootstrap includes a default single-pane layout bound to the first Session', () => {
+    const gateway = createGateway();
+    const snapshot = gateway.bootstrap();
+    const sessionId = snapshot.sessions[0]!.session.id;
+
+    expect(snapshot.layout).toEqual({
+      root: { type: 'pane', sessionId },
+      activeSessionId: sessionId
+    });
+  });
+
+  test('split and ratio changes persist across gateway re-read', () => {
+    const gateway = createGateway();
+    const workspace = gateway.bootstrap().workspace;
+    const first = gateway.bootstrap().sessions[0]!.session.id;
+    const second = gateway.createSession({
+      workspaceId: workspace.id,
+      title: 'Second',
+      cwd: process.cwd(),
+      shellProfileId: 'powershell-7'
+    }).id;
+
+    const split = gateway.splitLayout({
+      targetSessionId: first,
+      newSessionId: second,
+      direction: 'vertical',
+      ratio: 0.4
+    });
+    expect(split.root).toMatchObject({
+      type: 'split',
+      direction: 'vertical',
+      ratio: 0.4
+    });
+    expect(split.activeSessionId).toBe(second);
+
+    const resized = gateway.setLayoutSplitRatio([], 0.65);
+    expect(resized.root).toMatchObject({
+      type: 'split',
+      ratio: 0.65
+    });
+    expect(gateway.getLayout(workspace.id)).toEqual(resized);
+  });
+
+  test('invalid layout JSON fails without silent repair', () => {
+    const gateway = createGateway();
+    const workspace = gateway.bootstrap().workspace;
+    gateway.database
+      .prepare(
+        `UPDATE layouts SET layout_json = ? WHERE workspace_id = ?`
+      )
+      .run('{"not":"a-layout"}', workspace.id);
+
+    expect(() => gateway.getLayout(workspace.id)).toThrowError(
+      /layout|Layout/
+    );
+  });
+
+  test('layout referencing a missing Session fails visibly', () => {
+    const gateway = createGateway();
+    const workspace = gateway.bootstrap().workspace;
+    const ghost = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    gateway.database
+      .prepare(
+        `UPDATE layouts SET layout_json = ? WHERE workspace_id = ?`
+      )
+      .run(
+        JSON.stringify({
+          root: { type: 'pane', sessionId: ghost },
+          activeSessionId: ghost
+        }),
+        workspace.id
+      );
+
+    expect(() => gateway.bootstrap()).toThrowError(/unknown Session|Layout/);
+  });
+
+  test('closing a laid-out Session removes it from the tree', () => {
+    const gateway = createGateway();
+    const workspace = gateway.bootstrap().workspace;
+    const first = gateway.bootstrap().sessions[0]!.session.id;
+    const second = gateway.createSession({
+      workspaceId: workspace.id,
+      title: 'Second',
+      cwd: process.cwd(),
+      shellProfileId: 'powershell-7'
+    }).id;
+    gateway.splitLayout({
+      targetSessionId: first,
+      newSessionId: second,
+      direction: 'horizontal'
+    });
+
+    gateway.closeSession(second);
+
+    expect(gateway.getLayout(workspace.id)).toEqual({
+      root: { type: 'pane', sessionId: first },
+      activeSessionId: first
+    });
+  });
+
+  test('missing layout with Sessions present fails instead of silent repair', () => {
+    const gateway = createGateway();
+    const workspace = gateway.bootstrap().workspace;
+    const beforeCount = gateway.listSessionSummaries(workspace.id).length;
+    gateway.database
+      .prepare('DELETE FROM layouts WHERE workspace_id = ?')
+      .run(workspace.id);
+
+    expect(() => gateway.bootstrap()).toThrowError(/no layout row/);
+    expect(() =>
+      gateway.createSession({
+        workspaceId: workspace.id,
+        title: 'Must not repair corruption',
+        cwd: process.cwd(),
+        shellProfileId: 'powershell-7'
+      })
+    ).toThrowError(/no layout row/);
+    expect(gateway.listSessionSummaries(workspace.id)).toHaveLength(
+      beforeCount
+    );
+  });
+
+  test('closing every Session then creating one re-seeds a layout for Start', () => {
+    const gateway = createGateway();
+    const workspace = gateway.bootstrap().workspace;
+    const first = gateway.bootstrap().sessions[0]!.session.id;
+    expect(gateway.closeSession(first)).toBeNull();
+
+    expect(gateway.bootstrap().layout).toBeNull();
+    expect(gateway.bootstrap().sessions).toHaveLength(0);
+
+    const recreated = gateway.createSession({
+      workspaceId: workspace.id,
+      title: 'Shell 1',
+      cwd: process.cwd(),
+      shellProfileId: 'powershell-7'
+    });
+
+    expect(gateway.getLayout(workspace.id)).toEqual({
+      root: { type: 'pane', sessionId: recreated.id },
+      activeSessionId: recreated.id
+    });
+  });
+
+  test('first Session creation rolls back when its layout cannot be written', () => {
+    const gateway = createGateway();
+    const snapshot = gateway.bootstrap();
+    const workspace = snapshot.workspace;
+    gateway.closeSession(snapshot.sessions[0]!.session.id);
+    gateway.database.exec(`
+      CREATE TRIGGER block_layout_insert
+      BEFORE INSERT ON layouts
+      BEGIN
+        SELECT RAISE(ABORT, 'layout write blocked');
+      END;
+    `);
+
+    expect(() =>
+      gateway.createSession({
+        workspaceId: workspace.id,
+        title: 'Atomic shell',
+        cwd: process.cwd(),
+        shellProfileId: 'powershell-7'
+      })
+    ).toThrowError(/layout write blocked/);
+
+    expect(gateway.listSessionSummaries(workspace.id)).toHaveLength(0);
+    const layoutCount = gateway.database
+      .prepare('SELECT COUNT(*) AS count FROM layouts WHERE workspace_id = ?')
+      .get(workspace.id) as { count: number };
+    expect(layoutCount.count).toBe(0);
+  });
+
+  test('createSessionAndSplit is atomic when split validation fails', () => {
+    const gateway = createGateway();
+    const workspace = gateway.bootstrap().workspace;
+    const first = gateway.bootstrap().sessions[0]!.session.id;
+    const beforeCount = gateway.listSessionSummaries(workspace.id).length;
+
+    expect(() =>
+      gateway.createSessionAndSplit({
+        title: 'Bad split',
+        cwd: process.cwd(),
+        shellProfileId: 'powershell-7',
+        targetSessionId: first,
+        direction: 'horizontal',
+        ratio: 0.01
+      })
+    ).toThrowError(/ratio/);
+
+    expect(gateway.listSessionSummaries(workspace.id)).toHaveLength(
+      beforeCount
+    );
+    expect(gateway.getLayout(workspace.id).root.type).toBe('pane');
+  });
+
+  test('createSessionAndSplit creates the Session and layout together', () => {
+    const gateway = createGateway();
+    const first = gateway.bootstrap().sessions[0]!.session.id;
+    const created = gateway.createSessionAndSplit({
+      title: 'Second',
+      cwd: process.cwd(),
+      shellProfileId: 'powershell-7',
+      targetSessionId: first,
+      direction: 'vertical',
+      ratio: 0.4
+    });
+
+    expect(created.layout.root).toMatchObject({
+      type: 'split',
+      direction: 'vertical',
+      ratio: 0.4
+    });
+    expect(created.layout.activeSessionId).toBe(created.session.id);
+    expect(
+      gateway.listSessionSummaries(gateway.bootstrap().workspace.id)
+    ).toHaveLength(2);
+  });
 });
 
 function createGateway(): PersistenceGateway {

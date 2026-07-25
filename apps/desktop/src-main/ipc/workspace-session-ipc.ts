@@ -12,6 +12,19 @@ import type { SessionRuntime } from '../runtime/session-runtime';
 import { SessionRuntimeError } from '../runtime/session-runtime';
 import type { WebContentsBoundary } from '../runtime/run-ownership';
 import {
+  layoutAssignPaneRequestSchema,
+  layoutChannels,
+  layoutClosePaneRequestSchema,
+  layoutRendererInvariantRequestSchema,
+  layoutSetActiveRequestSchema,
+  layoutSetRatioRequestSchema,
+  layoutSplitCreateRequestSchema,
+  layoutSplitRequestSchema,
+  type LayoutMutationResult,
+  type LayoutRendererInvariantResult,
+  type LayoutSplitCreateResult
+} from '../../src-shared/layout-contract';
+import {
   sessionChannels,
   sessionCloseRequestSchema,
   sessionCreateRequestSchema,
@@ -62,7 +75,14 @@ export function registerWorkspaceSessionIpcHandlers({
     sessionChannels.start,
     sessionChannels.stop,
     sessionChannels.close,
-    sessionChannels.updateShellProfile
+    sessionChannels.updateShellProfile,
+    layoutChannels.split,
+    layoutChannels.splitCreate,
+    layoutChannels.closePane,
+    layoutChannels.setActive,
+    layoutChannels.setRatio,
+    layoutChannels.assignPane,
+    layoutChannels.reportRendererInvariant
   ];
 
   ipcMain.handle(
@@ -124,7 +144,21 @@ export function registerWorkspaceSessionIpcHandlers({
             cwd: request.cwd ?? workspace.cwd,
             shellProfileId: request.shellProfileId
           });
-          return { ok: true as const, value: session };
+          const sessions = persistence.listSessionSummaries(workspace.id);
+          const layout = persistence.resolveWorkspaceLayout(
+            workspace.id,
+            sessions.map((item) => item.session.id)
+          );
+          if (layout === null) {
+            throw new PersistenceError(
+              'INVALID_LAYOUT',
+              `Session ${session.id} was created but workspace ${workspace.id} still has no layout`
+            );
+          }
+          return {
+            ok: true as const,
+            value: { session, layout }
+          };
         }
       )
   );
@@ -176,8 +210,8 @@ export function registerWorkspaceSessionIpcHandlers({
         sessionCloseRequestSchema,
         logSink,
         (request) => {
-          persistence.closeSession(request.sessionId);
-          return { ok: true as const };
+          const layout = persistence.closeSession(request.sessionId);
+          return { ok: true as const, value: { layout } };
         }
       )
   );
@@ -197,6 +231,150 @@ export function registerWorkspaceSessionIpcHandlers({
             request.shellProfileId
           );
           return { ok: true as const, value: session };
+        }
+      )
+  );
+
+  ipcMain.handle(
+    layoutChannels.split,
+    async (event, payload): Promise<LayoutMutationResult> =>
+      await handleRequest(
+        layoutChannels.split,
+        event,
+        payload,
+        layoutSplitRequestSchema,
+        logSink,
+        (request) => {
+          const layout = persistence.splitLayout(request);
+          return { ok: true as const, value: layout };
+        }
+      )
+  );
+
+  ipcMain.handle(
+    layoutChannels.splitCreate,
+    async (event, payload): Promise<LayoutSplitCreateResult> =>
+      await handleRequest(
+        layoutChannels.splitCreate,
+        event,
+        payload,
+        layoutSplitCreateRequestSchema,
+        logSink,
+        (request) => {
+          const workspace = persistence.getPrimaryWorkspace();
+          const created = persistence.createSessionAndSplit({
+            title: request.title,
+            cwd: request.cwd ?? workspace.cwd,
+            shellProfileId: request.shellProfileId,
+            targetSessionId: request.targetSessionId,
+            direction: request.direction,
+            placeNew: request.placeNew,
+            ratio: request.ratio
+          });
+          return { ok: true as const, value: created };
+        }
+      )
+  );
+
+  ipcMain.handle(
+    layoutChannels.closePane,
+    async (event, payload): Promise<LayoutMutationResult> =>
+      await handleRequest(
+        layoutChannels.closePane,
+        event,
+        payload,
+        layoutClosePaneRequestSchema,
+        logSink,
+        (request) => {
+          const layout = persistence.closeLayoutPane(request.sessionId);
+          return { ok: true as const, value: layout };
+        }
+      )
+  );
+
+  ipcMain.handle(
+    layoutChannels.setActive,
+    async (event, payload): Promise<LayoutMutationResult> =>
+      await handleRequest(
+        layoutChannels.setActive,
+        event,
+        payload,
+        layoutSetActiveRequestSchema,
+        logSink,
+        (request) => {
+          const layout = persistence.setActiveLayoutSession(request.sessionId);
+          return { ok: true as const, value: layout };
+        }
+      )
+  );
+
+  ipcMain.handle(
+    layoutChannels.setRatio,
+    async (event, payload): Promise<LayoutMutationResult> =>
+      await handleRequest(
+        layoutChannels.setRatio,
+        event,
+        payload,
+        layoutSetRatioRequestSchema,
+        logSink,
+        (request) => {
+          const layout = persistence.setLayoutSplitRatio(
+            request.path,
+            request.ratio
+          );
+          return { ok: true as const, value: layout };
+        }
+      )
+  );
+
+  ipcMain.handle(
+    layoutChannels.assignPane,
+    async (event, payload): Promise<LayoutMutationResult> =>
+      await handleRequest(
+        layoutChannels.assignPane,
+        event,
+        payload,
+        layoutAssignPaneRequestSchema,
+        logSink,
+        (request) => {
+          const layout = persistence.assignLayoutPane(request);
+          return { ok: true as const, value: layout };
+        }
+      )
+  );
+
+  ipcMain.handle(
+    layoutChannels.reportRendererInvariant,
+    async (
+      event,
+      payload
+    ): Promise<LayoutRendererInvariantResult> =>
+      await handleRequest(
+        layoutChannels.reportRendererInvariant,
+        event,
+        payload,
+        layoutRendererInvariantRequestSchema,
+        logSink,
+        (request) => {
+          const error = new Error(request.message);
+          error.name = 'RendererLayoutInvariantError';
+          logSink.write({
+            timestamp: new Date().toISOString(),
+            level: 'error',
+            component: 'renderer-layout',
+            event: 'layout.renderer.invariant',
+            runId: undefined,
+            durationMs: undefined,
+            context: {
+              senderId: event.sender.id,
+              code: request.code,
+              path: request.path.join('/'),
+              direction: request.direction,
+              containerSize: request.containerSize
+            },
+            error: serializeError(error)
+          });
+          return { ok: true as const };
         }
       )
   );

@@ -5,6 +5,8 @@ import Database from 'better-sqlite3';
 
 import {
   MIGRATION_1_SQL,
+  MIGRATION_2_SEED_LAYOUTS_SQL,
+  MIGRATION_2_SQL,
   SCHEMA_VERSION
 } from './migrations';
 
@@ -100,6 +102,23 @@ function migrate(db: SqliteDatabase): void {
         db.prepare(
           'INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)'
         ).run(1, new Date().toISOString());
+      });
+      apply();
+    }
+
+    const afterV1 = (
+      db
+        .prepare('SELECT MAX(version) AS version FROM schema_migrations')
+        .get() as { version: number | null }
+    ).version ?? 0;
+
+    if (afterV1 < 2) {
+      const apply = db.transaction(() => {
+        db.exec(MIGRATION_2_SQL);
+        db.exec(MIGRATION_2_SEED_LAYOUTS_SQL);
+        db.prepare(
+          'INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)'
+        ).run(2, new Date().toISOString());
       });
       apply();
     }

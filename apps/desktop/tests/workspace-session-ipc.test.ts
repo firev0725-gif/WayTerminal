@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, test } from 'vitest';
 
 import {
+  layoutChannels,
+  layoutRendererInvariantResultSchema,
+  layoutSplitCreateResultSchema
+} from '../src-shared/layout-contract';
+import {
   registerWorkspaceSessionIpcHandlers,
   type IpcMainBoundary,
   type TerminalInvokeEvent
@@ -241,6 +246,158 @@ describe('workspace and Session IPC handlers', () => {
       error: {
         code: 'PROCESS_EXIT_TIMEOUT',
         message: 'PTY did not exit'
+      }
+    });
+  });
+
+  test('split-create INVALID_CWD survives the Main and Preload result contract', async () => {
+    const persistence = new PersistenceGateway({
+      memory: true,
+      defaultWorkspaceCwd: process.cwd(),
+      defaultWorkspaceName: 'WayTerminal'
+    });
+    gateways.push(persistence);
+    const snapshot = persistence.initialize();
+    const runtime = new SessionRuntime(
+      persistence,
+      new PtyManager(),
+      new RunOwnershipRegistry()
+    );
+    const ipcMain = new FakeIpcMain();
+    registerWorkspaceSessionIpcHandlers({
+      ipcMain,
+      persistence,
+      sessionRuntime: runtime
+    });
+
+    const result = layoutSplitCreateResultSchema.parse(
+      await ipcMain.invoke(
+        layoutChannels.splitCreate,
+        new FakeWebContents(24),
+        {
+          targetSessionId: snapshot.sessions[0]!.session.id,
+          direction: 'horizontal',
+          title: 'Invalid cwd',
+          cwd: `C:\\wayterminal-missing-${crypto.randomUUID()}`
+        }
+      )
+    );
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: 'INVALID_CWD'
+      }
+    });
+    expect(
+      persistence.listSessionSummaries(snapshot.workspace.id)
+    ).toHaveLength(1);
+  });
+
+  test('corrupt persisted layout reaches bootstrap as typed INVALID_LAYOUT', async () => {
+    const persistence = new PersistenceGateway({
+      memory: true,
+      defaultWorkspaceCwd: process.cwd(),
+      defaultWorkspaceName: 'WayTerminal'
+    });
+    gateways.push(persistence);
+    const snapshot = persistence.initialize();
+    const ghostSessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    persistence.database
+      .prepare(
+        'UPDATE layouts SET layout_json = ? WHERE workspace_id = ?'
+      )
+      .run(
+        JSON.stringify({
+          root: { type: 'pane', sessionId: ghostSessionId },
+          activeSessionId: ghostSessionId
+        }),
+        snapshot.workspace.id
+      );
+    const runtime = new SessionRuntime(
+      persistence,
+      new PtyManager(),
+      new RunOwnershipRegistry()
+    );
+    const ipcMain = new FakeIpcMain();
+    registerWorkspaceSessionIpcHandlers({
+      ipcMain,
+      persistence,
+      sessionRuntime: runtime
+    });
+
+    const result = workspaceBootstrapResultSchema.parse(
+      await ipcMain.invoke(
+        workspaceChannels.bootstrap,
+        new FakeWebContents(25),
+        {}
+      )
+    );
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: 'INVALID_LAYOUT',
+        message: expect.stringContaining('unknown Session')
+      }
+    });
+  });
+
+  test('Renderer layout invariants are recorded as structured Main logs', async () => {
+    const logs: StructuredLogEntry[] = [];
+    const persistence = new PersistenceGateway({
+      memory: true,
+      defaultWorkspaceCwd: process.cwd(),
+      defaultWorkspaceName: 'WayTerminal'
+    });
+    gateways.push(persistence);
+    persistence.initialize();
+    const runtime = new SessionRuntime(
+      persistence,
+      new PtyManager(),
+      new RunOwnershipRegistry()
+    );
+    const ipcMain = new FakeIpcMain();
+    registerWorkspaceSessionIpcHandlers({
+      ipcMain,
+      persistence,
+      sessionRuntime: runtime,
+      logSink: {
+        write(entry) {
+          logs.push(entry);
+        }
+      }
+    });
+
+    const result = layoutRendererInvariantResultSchema.parse(
+      await ipcMain.invoke(
+        layoutChannels.reportRendererInvariant,
+        new FakeWebContents(26),
+        {
+          code: 'INVALID_SPLIT_CONTAINER_SIZE',
+          message: 'Split container width is zero',
+          path: ['first'],
+          direction: 'horizontal',
+          containerSize: 0
+        }
+      )
+    );
+
+    expect(result).toEqual({ ok: true });
+    expect(logs.at(-1)).toMatchObject({
+      level: 'error',
+      component: 'renderer-layout',
+      event: 'layout.renderer.invariant',
+      context: {
+        senderId: 26,
+        code: 'INVALID_SPLIT_CONTAINER_SIZE',
+        path: 'first',
+        direction: 'horizontal',
+        containerSize: 0
+      },
+      error: {
+        name: 'RendererLayoutInvariantError',
+        message: 'Split container width is zero'
       }
     });
   });

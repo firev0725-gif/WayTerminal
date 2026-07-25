@@ -47,5 +47,5 @@
 - The WP1 auto-start harness has been removed. ADR-0008 is now enforced: launch initializes persistence and hydrates metadata without creating a PTY or Run.
 - Work Package 2 is implemented and validated: Shell Profiles evidence in `docs/implementation/wp2-validation.md` (on `main`).
 - Work Package 3 is implemented and validated: better-sqlite3 Workspace/Session/Run persistence, one-time startup interruption recovery, ADR-0008 hydrate-only launch, live Run reattachment after Renderer reload, Session-owned PTYs, explicit Start/Stop, correlated events, and typed cleanup failures. Evidence: `docs/implementation/wp3-validation.md`.
-- Work Package 4 Split Tree and layout persistence is the next gate. Split layout and Agent Adapter work have not started.
-- Do not start WP4+ without treating WP1–WP3 validation records as the baseline.
+- Work Package 4 is implemented and review-hardened on `feat/wp4-split-layout`: typed Split Tree, deterministic SQLite `layouts` migration, transactional Session/layout creation, operation-specific layout IPC failures, recursive split UI, generation-safe ratio persistence, structured Renderer layout diagnostics, xterm re-parent on DOM recycle, and Session-only layout references. Automated and real Electron evidence: `docs/implementation/wp4-validation.md`.
+- Do not start WP5+ without treating WP1–WP4 validation records as the baseline.

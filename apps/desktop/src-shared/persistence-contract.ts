@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { workspaceLayoutSchema } from './layout-tree';
 import { DEFAULT_SHELL_PROFILE_ID, shellProfileIds } from './shell-profiles';
 
 export const workspaceChannels = {
@@ -35,6 +36,24 @@ export const agentTypeSchema = z.enum([
 ]);
 
 export type AgentType = z.infer<typeof agentTypeSchema>;
+
+export const persistenceErrorCodes = [
+  'UNKNOWN_SESSION',
+  'ACTIVE_RUN_EXISTS',
+  'NO_ACTIVE_RUN',
+  'INVALID_CWD',
+  'INVALID_LAYOUT',
+  'UNKNOWN_PANE',
+  'DUPLICATE_SESSION',
+  'SESSION_NOT_IN_LAYOUT',
+  'SESSION_ALREADY_IN_LAYOUT',
+  'LAST_PANE',
+  'INVALID_RATIO',
+  'INTERNAL_ERROR'
+] as const;
+
+export type PersistenceErrorCode =
+  (typeof persistenceErrorCodes)[number];
 
 export const workspaceSchema = z
   .object({
@@ -107,6 +126,8 @@ export const workspaceBootstrapResultSchema = z.discriminatedUnion('ok', [
         .object({
           workspace: workspaceSchema,
           sessions: z.array(sessionSummarySchema),
+          /** Null only when the workspace has zero Sessions. */
+          layout: workspaceLayoutSchema.nullable(),
           interruptedRunCount: z.number().int().nonnegative()
         })
         .strict()
@@ -120,6 +141,7 @@ export const workspaceBootstrapResultSchema = z.discriminatedUnion('ok', [
           code: z.enum([
             'MIGRATION_FAILED',
             'DATABASE_OPEN_FAILED',
+            'INVALID_LAYOUT',
             'INTERNAL_ERROR'
           ]),
           message: z.string().min(1)
@@ -147,7 +169,16 @@ export const sessionCreateResultSchema = z.discriminatedUnion('ok', [
   z
     .object({
       ok: z.literal(true),
-      value: sessionSchema
+      value: z
+        .object({
+          session: sessionSchema,
+          /**
+           * Layout after create. When the workspace had no layout (e.g. all
+           * Sessions were closed), Main seeds a single-pane tree for the new Session.
+           */
+          layout: workspaceLayoutSchema
+        })
+        .strict()
     })
     .strict(),
   z
@@ -158,6 +189,7 @@ export const sessionCreateResultSchema = z.discriminatedUnion('ok', [
           code: z.enum([
             'INVALID_REQUEST',
             'INVALID_CWD',
+            'INVALID_LAYOUT',
             'INTERNAL_ERROR'
           ]),
           message: z.string().min(1)
@@ -265,7 +297,13 @@ export type SessionCloseRequest = z.infer<typeof sessionCloseRequestSchema>;
 export const sessionCloseResultSchema = z.discriminatedUnion('ok', [
   z
     .object({
-      ok: z.literal(true)
+      ok: z.literal(true),
+      value: z
+        .object({
+          /** Authoritative layout after close; null when no Sessions remain. */
+          layout: workspaceLayoutSchema.nullable()
+        })
+        .strict()
     })
     .strict(),
   z
@@ -277,6 +315,7 @@ export const sessionCloseResultSchema = z.discriminatedUnion('ok', [
             'INVALID_REQUEST',
             'UNKNOWN_SESSION',
             'ACTIVE_RUN_EXISTS',
+            'INVALID_LAYOUT',
             'INTERNAL_ERROR'
           ]),
           message: z.string().min(1)

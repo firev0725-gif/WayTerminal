@@ -26,12 +26,16 @@ import {
   PhSidebar,
   PhSidebarSimple,
   PhSpinnerGap,
+  PhSplitHorizontal,
+  PhSplitVertical,
   PhStop,
   PhTerminalWindow,
   PhX
 } from '@phosphor-icons/vue';
 import '@xterm/xterm/css/xterm.css';
 
+import LayoutTreeView from './components/LayoutTreeView.vue';
+import { LayoutRatioPersistence } from './composables/layout-ratio-persistence';
 import { SessionPaneRegistry } from './composables/session-pane-registry';
 import { SessionTerminalIo } from './composables/session-terminal-io';
 import type {
@@ -39,6 +43,15 @@ import type {
   SessionSummaryDto,
   WorkspaceDto
 } from '../src-shared/persistence-contract';
+import type { LayoutRendererInvariant } from '../src-shared/layout-contract';
+import {
+  collectLayoutSessionIds,
+  layoutContainsSession,
+  setSplitRatioAtPath,
+  type SplitDirection,
+  type SplitPath,
+  type WorkspaceLayout
+} from '../src-shared/layout-tree';
 import {
   DEFAULT_SHELL_PROFILE_ID,
   type ShellProfileId
@@ -204,6 +217,8 @@ const selectedShellProfileId = ref<ShellProfileId>(DEFAULT_SHELL_PROFILE_ID);
 const shellProfilesReady = ref(false);
 const workspace = ref<WorkspaceDto | null>(null);
 const sessionSummaries = ref<SessionSummaryDto[]>([]);
+const workspaceLayout = ref<WorkspaceLayout | null>(null);
+let confirmedWorkspaceLayout: WorkspaceLayout | null = null;
 const selectedSessionId = ref<string | null>(null);
 const bootstrapReady = ref(false);
 /** Bumps when any pane lifecycle changes so computed status stays fresh. */
@@ -374,6 +389,11 @@ onBeforeUnmount(() => {
   if (resizeFrame !== null) {
     cancelAnimationFrame(resizeFrame);
   }
+  if (ratioPersistTimer !== null) {
+    clearTimeout(ratioPersistTimer);
+    ratioPersistTimer = null;
+  }
+  void ratioPersistence.flush();
   resizeObserver?.disconnect();
   unsubscribeData?.();
   unsubscribeExit?.();
@@ -401,6 +421,55 @@ function failSession(
 ): void {
   paneRegistry.reportOperationFailure(sessionId, error);
   bumpPanes();
+}
+
+function setAuthoritativeLayout(
+  layout: WorkspaceLayout | null
+): void {
+  confirmedWorkspaceLayout = layout;
+  workspaceLayout.value = layout;
+}
+
+async function onLayoutInvariant(
+  invariant: LayoutRendererInvariant
+): Promise<void> {
+  const contextSessionId = selectedSessionId.value;
+  failContext(contextSessionId, {
+    code: 'INTERNAL_ERROR',
+    message: invariant.message
+  });
+
+  try {
+    const result =
+      await window.wayterminal.layout.reportRendererInvariant(invariant);
+    if (!result.ok) {
+      throw new Error(result.error.message);
+    }
+  } catch (cause) {
+    const error =
+      cause instanceof Error ? cause : new Error(String(cause));
+    failContext(contextSessionId, {
+      code: 'INTERNAL_ERROR',
+      message: `${invariant.message} Diagnostic reporting also failed: ${error.message}`
+    });
+    console.error(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        level: 'error',
+        component: 'renderer-layout',
+        event: 'layout.renderer.invariant_report_failed',
+        context: {
+          code: invariant.code,
+          path: invariant.path.join('/')
+        },
+        error: {
+          name: error.name,
+          message: error.message,
+          stack: error.stack
+        }
+      })
+    );
+  }
 }
 
 function failStartSession(
@@ -439,29 +508,45 @@ function onHostRef(
           el.$el instanceof HTMLElement
         ? el.$el
         : null;
+  // Layout tree recycles DOM: null means detach only. Keep the xterm instance
+  // so openIfNeeded can re-parent it onto the next host.
   if (host === null) {
     return;
   }
-  const pane = paneRegistry.openIfNeeded(sessionId, host);
-  if (!pane.inputBound) {
-    pane.terminal.onData((data) => {
-      const current = paneRegistry.get(sessionId);
-      if (
-        current?.status === 'running' &&
-        current.run !== null
-      ) {
-        void terminalIo.write(
-          sessionId,
-          current.run.runId,
-          data,
-          'Terminal input'
-        );
-      }
+  try {
+    const pane = paneRegistry.openIfNeeded(sessionId, host);
+    if (!pane.inputBound) {
+      pane.terminal.onData((data) => {
+        // Only the active pane may send PTY input (optimistic selectedSessionId).
+        if (selectedSessionId.value !== sessionId) {
+          return;
+        }
+        const current = paneRegistry.get(sessionId);
+        if (
+          current?.status === 'running' &&
+          current.run !== null
+        ) {
+          void terminalIo.write(
+            sessionId,
+            current.run.runId,
+            data,
+            'Terminal input'
+          );
+        }
+      });
+      pane.terminal.attachCustomKeyEventHandler((event) => {
+        if (selectedSessionId.value !== sessionId) {
+          return true;
+        }
+        return handleTerminalKeyEvent(sessionId, event);
+      });
+      pane.inputBound = true;
+    }
+    void nextTick(() => {
+      fitAndResize();
     });
-    pane.terminal.attachCustomKeyEventHandler((event) =>
-      handleTerminalKeyEvent(sessionId, event)
-    );
-    pane.inputBound = true;
+  } catch (cause) {
+    throw surfaceRendererInvariant('terminal host attach', cause);
   }
 }
 
@@ -513,9 +598,19 @@ async function bootstrapWorkspace(): Promise<boolean> {
     }
     workspace.value = result.value.workspace;
     sessionSummaries.value = result.value.sessions;
+    setAuthoritativeLayout(result.value.layout);
     selectedSessionId.value =
-      result.value.sessions[0]?.session.id ?? null;
-    if (result.value.sessions[0] !== undefined) {
+      result.value.layout?.activeSessionId ??
+      result.value.sessions[0]?.session.id ??
+      null;
+    if (selectedSessionId.value !== null) {
+      const selected = result.value.sessions.find(
+        (item) => item.session.id === selectedSessionId.value
+      );
+      if (selected !== undefined) {
+        selectedShellProfileId.value = selected.session.shellProfileId;
+      }
+    } else if (result.value.sessions[0] !== undefined) {
       selectedShellProfileId.value =
         result.value.sessions[0].session.shellProfileId;
     }
@@ -746,7 +841,9 @@ async function selectSession(sessionId: string): Promise<void> {
     return;
   }
 
-  // Keep other Sessions' Runs alive — only switch the focused pane.
+  // Optimistic activation so keystrokes cannot race into the previous pane.
+  const previousSessionId = selectedSessionId.value;
+  const previousLayout = workspaceLayout.value;
   selectedSessionId.value = sessionId;
   const selected = sessionSummaries.value.find(
     (item) => item.session.id === sessionId
@@ -754,9 +851,222 @@ async function selectSession(sessionId: string): Promise<void> {
   if (selected !== undefined) {
     selectedShellProfileId.value = selected.session.shellProfileId;
   }
+  bumpPanes();
+
+  if (workspaceLayout.value === null) {
+    await nextTick();
+    focusSelectedPane();
+    return;
+  }
+
+  try {
+    if (layoutContainsSession(workspaceLayout.value.root, sessionId)) {
+      const result = await window.wayterminal.layout.setActive({ sessionId });
+      if (!result.ok) {
+        selectedSessionId.value = previousSessionId;
+        workspaceLayout.value = previousLayout;
+        failSession(sessionId, {
+          code: 'INTERNAL_ERROR',
+          message: result.error.message
+        });
+        return;
+      }
+      setAuthoritativeLayout(result.value);
+      selectedSessionId.value = result.value.activeSessionId;
+    } else {
+      const targetSessionId = workspaceLayout.value.activeSessionId;
+      const result = await window.wayterminal.layout.assignPane({
+        targetSessionId,
+        sessionId
+      });
+      if (!result.ok) {
+        selectedSessionId.value = previousSessionId;
+        workspaceLayout.value = previousLayout;
+        failSession(sessionId, {
+          code: 'INTERNAL_ERROR',
+          message: result.error.message
+        });
+        return;
+      }
+      setAuthoritativeLayout(result.value);
+      selectedSessionId.value = result.value.activeSessionId;
+    }
+  } catch (cause) {
+    selectedSessionId.value = previousSessionId;
+    workspaceLayout.value = previousLayout;
+    failSession(sessionId, {
+      code: 'INTERNAL_ERROR',
+      message: `Layout activation failed: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    });
+    return;
+  }
+
   await nextTick();
   focusSelectedPane();
   bumpPanes();
+}
+
+async function splitActivePane(direction: SplitDirection): Promise<void> {
+  if (
+    !bootstrapReady.value ||
+    workspace.value === null ||
+    selectedSessionId.value === null ||
+    workspaceLayout.value === null
+  ) {
+    return;
+  }
+
+  const targetSessionId = selectedSessionId.value;
+  const index = sessionSummaries.value.length + 1;
+  try {
+    const result = await window.wayterminal.layout.splitCreate({
+      targetSessionId,
+      direction,
+      title: `Shell ${index}`,
+      shellProfileId: selectedShellProfileId.value,
+      cwd: workspace.value.cwd
+    });
+    if (!result.ok) {
+      failSession(targetSessionId, {
+        code: 'INTERNAL_ERROR',
+        message: result.error.message
+      });
+      return;
+    }
+
+    sessionSummaries.value = [
+      ...sessionSummaries.value,
+      {
+        session: result.value.session,
+        latestRun: null,
+        hasActiveRun: false
+      }
+    ];
+    paneRegistry.ensure(result.value.session.id);
+    paneRegistry.resetIdle(result.value.session.id);
+    setAuthoritativeLayout(result.value.layout);
+    selectedSessionId.value = result.value.layout.activeSessionId;
+    selectedShellProfileId.value = result.value.session.shellProfileId;
+    bumpPanes();
+    await nextTick();
+    fitAndResize();
+    focusSelectedPane();
+  } catch (cause) {
+    failSession(targetSessionId, {
+      code: 'INTERNAL_ERROR',
+      message: `Split failed: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    });
+  }
+}
+
+async function closeActivePane(): Promise<void> {
+  if (selectedSessionId.value === null || workspaceLayout.value === null) {
+    return;
+  }
+  const sessionId = selectedSessionId.value;
+  try {
+    const result = await window.wayterminal.layout.closePane({ sessionId });
+    if (!result.ok) {
+      failSession(sessionId, {
+        code: 'INTERNAL_ERROR',
+        message: result.error.message
+      });
+      return;
+    }
+    setAuthoritativeLayout(result.value);
+    selectedSessionId.value = result.value.activeSessionId;
+    const selected = sessionSummaries.value.find(
+      (item) => item.session.id === selectedSessionId.value
+    );
+    if (selected !== undefined) {
+      selectedShellProfileId.value = selected.session.shellProfileId;
+    }
+    await nextTick();
+    fitAndResize();
+    focusSelectedPane();
+    bumpPanes();
+  } catch (cause) {
+    failSession(sessionId, {
+      code: 'INTERNAL_ERROR',
+      message: `Close pane failed: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    });
+  }
+}
+
+let ratioPersistTimer: ReturnType<typeof setTimeout> | null = null;
+const ratioPersistence = new LayoutRatioPersistence({
+  write: async (request) =>
+    await window.wayterminal.layout.setRatio(request),
+  readConfirmedLayout: () => confirmedWorkspaceLayout,
+  confirm(layout) {
+    setAuthoritativeLayout(layout);
+    void nextTick(() => {
+      fitAndResize();
+    });
+  },
+  rollback(layout) {
+    workspaceLayout.value = layout;
+    void nextTick(() => {
+      fitAndResize();
+    });
+  },
+  reportFailure(failure) {
+    failContext(selectedSessionId.value, {
+      code: 'INTERNAL_ERROR',
+      message: failure.message
+    });
+  }
+});
+
+function onLayoutRatio(path: SplitPath, ratio: number): void {
+  if (workspaceLayout.value === null) {
+    return;
+  }
+  const known = new Set(
+    sessionSummaries.value.map((item) => item.session.id)
+  );
+  try {
+    workspaceLayout.value = setSplitRatioAtPath(
+      workspaceLayout.value,
+      path,
+      ratio,
+      known
+    );
+  } catch (cause) {
+    failContext(selectedSessionId.value, {
+      code: 'INTERNAL_ERROR',
+      message: `Invalid layout ratio update: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    });
+    return;
+  }
+  ratioPersistence.stage({ path: [...path], ratio });
+  void nextTick(() => {
+    fitAndResize();
+  });
+
+  if (ratioPersistTimer !== null) {
+    clearTimeout(ratioPersistTimer);
+  }
+  ratioPersistTimer = setTimeout(() => {
+    ratioPersistTimer = null;
+    void ratioPersistence.flush();
+  }, 120);
+}
+
+function onLayoutRatioCommit(): void {
+  if (ratioPersistTimer !== null) {
+    clearTimeout(ratioPersistTimer);
+    ratioPersistTimer = null;
+  }
+  void ratioPersistence.flush();
 }
 
 async function stopTerminal(): Promise<void> {
@@ -882,9 +1192,18 @@ function profileOptionLabel(profile: ShellProfileSummary): string {
 }
 
 function fitAndResize(): void {
-  // Resize every open pane so background Runs keep correct TUI dimensions.
-  for (const item of sessionSummaries.value) {
-    const sessionId = item.session.id;
+  // Prefer laid-out panes; still resize any mounted host so background Runs stay correct.
+  const sessionIds =
+    workspaceLayout.value === null
+      ? sessionSummaries.value.map((item) => item.session.id)
+      : [
+          ...new Set([
+            ...collectLayoutSessionIds(workspaceLayout.value.root),
+            ...sessionSummaries.value.map((item) => item.session.id)
+          ])
+        ];
+
+  for (const sessionId of sessionIds) {
     const dims = paneRegistry.fit(sessionId);
     if (dims === null) {
       continue;
@@ -945,21 +1264,34 @@ async function createSessionTab(): Promise<void> {
       });
       return;
     }
+    const created = result.value.session;
     sessionSummaries.value = [
       ...sessionSummaries.value,
       {
-        session: result.value,
+        session: created,
         latestRun: null,
         hasActiveRun: false
       }
     ];
-    paneRegistry.ensure(result.value.id);
-    paneRegistry.resetIdle(result.value.id);
-    selectedSessionId.value = result.value.id;
-    selectedShellProfileId.value = result.value.shellProfileId;
-    bumpPanes();
-    await nextTick();
-    focusSelectedPane();
+    paneRegistry.ensure(created.id);
+    paneRegistry.resetIdle(created.id);
+    setAuthoritativeLayout(result.value.layout);
+    selectedShellProfileId.value = created.shellProfileId;
+
+    // If the new Session is already the sole (re-seeded) pane, focus it.
+    // Otherwise bind it into the active pane so Start has a mounted host.
+    if (
+      layoutContainsSession(result.value.layout.root, created.id)
+    ) {
+      selectedSessionId.value = result.value.layout.activeSessionId;
+      bumpPanes();
+      await nextTick();
+      fitAndResize();
+      focusSelectedPane();
+      return;
+    }
+
+    await selectSession(created.id);
   } catch (cause) {
     failContext(contextSessionId, {
       code: 'INTERNAL_ERROR',
@@ -994,15 +1326,23 @@ async function closeSessionTab(sessionId: string): Promise<void> {
     sessionSummaries.value = sessionSummaries.value.filter(
       (item) => item.session.id !== sessionId
     );
+    // Main is the authority for post-close layout (no Renderer re-derivation).
+    setAuthoritativeLayout(result.value.layout);
 
-    if (selectedSessionId.value === sessionId) {
-      const next = sessionSummaries.value[0]?.session ?? null;
-      selectedSessionId.value = next?.id ?? null;
-      if (next !== null) {
-        selectedShellProfileId.value = next.shellProfileId;
-        await nextTick();
-        focusSelectedPane();
+    selectedSessionId.value =
+      result.value.layout?.activeSessionId ??
+      sessionSummaries.value[0]?.session.id ??
+      null;
+    if (selectedSessionId.value !== null) {
+      const next = sessionSummaries.value.find(
+        (item) => item.session.id === selectedSessionId.value
+      );
+      if (next !== undefined) {
+        selectedShellProfileId.value = next.session.shellProfileId;
       }
+      await nextTick();
+      fitAndResize();
+      focusSelectedPane();
     }
     bumpPanes();
   } catch (cause) {
@@ -1257,7 +1597,7 @@ function iconForEntry(entry: ProjectEntry): Component {
           />
           <span>
             <strong>Implementation plan</strong>
-            <small>WP3 · multi-session concurrent Runs</small>
+            <small>WP4 · Split Tree layout</small>
           </span>
         </div>
       </aside>
@@ -1310,15 +1650,29 @@ function iconForEntry(entry: ProjectEntry): Component {
           ref="surfaceHost"
           class="terminal-surface"
         >
-          <div
-            v-for="item in sessionSummaries"
-            :key="item.session.id"
-            :ref="(el) => onHostRef(item.session.id, el as Element | null)"
-            class="terminal-host"
-            :class="{
-              inactive: item.session.id !== selectedSessionId
-            }"
+          <LayoutTreeView
+            v-if="workspaceLayout !== null"
+            :layout="workspaceLayout"
+            :active-session-id="selectedSessionId"
+            @activate="selectSession"
+            @set-ratio="onLayoutRatio"
+            @ratio-commit="onLayoutRatioCommit"
+            @host-ref="onHostRef"
+            @invariant-error="onLayoutInvariant"
           />
+          <div
+            v-else
+            class="terminal-empty"
+          >
+            <p>No sessions in this workspace.</p>
+            <button
+              class="text-button"
+              type="button"
+              @click="createSessionTab"
+            >
+              New session
+            </button>
+          </div>
 
           <div
             v-if="activeError"
@@ -1370,6 +1724,48 @@ function iconForEntry(entry: ProjectEntry): Component {
 
           <div class="terminal-controls">
             <span>Ctrl+C copy/interrupt · Ctrl+V paste</span>
+            <button
+              class="text-button"
+              type="button"
+              title="Split horizontally"
+              aria-label="Split horizontally"
+              :disabled="workspaceLayout === null || selectedSessionId === null"
+              @click="splitActivePane('horizontal')"
+            >
+              <PhSplitHorizontal
+                :size="14"
+                weight="bold"
+              />
+              Split H
+            </button>
+            <button
+              class="text-button"
+              type="button"
+              title="Split vertically"
+              aria-label="Split vertically"
+              :disabled="workspaceLayout === null || selectedSessionId === null"
+              @click="splitActivePane('vertical')"
+            >
+              <PhSplitVertical
+                :size="14"
+                weight="bold"
+              />
+              Split V
+            </button>
+            <button
+              class="text-button"
+              type="button"
+              title="Close pane (keeps session)"
+              aria-label="Close pane"
+              :disabled="
+                workspaceLayout === null ||
+                  selectedSessionId === null ||
+                  workspaceLayout.root.type === 'pane'
+              "
+              @click="closeActivePane"
+            >
+              Close pane
+            </button>
             <button
               v-if="isRunning"
               class="text-button danger"

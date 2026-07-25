@@ -3,6 +3,58 @@ import { describe, expect, test, vi } from 'vitest';
 import { SessionPaneRegistry } from '../src-renderer/composables/session-pane-registry';
 
 describe('SessionPaneRegistry', () => {
+  test('openIfNeeded re-parents an already-open terminal onto a new host', () => {
+    const registry = new SessionPaneRegistry();
+    const sessionId = crypto.randomUUID();
+    const pane = registry.ensure(sessionId);
+
+    const element = {
+      parentElement: null as { appendChild: (n: unknown) => unknown } | null
+    };
+    const makeHost = () => {
+      const host = {
+        children: [] as unknown[],
+        appendChild(node: unknown) {
+          const currentParent = (node as { parentElement: typeof host | null })
+            .parentElement;
+          if (currentParent !== null && currentParent !== host) {
+            currentParent.children = currentParent.children.filter(
+              (child) => child !== node
+            );
+          }
+          if (!host.children.includes(node)) {
+            host.children.push(node);
+          }
+          (node as { parentElement: unknown }).parentElement = host;
+          return node;
+        },
+        contains(node: unknown) {
+          return host.children.includes(node);
+        }
+      };
+      return host;
+    };
+    const firstHost = makeHost();
+    const secondHost = makeHost();
+
+    Object.defineProperty(pane.terminal, 'element', {
+      configurable: true,
+      get: () => element
+    });
+    vi.spyOn(pane.terminal, 'open').mockImplementation((host) => {
+      host.appendChild(element as unknown as Node);
+    });
+
+    registry.openIfNeeded(sessionId, firstHost as unknown as HTMLElement);
+    expect(element.parentElement).toBe(firstHost);
+
+    registry.openIfNeeded(sessionId, secondHost as unknown as HTMLElement);
+    expect(element.parentElement).toBe(secondHost);
+    expect(firstHost.contains(element)).toBe(false);
+    expect(secondHost.contains(element)).toBe(true);
+    registry.disposeAll();
+  });
+
   test('output is routed by explicit Session correlation before the start response', () => {
     const registry = new SessionPaneRegistry();
     const sessionId = crypto.randomUUID();

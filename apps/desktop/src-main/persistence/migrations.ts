@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 /** Applied only when schema_migrations has no version 1 row. */
 export const MIGRATION_1_SQL = `
@@ -43,4 +43,38 @@ CREATE TABLE terminal_runs (
 CREATE INDEX idx_sessions_workspace_id ON sessions(workspace_id);
 CREATE INDEX idx_terminal_runs_session_id ON terminal_runs(session_id);
 CREATE INDEX idx_terminal_runs_status ON terminal_runs(status);
+`;
+
+/** WP4: Workspace split-tree layout (Session IDs only). */
+export const MIGRATION_2_SQL = `
+CREATE TABLE layouts (
+  workspace_id TEXT PRIMARY KEY NOT NULL,
+  layout_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (workspace_id) REFERENCES workspaces(id)
+);
+`;
+
+/**
+ * One-time seed after creating `layouts`: every workspace that already has
+ * Sessions gets a single-pane tree rooted at its earliest Session.
+ * After this migration, a missing layout row with Sessions present is corruption.
+ */
+export const MIGRATION_2_SEED_LAYOUTS_SQL = `
+INSERT INTO layouts (workspace_id, layout_json, updated_at)
+SELECT
+  s.workspace_id,
+  '{"root":{"type":"pane","sessionId":"' || s.id || '"},"activeSessionId":"' || s.id || '"}',
+  strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+FROM sessions s
+WHERE s.id = (
+  SELECT first_session.id
+  FROM sessions first_session
+  WHERE first_session.workspace_id = s.workspace_id
+  ORDER BY first_session.created_at ASC, first_session.id ASC
+  LIMIT 1
+)
+AND NOT EXISTS (
+  SELECT 1 FROM layouts l WHERE l.workspace_id = s.workspace_id
+);
 `;

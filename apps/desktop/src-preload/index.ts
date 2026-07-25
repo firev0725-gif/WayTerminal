@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 import {
+  createLayoutApi,
   createSessionApi,
   createWorkspaceApi
 } from './session-api';
@@ -25,6 +26,7 @@ contextBridge.exposeInMainWorld(
   Object.freeze({
     terminal: Object.freeze(createTerminalApi(ipcRendererBoundary)),
     workspace: Object.freeze(createWorkspaceApi(ipcRendererBoundary)),
-    session: Object.freeze(createSessionApi(ipcRendererBoundary))
+    session: Object.freeze(createSessionApi(ipcRendererBoundary)),
+    layout: Object.freeze(createLayoutApi(ipcRendererBoundary))
   })
 );

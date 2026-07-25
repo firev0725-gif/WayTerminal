@@ -2,10 +2,25 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import {
+  assertValidLayout,
+  assignPaneSession,
+  closePane,
+  createDefaultLayout,
+  LayoutTreeError,
+  removeSessionFromLayout,
+  setActiveSession,
+  setSplitRatioAtPath,
+  splitPane,
+  type SplitDirection,
+  type SplitPath,
+  type WorkspaceLayout
+} from '../../src-shared/layout-tree';
 import { DEFAULT_SHELL_PROFILE_ID } from '../../src-shared/shell-profiles';
 import type {
   AgentType,
   RunStatus,
+  PersistenceErrorCode,
   SessionDto,
   SessionSummaryDto,
   TerminalRunRecordDto,
@@ -27,12 +42,7 @@ const ACTIVE_RUN_STATUSES: readonly RunStatus[] = [
 
 export class PersistenceError extends Error {
   constructor(
-    readonly code:
-      | 'UNKNOWN_SESSION'
-      | 'ACTIVE_RUN_EXISTS'
-      | 'NO_ACTIVE_RUN'
-      | 'INVALID_CWD'
-      | 'INTERNAL_ERROR',
+    readonly code: PersistenceErrorCode,
     message: string,
     options?: ErrorOptions
   ) {
@@ -44,6 +54,8 @@ export class PersistenceError extends Error {
 export interface BootstrapSnapshot {
   workspace: WorkspaceDto;
   sessions: SessionSummaryDto[];
+  /** Null only when the workspace has zero Sessions. */
+  layout: WorkspaceLayout | null;
   interruptedRunCount: number;
 }
 
@@ -103,9 +115,14 @@ export class PersistenceGateway {
   #readBootstrapSnapshot(): BootstrapSnapshot {
     const workspace = this.getPrimaryWorkspace();
     const sessions = this.listSessionSummaries(workspace.id);
+    const layout = this.resolveWorkspaceLayout(
+      workspace.id,
+      sessions.map((item) => item.session.id)
+    );
     return {
       workspace,
       sessions,
+      layout,
       interruptedRunCount: this.#startupInterruptedRunCount
     };
   }
@@ -194,6 +211,288 @@ export class PersistenceGateway {
     return workspace;
   }
 
+  /**
+   * Resolve the persisted layout. Does **not** silently repair a missing row
+   * when Sessions exist — one-time upgrade seeding lives only in migration 2.
+   * Null only when the workspace has zero Sessions (and therefore no layout).
+   */
+  resolveWorkspaceLayout(
+    workspaceId: string,
+    sessionIds: readonly string[]
+  ): WorkspaceLayout | null {
+    const existing = this.#readLayoutRow(workspaceId);
+    if (existing !== null) {
+      if (sessionIds.length === 0) {
+        throw new PersistenceError(
+          'INVALID_LAYOUT',
+          `Workspace ${workspaceId} has a layout but no Sessions`
+        );
+      }
+      const known = new Set(sessionIds);
+      try {
+        assertValidLayout(existing, known);
+      } catch (cause) {
+        throw toPersistedLayoutError(cause, workspaceId);
+      }
+      return existing;
+    }
+
+    if (sessionIds.length === 0) {
+      return null;
+    }
+
+    throw new PersistenceError(
+      'INVALID_LAYOUT',
+      `Workspace ${workspaceId} has ${sessionIds.length} Session(s) but no layout row; refusing silent repair after migration`
+    );
+  }
+
+  #requireLayout(
+    workspaceId: string,
+    sessionIds: readonly string[]
+  ): WorkspaceLayout {
+    const layout = this.resolveWorkspaceLayout(workspaceId, sessionIds);
+    if (layout === null) {
+      throw new PersistenceError(
+        'INVALID_LAYOUT',
+        `Workspace ${workspaceId} has no Sessions; cannot mutate layout`
+      );
+    }
+    return layout;
+  }
+
+  getLayout(workspaceId: string): WorkspaceLayout {
+    const layout = this.#readLayoutRow(workspaceId);
+    if (layout === null) {
+      throw new PersistenceError(
+        'INVALID_LAYOUT',
+        `Workspace ${workspaceId} has no persisted layout`
+      );
+    }
+    const sessions = this.listSessionSummaries(workspaceId);
+    try {
+      assertValidLayout(
+        layout,
+        new Set(sessions.map((item) => item.session.id))
+      );
+    } catch (cause) {
+      throw toPersistedLayoutError(cause, workspaceId);
+    }
+    return layout;
+  }
+
+  saveLayout(workspaceId: string, layout: WorkspaceLayout): WorkspaceLayout {
+    const sessions = this.listSessionSummaries(workspaceId);
+    const known = new Set(sessions.map((item) => item.session.id));
+    try {
+      assertValidLayout(layout, known);
+    } catch (cause) {
+      throw toPersistenceLayoutError(cause);
+    }
+
+    const updatedAt = nowIso();
+    this.#db
+      .prepare(
+        `INSERT INTO layouts (workspace_id, layout_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(workspace_id) DO UPDATE SET
+           layout_json = excluded.layout_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(workspaceId, JSON.stringify(layout), updatedAt);
+    return layout;
+  }
+
+  splitLayout(input: {
+    targetSessionId: string;
+    newSessionId: string;
+    direction: SplitDirection;
+    placeNew?: 'first' | 'second';
+    ratio?: number;
+  }): WorkspaceLayout {
+    const workspace = this.getPrimaryWorkspace();
+    const sessions = this.listSessionSummaries(workspace.id);
+    const known = new Set(sessions.map((item) => item.session.id));
+    this.getSession(input.targetSessionId);
+    this.getSession(input.newSessionId);
+
+    const current = this.#requireLayout(
+      workspace.id,
+      sessions.map((item) => item.session.id)
+    );
+
+    try {
+      const next = splitPane(current, input, known);
+      return this.saveLayout(workspace.id, next);
+    } catch (cause) {
+      throw toPersistenceLayoutError(cause);
+    }
+  }
+
+  /**
+   * Atomically create a Session and split it into the layout.
+   * Failure rolls back both the Session row and any layout write.
+   */
+  createSessionAndSplit(input: {
+    title: string;
+    cwd: string;
+    shellProfileId: ShellProfileId;
+    targetSessionId: string;
+    direction: SplitDirection;
+    placeNew?: 'first' | 'second';
+    ratio?: number;
+    agentType?: AgentType;
+  }): { session: SessionDto; layout: WorkspaceLayout } {
+    const workspace = this.getPrimaryWorkspace();
+    const apply = this.#db.transaction(() => {
+      const before = this.listSessionSummaries(workspace.id);
+      this.#requireLayout(
+        workspace.id,
+        before.map((item) => item.session.id)
+      );
+      this.getSession(input.targetSessionId);
+
+      const session = this.createSession({
+        workspaceId: workspace.id,
+        title: input.title,
+        cwd: input.cwd,
+        shellProfileId: input.shellProfileId,
+        agentType: input.agentType
+      });
+
+      const sessions = this.listSessionSummaries(workspace.id);
+      const known = new Set(sessions.map((item) => item.session.id));
+      const current = this.#requireLayout(
+        workspace.id,
+        sessions.map((item) => item.session.id)
+      );
+
+      try {
+        const layout = this.saveLayout(
+          workspace.id,
+          splitPane(
+            current,
+            {
+              targetSessionId: input.targetSessionId,
+              newSessionId: session.id,
+              direction: input.direction,
+              placeNew: input.placeNew,
+              ratio: input.ratio
+            },
+            known
+          )
+        );
+        return { session, layout };
+      } catch (cause) {
+        throw toPersistenceLayoutError(cause);
+      }
+    });
+    return apply();
+  }
+
+  closeLayoutPane(sessionId: string): WorkspaceLayout {
+    const workspace = this.getPrimaryWorkspace();
+    const sessions = this.listSessionSummaries(workspace.id);
+    const known = new Set(sessions.map((item) => item.session.id));
+    const current = this.#requireLayout(
+      workspace.id,
+      sessions.map((item) => item.session.id)
+    );
+
+    try {
+      const next = closePane(current, sessionId, known);
+      return this.saveLayout(workspace.id, next);
+    } catch (cause) {
+      throw toPersistenceLayoutError(cause);
+    }
+  }
+
+  setActiveLayoutSession(sessionId: string): WorkspaceLayout {
+    const workspace = this.getPrimaryWorkspace();
+    const sessions = this.listSessionSummaries(workspace.id);
+    const known = new Set(sessions.map((item) => item.session.id));
+    this.getSession(sessionId);
+    const current = this.#requireLayout(
+      workspace.id,
+      sessions.map((item) => item.session.id)
+    );
+
+    try {
+      const next = setActiveSession(current, sessionId, known);
+      return this.saveLayout(workspace.id, next);
+    } catch (cause) {
+      throw toPersistenceLayoutError(cause);
+    }
+  }
+
+  setLayoutSplitRatio(path: SplitPath, ratio: number): WorkspaceLayout {
+    const workspace = this.getPrimaryWorkspace();
+    const sessions = this.listSessionSummaries(workspace.id);
+    const known = new Set(sessions.map((item) => item.session.id));
+    const current = this.#requireLayout(
+      workspace.id,
+      sessions.map((item) => item.session.id)
+    );
+
+    try {
+      const next = setSplitRatioAtPath(current, path, ratio, known);
+      return this.saveLayout(workspace.id, next);
+    } catch (cause) {
+      throw toPersistenceLayoutError(cause);
+    }
+  }
+
+  assignLayoutPane(input: {
+    targetSessionId: string;
+    sessionId: string;
+  }): WorkspaceLayout {
+    const workspace = this.getPrimaryWorkspace();
+    const sessions = this.listSessionSummaries(workspace.id);
+    const known = new Set(sessions.map((item) => item.session.id));
+    this.getSession(input.targetSessionId);
+    this.getSession(input.sessionId);
+    const current = this.#requireLayout(
+      workspace.id,
+      sessions.map((item) => item.session.id)
+    );
+
+    try {
+      const next = assignPaneSession(current, input, known);
+      return this.saveLayout(workspace.id, next);
+    } catch (cause) {
+      throw toPersistenceLayoutError(cause);
+    }
+  }
+
+  #readLayoutRow(workspaceId: string): WorkspaceLayout | null {
+    const row = this.#db
+      .prepare(
+        'SELECT layout_json FROM layouts WHERE workspace_id = ?'
+      )
+      .get(workspaceId) as { layout_json: string } | undefined;
+    if (row === undefined) {
+      return null;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.layout_json) as unknown;
+    } catch (cause) {
+      throw new PersistenceError(
+        'INVALID_LAYOUT',
+        `Workspace ${workspaceId} layout_json is not valid JSON`,
+        { cause }
+      );
+    }
+
+    try {
+      assertValidLayout(parsed as WorkspaceLayout);
+    } catch (cause) {
+      throw toPersistedLayoutError(cause, workspaceId);
+    }
+    return parsed as WorkspaceLayout;
+  }
+
   listSessionSummaries(workspaceId: string): SessionSummaryDto[] {
     const rows = this.#db
       .prepare(
@@ -238,6 +537,36 @@ export class PersistenceGateway {
     command?: string | null;
     args?: string[] | null;
   }): SessionDto {
+    return this.#withTransaction(() => {
+      const before = this.listSessionSummaries(input.workspaceId);
+      const existingLayout = this.resolveWorkspaceLayout(
+        input.workspaceId,
+        before.map((item) => item.session.id)
+      );
+      const session = this.#insertSession(input);
+
+      // A workspace with zero Sessions legitimately has no layout. Create its
+      // first Session and root layout in the same transaction. Any other
+      // missing-layout state was rejected above as persisted corruption.
+      if (existingLayout === null) {
+        this.saveLayout(
+          input.workspaceId,
+          createDefaultLayout(session.id)
+        );
+      }
+      return session;
+    });
+  }
+
+  #insertSession(input: {
+    workspaceId: string;
+    title: string;
+    cwd: string;
+    shellProfileId: ShellProfileId;
+    agentType?: AgentType;
+    command?: string | null;
+    args?: string[] | null;
+  }): SessionDto {
     const cwd = path.resolve(input.cwd);
     assertDirectory(cwd);
     const timestamp = nowIso();
@@ -272,16 +601,27 @@ export class PersistenceGateway {
         session.createdAt,
         session.updatedAt
       );
-
     return session;
+  }
+
+  #withTransaction<T>(operation: () => T): T {
+    // Public persistence operations may compose inside a wider transaction
+    // (initialize and createSessionAndSplit). In that case the outer boundary
+    // already owns rollback; otherwise establish the boundary here.
+    if (this.#db.inTransaction) {
+      return operation();
+    }
+    return this.#db.transaction(operation)();
   }
 
   /**
    * Deletes a Session and its Run history.
    * Fail-fast if a Run is still active — callers must Stop first.
+   * Updates the layout tree in the same transaction and returns the
+   * authoritative post-close layout (null when no Sessions remain).
    */
-  closeSession(sessionId: string): void {
-    this.getSession(sessionId);
+  closeSession(sessionId: string): WorkspaceLayout | null {
+    const session = this.getSession(sessionId);
     const active = this.findActiveRun(sessionId);
     if (active !== null) {
       throw new PersistenceError(
@@ -290,7 +630,55 @@ export class PersistenceGateway {
       );
     }
 
+    const workspaceId = session.workspaceId;
     const remove = this.#db.transaction(() => {
+      const remaining = this.listSessionSummaries(workspaceId)
+        .map((item) => item.session.id)
+        .filter((id) => id !== sessionId);
+      const layout = this.#readLayoutRow(workspaceId);
+      if (layout !== null) {
+        const knownBefore = new Set([...remaining, sessionId]);
+        try {
+          const next = removeSessionFromLayout(layout, sessionId, knownBefore);
+          if (next === null) {
+            if (remaining.length === 0) {
+              this.#db
+                .prepare('DELETE FROM layouts WHERE workspace_id = ?')
+                .run(workspaceId);
+            } else {
+              // Domain policy: last laid-out pane closed while other Sessions
+              // remain → re-root a single pane (not a silent corruption repair).
+              const seeded = createDefaultLayout(remaining[0]!);
+              assertValidLayout(seeded, new Set(remaining));
+              this.#db
+                .prepare(
+                  `UPDATE layouts
+                   SET layout_json = ?, updated_at = ?
+                   WHERE workspace_id = ?`
+                )
+                .run(JSON.stringify(seeded), nowIso(), workspaceId);
+            }
+          } else {
+            const knownAfter = new Set(remaining);
+            assertValidLayout(next, knownAfter);
+            this.#db
+              .prepare(
+                `UPDATE layouts
+                 SET layout_json = ?, updated_at = ?
+                 WHERE workspace_id = ?`
+              )
+              .run(JSON.stringify(next), nowIso(), workspaceId);
+          }
+        } catch (cause) {
+          throw toPersistenceLayoutError(cause);
+        }
+      } else if (remaining.length > 0) {
+        throw new PersistenceError(
+          'INVALID_LAYOUT',
+          `Workspace ${workspaceId} has Sessions but no layout row while closing ${sessionId}`
+        );
+      }
+
       this.#db
         .prepare('DELETE FROM terminal_runs WHERE session_id = ?')
         .run(sessionId);
@@ -305,6 +693,11 @@ export class PersistenceGateway {
       }
     });
     remove();
+
+    const remaining = this.listSessionSummaries(workspaceId).map(
+      (item) => item.session.id
+    );
+    return this.resolveWorkspaceLayout(workspaceId, remaining);
   }
 
   updateSessionShellProfile(
@@ -621,4 +1014,44 @@ function assertRunTransitionChanged(
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+function toPersistenceLayoutError(
+  cause: unknown,
+  workspaceId?: string
+): PersistenceError {
+  if (cause instanceof PersistenceError) {
+    return cause;
+  }
+  if (cause instanceof LayoutTreeError) {
+    return new PersistenceError(cause.code, cause.message, { cause });
+  }
+  const suffix =
+    workspaceId === undefined ? '' : ` for workspace ${workspaceId}`;
+  return new PersistenceError(
+    'INVALID_LAYOUT',
+    `Invalid workspace layout${suffix}: ${
+      cause instanceof Error ? cause.message : String(cause)
+    }`,
+    { cause }
+  );
+}
+
+function toPersistedLayoutError(
+  cause: unknown,
+  workspaceId: string
+): PersistenceError {
+  if (
+    cause instanceof PersistenceError &&
+    cause.code === 'INVALID_LAYOUT'
+  ) {
+    return cause;
+  }
+  return new PersistenceError(
+    'INVALID_LAYOUT',
+    `Invalid persisted workspace layout for workspace ${workspaceId}: ${
+      cause instanceof Error ? cause.message : String(cause)
+    }`,
+    { cause }
+  );
 }

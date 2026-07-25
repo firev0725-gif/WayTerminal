@@ -4,7 +4,7 @@
 >
 > 执行模型从 [`docs/implementation/execution-roadmap.md`](docs/implementation/execution-roadmap.md) 开始；本文保存完整设计依据。
 
-实施状态（2026-07-24）：WP0–WP3 已完成并验证；`main` 含 WP1 + OTTY 初版基线、WP2 Shell Profiles，以及 WP3 Workspace / Session / Run 持久化。WP3 已通过自动化、真实 Electron、重启、不洁退出与迁移失败矩阵；证据见 [`docs/implementation/wp3-validation.md`](docs/implementation/wp3-validation.md)。下一门禁是 WP4 Split Tree 与布局恢复。
+实施状态（2026-07-25）：WP0–WP4 已完成并验证；`main` 含 WP1 + OTTY 初版基线、WP2 Shell Profiles，以及 WP3 Workspace / Session / Run 持久化。WP4 Split Tree 与布局恢复已在 `feat/wp4-split-layout` 完成、经过 review hardening 并验收；证据见 [`docs/implementation/wp4-validation.md`](docs/implementation/wp4-validation.md)。下一正式门禁为 WP5（Composer / Run 状态 / 未读 / 退出确认）。
 
 ---
 

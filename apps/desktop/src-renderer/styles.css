@@ -474,6 +474,131 @@ p {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.terminal-empty {
+  flex: 1;
+  display: grid;
+  place-content: center;
+  gap: 12px;
+  color: #7f827d;
+  text-align: center;
+}
+
+.layout-tree-root {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
+.layout-tree-root > .layout-pane,
+.layout-tree-root > .layout-split {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.layout-pane {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+/*
+ * Single-pane workspaces stay flush with the shell — no chrome outline.
+ * Only multi-pane layouts need an active cue; keep it a soft top edge so it
+ * does not fight the light OTTY surfaces.
+ */
+.layout-split .layout-pane.active::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: color-mix(in srgb, #267a57 55%, transparent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.layout-split {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+}
+
+.layout-split.horizontal {
+  flex-direction: row;
+}
+
+.layout-split.vertical {
+  flex-direction: column;
+}
+
+.layout-split.horizontal > .layout-split-first {
+  flex: 0 0 calc(var(--split-ratio) * 100%);
+  min-width: 0;
+  min-height: 0;
+}
+
+.layout-split.horizontal > .layout-split-second {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.layout-split.vertical > .layout-split-first {
+  flex: 0 0 calc(var(--split-ratio) * 100%);
+  min-width: 0;
+  min-height: 0;
+}
+
+.layout-split.vertical > .layout-split-second {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.layout-split-first,
+.layout-split-second {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.layout-split-first > .layout-pane,
+.layout-split-first > .layout-split,
+.layout-split-second > .layout-pane,
+.layout-split-second > .layout-split {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.layout-splitter {
+  flex: 0 0 5px;
+  background: #e4e4de;
+  transition: background 120ms ease;
+  z-index: 2;
+}
+
+.layout-splitter.horizontal {
+  cursor: col-resize;
+}
+
+.layout-splitter.vertical {
+  cursor: row-resize;
+}
+
+.layout-splitter:hover,
+.layout-splitter:active {
+  background: #79c9e8;
 }
 
 .terminal-host {
@@ -482,20 +607,6 @@ p {
   min-width: 0;
   min-height: 0;
   padding: 10px 15px 8px;
-}
-
-/* Keep inactive Session xterms mounted so background Runs keep scrollback. */
-.terminal-host.inactive {
-  position: absolute;
-  inset: 0;
-  visibility: hidden;
-  pointer-events: none;
-  z-index: 0;
-}
-
-.terminal-host:not(.inactive) {
-  position: relative;
-  z-index: 1;
 }
 
 .terminal-host .xterm {

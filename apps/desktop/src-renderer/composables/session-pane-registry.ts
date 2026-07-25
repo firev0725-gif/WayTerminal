@@ -100,11 +100,27 @@ export class SessionPaneRegistry {
     return this.#panes.get(sessionId);
   }
 
+  /**
+   * Mount or re-parent the xterm instance onto `host`.
+   * Layout tree recycles DOM nodes on split/close; xterm may only `open()` once,
+   * so subsequent hosts receive the existing terminal element via re-parenting.
+   */
   openIfNeeded(sessionId: string, host: HTMLElement): SessionPane {
     const pane = this.ensure(sessionId);
     if (!pane.opened) {
       pane.terminal.open(host);
       pane.opened = true;
+      return pane;
+    }
+
+    const element = pane.terminal.element;
+    if (element === null || element === undefined) {
+      throw new Error(
+        `Session ${sessionId} terminal is marked open but has no element to reattach`
+      );
+    }
+    if (element.parentElement !== host) {
+      host.appendChild(element);
     }
     return pane;
   }

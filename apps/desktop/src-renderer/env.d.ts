@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 
+import type { LayoutApi } from '../src-shared/layout-contract';
 import type {
   SessionApi,
   WorkspaceApi
@@ -12,6 +13,7 @@ declare global {
       readonly terminal: TerminalApi;
       readonly workspace: WorkspaceApi;
       readonly session: SessionApi;
+      readonly layout: LayoutApi;
     };
   }
 }
