@@ -4,7 +4,7 @@
 >
 > 执行模型从 [`docs/implementation/execution-roadmap.md`](docs/implementation/execution-roadmap.md) 开始；本文保存完整设计依据。
 
-实施状态（2026-07-25）：WP0–WP4 已完成并验证；`main` 含 WP1 + OTTY 初版基线、WP2 Shell Profiles，以及 WP3 Workspace / Session / Run 持久化。WP4 Split Tree 与布局恢复已在 `feat/wp4-split-layout` 完成、经过 review hardening 并验收；证据见 [`docs/implementation/wp4-validation.md`](docs/implementation/wp4-validation.md)。下一正式门禁为 WP5（Composer / Run 状态 / 未读 / 退出确认）。
+实施状态（2026-07-25）：WP0–WP4 已完成并验证；`main` 含 WP1 + OTTY 初版基线、WP2 Shell Profiles、WP3 Workspace / Session / Run 持久化，以及 WP4 Split Tree。下一硬门禁改为 WP4.5 Multi-Workspace，设计见 [`2026-07-25-wp45-multi-workspace-design.md`](docs/design/2026-07-25-wp45-multi-workspace-design.md)，通过后才进入 WP5。IDEA 风格 Git 工作台是可选后续，不阻塞 V1。
 
 ---
 
@@ -148,13 +148,13 @@ Agent Status Snapshot
 
 ### 3.1 Workspace
 
-一个 Workspace 对应一个本地项目目录。
+一个 Workspace 是用户命名并持久保留的本地项目范围，对应一个精确 Workspace Root。它拥有独立的 Session 与 Split Tree；Active Workspace 只表示 Renderer 当前可见和接收新建操作的 Workspace，不会停止其他 Workspace 的 Run。
 
 ```ts
 export interface Workspace {
   id: string;
   name: string;
-  cwd: string;
+  rootPath: string;
   defaultShellProfileId?: string;
   defaultAgentType?: AgentType;
   createdAt: string;
@@ -170,6 +170,16 @@ ksybl-saas-web
 noteflow-server
 noteflow-web
 ```
+
+WP4.5 锁定规则：
+
+- Workspace 名称可修改；Root 在 WP4.5 创建后固定
+- 等价的 Windows 路径只能注册一次；名称可以重复，UI 同时显示路径
+- 创建 Workspace 时原子创建一个 idle `Shell` Session 和单 Pane 布局，但不创建 PTY 或 Run
+- 新建和分屏创建的 Session 默认把 Workspace Root 保存为 Session Launch Directory
+- Root 缺失或不可访问时明确失败，不回退到 `process.cwd()`、其他 Workspace 或应用启动目录
+- 新安装允许零 Workspace，并显示显式创建/选择目录空态
+- 旧数据库保留原 Workspace 身份，并一次性迁移为 Active Workspace
 
 ### 3.2 Session 与 Run
 
@@ -190,6 +200,7 @@ export interface Session {
   id: string;
   workspaceId: string;
   title: string;
+  /** Persisted Session Launch Directory, not the live Shell cwd after `cd`. */
   cwd: string;
 
   shellProfileId: string;
@@ -222,6 +233,8 @@ V1 约束：
 - 停止 Run 后仍可从原 Session 再次启动
 - 删除 Session 与停止 Run 是两个不同操作
 - 布局引用 Session，不引用某次短暂的 Run
+- Session 始终属于一个 Workspace，跨 Workspace 布局或 Session 引用必须失败
+- 切换 Active Workspace 不停止、重启或复制 Run
 
 ### 3.3 Split
 
@@ -359,6 +372,8 @@ export interface AgentStatusSnapshot {
 2. 中间终端分屏区域
 3. 底部长 Prompt Composer
 4. 顶部工作区和命令入口
+
+WP4.5 的 Workspace selector 必须显示自定义名称和 Root，支持创建、重命名、打开与切换。每个 Workspace 显示活跃 Run 数量；切换后中间区域使用该 Workspace 的权威 Session/Layout 快照，隐藏 Workspace 的 Main-owned Run 继续运行。
 
 左侧 Session 列表是整个产品最重要的部分。
 
@@ -625,6 +640,27 @@ export class PtyManager {
 ## 8. Typed IPC 设计
 
 Preload 只暴露最少能力。
+
+WP4.5 在同一窄接口上管理 Workspace catalog；创建、重命名和打开都返回 Main 权威快照，Renderer 不自行拼补 Workspace、Session 或布局状态：
+
+```ts
+export interface WorkspaceInterface {
+  bootstrap(): Promise<WorkspaceCatalogResult>;
+  create(input: {
+    name: string;
+    rootPath: string;
+  }): Promise<WorkspaceCatalogResult>;
+  rename(input: {
+    workspaceId: string;
+    name: string;
+  }): Promise<WorkspaceCatalogResult>;
+  open(input: {
+    workspaceId: string;
+  }): Promise<WorkspaceCatalogResult>;
+}
+```
+
+针对既有 Workspace、但没有 Session 等所属实体的请求显式携带 `workspaceId`；`create` 由 Main 分配新 ID，是唯一例外。带 Session ID 的命令由 Main 推导并校验所有权。`setRatio` 等只有布局路径的命令必须携带 `workspaceId`。任何 IPC handler 都不得读取 ambient Primary Workspace。
 
 ```ts
 export interface TerminalApi {
@@ -1058,11 +1094,19 @@ function sendPrompt(sessionId: string, prompt: string): void {
 CREATE TABLE workspaces (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
+  -- V1-v2 的 cwd 列在 WP4.5 语义上保存 Workspace Root。
   cwd TEXT NOT NULL,
+  root_path_key TEXT NOT NULL UNIQUE,
   default_shell_profile_id TEXT,
   default_agent_type TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
+);
+
+CREATE TABLE app_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  active_workspace_id TEXT,
+  FOREIGN KEY (active_workspace_id) REFERENCES workspaces(id)
 );
 
 CREATE TABLE sessions (
@@ -1104,6 +1148,8 @@ CREATE TABLE prompt_history (
 );
 ```
 
+WP4.5 使用 schema migration 3 新增 `root_path_key` 和 `app_state`。规范化路径键由 Main 中唯一的 Windows 路径规范化实现生成并在迁移事务内回填；运行时不得在 Active Workspace 丢失时重新选择“最早 Workspace”来隐藏损坏。
+
 ---
 
 ## 14. 会话恢复策略
@@ -1114,15 +1160,17 @@ CREATE TABLE prompt_history (
 
 应用重新打开时恢复：
 
-- Workspace
+- Workspace catalog 与上次 Active Workspace
 - Pane 布局
 - 原有 Session 身份和标题
-- CWD
+- Session Launch Directory
 - Shell Profile
 - Agent 类型
 - 启动命令
 
 第一版优先完成这个，但 hydration 阶段不得创建 PTY、Shell、Hook 接收器或 Agent 进程。所有恢复的 Session 初始显示为“未运行”；即使应用退出前存在活跃 Run，也必须等待用户显式操作。
+
+Active Workspace 的恢复不限制其他 Workspace 的运行能力。Renderer-only reload 时，Main 必须先对账所有 Workspace 中持久化活跃 Run、Run ownership 与 PtyManager，再返回 Active Workspace 快照和后台 live-Run hydration；不能只检查当前可见 Workspace。
 
 ### 14.2 恢复进程
 
@@ -1289,8 +1337,10 @@ Ctrl+C
 
 任务：
 
-- 创建 Workspace
+- 创建和列出多个 Workspace
 - 选择本地目录
+- Workspace 自定义名称与重命名
+- 打开和切换 Active Workspace
 - 创建 Session
 - 选择 Shell Profile
 - 选择 Agent Profile
@@ -1298,14 +1348,19 @@ Ctrl+C
 - Session 关闭
 - 左侧 Session 列表与 Run 标识
 - 保存 Workspace
+- 保存 Active Workspace
 - 保存 Session 描述
 
 验收标准：
 
+- 可以注册两个不同 Root 的 Workspace，并独立恢复名称、Session 和布局
 - 一个 Workspace 可以打开多个 Session
 - Session 有明确标题
-- 不同 Session 可使用不同目录
+- 新 Session 和分屏 Session 的默认启动目录精确等于所属 Workspace Root
+- 切换 Workspace 不停止、重启或复制其他 Workspace 的活跃 Run
+- Root 无效或重复时明确失败，不使用隐式 CWD fallback
 - 应用重启后 Workspace 仍存在
+- 应用重启后恢复上次 Active Workspace
 - 应用重启后 Session 描述仍存在
 - 应用重启只恢复布局和 Session，不自动创建 Shell 或 Agent Run
 
@@ -1659,15 +1714,16 @@ IPC 调用失败
 8. Shell Profile 与 WSL
 9. Grok Build / Codex / OpenCode / Pi TUI 兼容性实测
 10. Session / Run Store
-11. Workspace 与左侧 Session 列表
+11. 单 Workspace 与左侧 Session 列表
 12. Split Tree
 13. SQLite
-14. Prompt Composer
-15. Run State、未读与通知基础
-16. Adapter Registry 和三轴状态 Store
-17. 按 Grok Build → Codex → OpenCode → Pi 的顺序实现 V1 Agent Adapter
-18. Grok Build 精确 Session ID 绑定与 Resume
-19. Windows 打包
+14. Multi-Workspace catalog、精确 Root 与 live-Run 安全切换
+15. Prompt Composer
+16. Run State、未读与通知基础
+17. Adapter Registry 和三轴状态 Store
+18. 按 Grok Build → Codex → OpenCode → Pi 的顺序实现 V1 Agent Adapter
+19. Grok Build 精确 Session ID 绑定与 Resume
+20. Windows 打包
 ```
 
 不要跳过第一阶段直接开始做 UI。
@@ -1708,7 +1764,7 @@ MVP 稳定后，可以考虑：
 ```text
 WSL tmux 保活
 Codex / OpenCode / Pi 原生 Resume（核验后逐项决定）
-Git 分支展示
+可选 Git 工作台
 Session 搜索
 Prompt 收藏
 Prompt Queue
@@ -1721,6 +1777,8 @@ Session 运行耗时
 导出诊断日志
 ```
 
+可选 Git 工作台不属于 V1 门禁。若后续批准，第一切片只做变更文件分组、整文件多选、staged/unstaged、点击查看 Diff 和提交明确选择；不做 hunk staging、Changelist、冲突编辑、历史图或 IDEA 功能对齐。Git 命令必须使用参数数组和明确 pathspec，不拼接 Shell 字符串，也不修改用户 Git 配置。
+
 仍然不建议扩展成：
 
 ```text
@@ -1731,6 +1789,8 @@ IDE
 浏览器
 文件管理器
 ```
+
+这里的“可选 Git 工作台”是围绕 Workspace 的受限提交工具，不改变“不把 WayTerminal 做成通用 IDE”的产品边界。
 
 ---
 
@@ -1745,6 +1805,8 @@ IDE
 使用 xterm.js 作为终端渲染层
 使用 node-pty 作为 PTY 层
 使用 Electron + Vue 3 实现产品层
+使用显式 Workspace 作用域管理多个精确本地 Root
+切换 Active Workspace 不改变其他 Workspace 的 Run 生命周期
 ```
 
 不直接 Fork Wave。

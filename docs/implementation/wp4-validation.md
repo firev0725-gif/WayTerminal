@@ -5,6 +5,10 @@ Date opened: 2026-07-25
 Date closed: 2026-07-25
 Implementation branch: `feat/wp4-split-layout`
 
+Planning addendum (2026-07-25): WP4 remains closed and this evidence is
+unchanged. The current roadmap now inserts the separately scoped WP4.5
+Multi-Workspace hard gate before WP5.
+
 ## Scope
 
 - Typed binary Split Tree (`pane` | `split`) with validation (unique Session leaves, ratio bounds, active must be in tree)
@@ -141,4 +145,7 @@ The normal application user-data database was not opened.
 
 ## Gate result
 
-WP4 is closed. WP5 may begin from this validation record as its layout and multi-pane baseline. Agent Adapter work remains out of scope until WP5 acceptance.
+WP4 is closed. WP4.5 may begin from this validation record as its layout and
+multi-pane baseline; the original “WP5 next” sequencing is superseded by the
+current execution roadmap. Agent Adapter work remains out of scope until the
+required upstream gates pass.

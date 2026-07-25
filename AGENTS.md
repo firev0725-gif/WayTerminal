@@ -15,6 +15,9 @@
 - Platform: Windows-first; Windows 11 x64 is supported, and the current Windows 10 22H2 x64 development machine is a best-effort gate.
 - Stack: Electron, Vue 3, TypeScript, Vite, Pinia, xterm.js, node-pty, and better-sqlite3.
 - First delivery gate: one durable PowerShell terminal vertical slice through xterm.js, Typed IPC, and node-pty, including input, output, resize, Ctrl+C, cleanup, visible errors, and structured logs.
+- Workspaces are durable, user-named project scopes bound to exact local roots. New Sessions inherit the owning Workspace Root; never fall back to `process.cwd()` or another Workspace when a root is unavailable.
+- Active Workspace is a persisted Renderer selection, not an execution lock. Switching Workspaces must preserve Main-owned Runs in other Workspaces and must not restart, stop, or duplicate them.
+- Remove the Primary Workspace assumption in WP4.5. Workspace-scoped mutations use explicit or entity-derived ownership, and Main rejects every cross-Workspace reference.
 - Domain: a persistent Session owns successive Run lifecycles; stopping a Run does not delete its Session.
 - Agent status: only official structured events may establish Activity or Attention. Never infer Agent state from PTY text, ANSI, silence, CPU use, or process exit codes.
 - Status model: Agent Activity, Agent Attention, and Agent Integration Health are orthogonal axes; Adapter capabilities state which axes are observable.
@@ -25,7 +28,7 @@
 - Keep Agent Observation Bridges per-Run, authenticated, correlated, observable, and completely separate from PTY output.
 - Bind each WayTerminal Grok Session to an exact UUID: launch first with `--session-id <uuid>` and later Runs with `--resume <uuid>`. Never use bare `--resume` or `-c`, and never silently replace a failed resume with a new conversation.
 - On app launch, restore metadata and layout only. Never auto-create PTYs or Agent Runs; mark unterminated persisted Runs as `interrupted` without inventing an exit code or Agent completion.
-- A Renderer-only reload is not an app launch. If the same Main process still owns a live PTY, `workspace:bootstrap` must reconcile persistence, Run ownership, and PtyManager state, reattach the Renderer, and preserve the exact Run; any mismatch fails visibly.
+- A Renderer-only reload is not an app launch. If the same Main process still owns live PTYs, `workspace:bootstrap` must reconcile persistence, Run ownership, and PtyManager state across every Workspace, reattach the Renderer, and preserve the exact Runs; any mismatch fails visibly.
 - V1 has no tray/background mode. If active Runs exist on window close, require confirmation, stop them with a bounded graceful phase, then verify full process-tree cleanup; abort normal exit and surface/log any cleanup failure.
 - Claude Code remains usable as a generic terminal command but is excluded from V1 structured status, Resume, and dedicated compatibility scope.
 
@@ -35,17 +38,20 @@
 - Product and implementation plan: `agent-terminal-implementation-plan.md`
 - Domain language: `CONTEXT.md`
 - Architecture decisions: `docs/adr/`
+- WP4.5 design: `docs/design/2026-07-25-wp45-multi-workspace-design.md`
 - Agent integration evidence: `docs/research/agent-status-integration-survey.md`
 
 ## Current Status
 
-- Planning is complete.
+- Baseline planning through WP4 is complete. WP4.5 Multi-Workspace design is approved; implementation has not started.
 - Work Package 0 and the initial product baseline are on `main` (`8231878` and later): WP1 PowerShell vertical slice + OTTY-inspired three-column shell. `origin/main` is the default remote branch.
 - Work Package 1 evidence: `docs/implementation/wp1-validation.md`. OTTY visual/interaction evidence: `design-qa.md`.
-- The application is a durable PTY terminal through xterm.js, a sandboxed narrow Preload API, validated Typed IPC, and node-pty, wrapped in an OTTY-inspired light shell. Tabs now represent persisted Sessions in the primary Workspace; the file sidebar remains local UI scaffolding with no filesystem provider.
+- The application is a durable PTY terminal through xterm.js, a sandboxed narrow Preload API, validated Typed IPC, and node-pty, wrapped in an OTTY-inspired light shell. Tabs currently represent persisted Sessions in the single pre-WP4.5 Workspace; the file sidebar remains local UI scaffolding with no filesystem provider.
 - Renderer icons use `@phosphor-icons/vue`. Do not replace them with text glyphs, emoji, CSS drawings, or handcrafted SVGs.
 - The WP1 auto-start harness has been removed. ADR-0008 is now enforced: launch initializes persistence and hydrates metadata without creating a PTY or Run.
 - Work Package 2 is implemented and validated: Shell Profiles evidence in `docs/implementation/wp2-validation.md` (on `main`).
 - Work Package 3 is implemented and validated: better-sqlite3 Workspace/Session/Run persistence, one-time startup interruption recovery, ADR-0008 hydrate-only launch, live Run reattachment after Renderer reload, Session-owned PTYs, explicit Start/Stop, correlated events, and typed cleanup failures. Evidence: `docs/implementation/wp3-validation.md`.
-- Work Package 4 is implemented and review-hardened on `feat/wp4-split-layout`: typed Split Tree, deterministic SQLite `layouts` migration, transactional Session/layout creation, operation-specific layout IPC failures, recursive split UI, generation-safe ratio persistence, structured Renderer layout diagnostics, xterm re-parent on DOM recycle, and Session-only layout references. Automated and real Electron evidence: `docs/implementation/wp4-validation.md`.
-- Do not start WP5+ without treating WP1–WP4 validation records as the baseline.
+- Work Package 4 is implemented and review-hardened on local `main` at `acf5735` (source branch `feat/wp4-split-layout`): typed Split Tree, deterministic SQLite `layouts` migration, transactional Session/layout creation, operation-specific layout IPC failures, recursive split UI, generation-safe ratio persistence, structured Renderer layout diagnostics, xterm re-parent on DOM recycle, and Session-only layout references. Automated and real Electron evidence: `docs/implementation/wp4-validation.md`.
+- Work Package 4.5 is the next hard gate: multi-Workspace catalog/create/rename/open, exact Workspace Root defaults, independent layouts, persisted Active Workspace, and live-Run preservation across switching. Design: `docs/design/2026-07-25-wp45-multi-workspace-design.md`; architecture: ADR-0010.
+- Do not start WP5+ before WP4.5 acceptance. Treat WP1–WP4 validation records as immutable baseline evidence.
+- An IDEA-inspired Git workbench is optional later scope. It does not block WP4.5, Agent integration, or V1 release, and must not expand WayTerminal into a general IDE.

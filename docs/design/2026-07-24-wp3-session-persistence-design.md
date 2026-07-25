@@ -1,7 +1,9 @@
 # WP3 Workspace / Session / Run Persistence Design
 
-Date: 2026-07-24  
+Date: 2026-07-24
+
 Status: implemented and validated
+
 Implementation branch: `feat/wp3-session-persistence`
 
 ## Goal

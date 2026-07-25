@@ -1,6 +1,6 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0–WP4 已完成并验证；下一门禁为 WP5（Composer / Run 状态 / 未读 / 退出确认）
+状态：WP0–WP4 已完成并验证；下一硬门禁为 WP4.5（Multi-Workspace），通过后才进入 WP5
 更新日期：2026-07-25
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
@@ -9,10 +9,11 @@
 
 - 工作目录：`C:\Users\11918\work\WayTerminal`
 - 远端目标：`git@github.com:firev0725-gif/WayTerminal.git`
-- `main` 为默认分支，含 WP1 + OTTY 初版基线（规划提交 `ec4ea4d` 之上）
-- WP2 已在 `feat/wp2-shell-profiles` 完成并验证；设计见 `docs/superpowers/specs/2026-07-24-wp2-shell-profiles-design.md`；证据见 `docs/implementation/wp2-validation.md`
-- WP3 已完成并验证；设计见 `docs/superpowers/specs/2026-07-24-wp3-session-persistence-design.md`；证据见 `docs/implementation/wp3-validation.md`
+- 本地 `main` 为默认分支，已通过 `acf5735` 包含 WP1–WP4；`origin/main` 的发布仍需当次明确授权
+- WP2 已在 `feat/wp2-shell-profiles` 完成并验证；设计见 `docs/design/2026-07-24-wp2-shell-profiles-design.md`；证据见 `docs/implementation/wp2-validation.md`
+- WP3 已完成并验证；设计见 `docs/design/2026-07-24-wp3-session-persistence-design.md`；证据见 `docs/implementation/wp3-validation.md`
 - WP4 已完成、review hardening 并验证；证据见 `docs/implementation/wp4-validation.md`（分支 `feat/wp4-split-layout`）
+- WP4.5 Multi-Workspace 已完成设计、尚未实施；设计见 `docs/design/2026-07-25-wp45-multi-workspace-design.md`，决策见 ADR-0010
 - `apps/desktop` 已包含持久 Workspace / Session / Run、Session-owned PTY 生命周期与 OTTY 三栏 UI；文件侧栏仍是无 filesystem provider 的本地脚手架
 - 当前没有 `.codegraph`
 - 已建立 pnpm workspace、锁文件、Electron/Vue/TypeScript 构建和测试入口
@@ -28,7 +29,8 @@
 3. `agent-terminal-implementation-plan.md`
 4. `CONTEXT.md`
 5. 与当前 Work Package 相关的 `docs/adr/*.md`
-6. 开始 Agent Adapter 前阅读 `docs/research/agent-status-integration-survey.md`
+6. 执行 WP4.5 前阅读 `docs/design/2026-07-25-wp45-multi-workspace-design.md` 和 ADR-0010
+7. 开始 Agent Adapter 前阅读 `docs/research/agent-status-integration-survey.md`
 
 如果实现需要改变已经锁定的产品或架构方向，先停止编码，更新实施方案、`CONTEXT.md`、`AGENTS.md` 和相应 ADR，再继续。
 
@@ -43,8 +45,11 @@
 - Claude Code V1 仅作为普通终端命令
 - 应用启动不自动创建 Run
 - V1 不做托盘或后台运行
+- Workspace 是绑定精确本地根目录的持久范围；新 Session 默认使用该根目录，不得回退到 `process.cwd()` 或其他 Workspace
+- Active Workspace 只是可恢复的 Renderer 选择；切换不得停止、重启或复制其他 Workspace 的 Main-owned Run
 - 错误必须显式失败并可观察；不得用隐藏 fallback 掩盖失败
 - 大规模或实验性工作必须在功能分支进行
+- IDEA 风格 Git 工作台是可选后续，不阻塞 V1 门禁，也不得把产品扩展成通用 IDE
 
 ## 4. 依赖关系
 
@@ -58,6 +63,8 @@ WP2 Shell 与原生 TUI 兼容
 WP3 Workspace / Session / Run 持久化
   ↓
 WP4 分屏与布局恢复
+  ↓
+WP4.5 Multi-Workspace（硬门禁）
   ↓
 WP5 Composer / Run 状态 / 未读 / 通知
   ↓
@@ -257,7 +264,45 @@ pnpm build
 - 重启后布局一致但不自动启动进程
 - 输入和 Composer 目标始终是当前激活 Pane
 
-## 10. Work Package 5：交互状态层
+## 10. Work Package 4.5：Multi-Workspace
+
+设计：[`2026-07-25-wp45-multi-workspace-design.md`](../design/2026-07-25-wp45-multi-workspace-design.md)
+
+架构决策：[`ADR-0010`](../adr/0010-explicit-workspace-scope-and-run-independent-switching.md)
+
+范围：
+
+- Workspace catalog，以及创建、重命名、打开和切换
+- 自定义名称与精确 Workspace Root；等价 Windows 路径不得重复注册
+- schema migration 3：规范化路径键与持久 Active Workspace
+- 新 Workspace 原子创建 idle Session 和单 Pane 布局，不创建 PTY 或 Run
+- 新建与分屏创建的 Session 默认使用所属 Workspace Root
+- 每个 Workspace 独立 Session 列表和 Split Tree
+- 移除所有 Primary Workspace / `getPrimaryWorkspace()` 隐式作用域
+- Renderer reload 对账并重连所有 Workspace 的 Main-owned Run
+- 切换 Workspace 时保留后台 Run 的原 Run ID、PID、输入、输出和控制能力
+- Workspace selector、创建空态、根目录不可用警告和结构化日志
+
+明确不做：
+
+- Workspace 删除或 Root 编辑
+- Git 状态、Diff、暂存或提交
+- 创建/打开 Workspace 时自动启动进程
+- 把本地文件侧栏扩展成文件管理器
+
+验收：
+
+- 创建 `AllInOne → C:\Users\11918\work\AllInOne` 与 `Deploy → D:\work\deploy`
+- 两个 Workspace 的名称、Session 和布局独立持久
+- 新建、分屏以及这些新 Session 的重新启动，其 `Get-Location` 精确等于所属 Workspace Root，无需手动 `cd`
+- 重命名不改变 Root、Session、布局、Run ID 或 PID
+- 带活跃 Run 切换后返回，仍控制同一 Run，且没有重复 Run
+- Renderer reload 时两个 Workspace 的活跃 Run 全部重连，任何三方状态不一致都明确失败
+- 已保存根目录缺失或不可访问时仍可查看该 Workspace 元数据，但新建 Session 与启动 Run 明确失败；创建时根目录无效或路径重复也明确失败。所有路径都不得改变 CWD 或回退到其他 Workspace
+- 旧 schema-v2 数据原身份迁移；新空数据库不自动创建 Workspace、PTY 或 Run
+- 自动化和隔离真实 Electron 双 Workspace 矩阵通过
+
+## 11. Work Package 5：交互状态层
 
 范围：
 
@@ -275,7 +320,7 @@ pnpm build
 - 有活跃 Run 时关闭窗口必须确认
 - 清理失败中止正常退出并显示、记录仍存活 PID
 
-## 11. Work Package 6：Adapter 基础设施
+## 12. Work Package 6：Adapter 基础设施
 
 在此之前不得实现任何 Agent 专属 Adapter。
 
@@ -296,7 +341,7 @@ pnpm build
 - `turn_finished` 不显示成业务任务成功
 - 来源、版本、最后事件和降级原因可追踪
 
-## 12. Work Package 7：Grok Build
+## 13. Work Package 7：Grok Build
 
 必须首先阅读 ADR-0006、ADR-0007 和 Agent 状态调研。
 
@@ -324,7 +369,7 @@ pnpm build
 - 精确 Resume 失败时不静默新建
 - observer 失败会显式降级，但 Grok TUI 和普通终端仍可运行
 
-## 13. Work Package 8–10：其余 Adapter
+## 14. Work Package 8–10：其余 Adapter
 
 顺序不可调整：
 
@@ -334,7 +379,7 @@ pnpm build
 
 每个 Adapter 单独交付、单独契约测试、单独记录支持版本。前一个未验收，不开始下一个。Codex app-server、Grok ACP 和 Pi RPC 不进入 V1。
 
-## 14. Work Package 11：Windows 打包
+## 15. Work Package 11：Windows 打包
 
 范围：
 
@@ -351,7 +396,28 @@ pnpm build
 - 卸载不删除用户项目或 Grok 配置
 - 打包失败不得通过复制开发环境二进制等临时补丁掩盖
 
-## 15. 每个 Work Package 的完成定义
+## 16. 可选后续：Git 工作台
+
+它不是 V1 硬门禁，不得延迟 Multi-Workspace、Agent Adapter 或 Windows 发布。
+
+可批准的第一切片：
+
+- 按未跟踪、未暂存和已暂存分组显示变更文件
+- 点击文件显示并排或行内 Diff
+- 多选整文件进行 stage / unstage
+- 明确展示最终提交集合并提交
+- Git 命令使用参数数组与路径隔离，不拼接 Shell 字符串
+- Git 失败、仓库缺失、二进制或超大 Diff 明确显示诊断
+
+首版不做：
+
+- 行级或 hunk 级暂存
+- Changelist
+- Merge Conflict 编辑器
+- 历史图、rebase、cherry-pick 或 IDEA 功能对齐
+- 自动修改用户 Git 配置
+
+## 17. 每个 Work Package 的完成定义
 
 只有同时满足以下条件才能标记完成：
 
@@ -366,7 +432,7 @@ pnpm build
 
 接手模型不得仅凭“应用能打开”或“happy path 跑通”宣布完成。
 
-## 16. 给第一个执行模型的任务文本
+## 18. 给第一个执行模型的任务文本
 
 ```text
 阅读 AGENTS.md、docs/implementation/execution-roadmap.md、

@@ -1,7 +1,9 @@
 # WP2 Shell Profiles Design
 
-Date: 2026-07-24  
-Status: approved for implementation  
+Date: 2026-07-24
+
+Status: approved for implementation
+
 Branch: `feat/wp2-shell-profiles` (from `main` initial baseline)
 
 ## Goal

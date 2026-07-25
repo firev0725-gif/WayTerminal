@@ -4,9 +4,25 @@ WayTerminal 管理本地终端型 Coding Agent 的工作槽位及其执行生命
 
 ## Language
 
+**Workspace**:
+由稳定 UUID 标识、用户命名并持久保留的本地项目范围；它绑定一个精确 Workspace Root，并拥有自己的 Session 和 Pane 布局。
+_Avoid_: Project、Repository、Primary Workspace
+
+**Workspace Root**:
+Workspace 绑定的精确本地目录；它是该 Workspace 中新建 Session 的默认 Session Launch Directory。
+_Avoid_: 当前目录、应用启动目录、隐式 `process.cwd()`
+
+**Active Workspace**:
+当前在 Renderer 中可见并接收新建 Session、分屏和交互目标的 Workspace；其他 Workspace 可以同时拥有仍在运行的 Run。
+_Avoid_: Primary Workspace、唯一运行中的 Workspace、Current Working Directory
+
 **Session**:
 Workspace 中由用户命名并持久保留的工作槽位；即使应用重启或其当前执行结束，身份仍然不变。
 _Avoid_: TerminalSession、PTY Session、终端进程
+
+**Session Launch Directory**:
+Session 创建新 Run 时交给 PTY 的持久启动目录；Shell 内执行 `cd` 只改变当前 Run 的进程目录，不会改写这个值。
+_Avoid_: Workspace Root、Shell 当前目录、实时 CWD
 
 **Run**:
 Session 的一次执行生命周期，从发起终端进程创建开始，到该进程退出或被停止为止；V1 中一个 Session 同时最多有一个活跃 Run。
@@ -21,7 +37,7 @@ _Avoid_: Agent Status、Session Status
 _Avoid_: exited、failed、turn_finished、假造退出码
 
 **Renderer Reattachment**:
-Renderer 刷新但 Electron Main 与 PTY 仍存活时，把新 Renderer 重新绑定到同一个 Main-owned Run；绑定前必须核对持久化活跃 Run、Run ownership 与 PtyManager 三者一致。它不会创建新 Run，也不是应用重启后的进程恢复。
+Renderer 刷新但 Electron Main 与 PTY 仍存活时，把新 Renderer 重新绑定到所有 Workspace 中原有的 Main-owned Run；绑定前必须核对持久化活跃 Run、Run ownership 与 PtyManager 三者一致。它不会创建新 Run，也不是应用重启后的进程恢复。
 _Avoid_: auto-resume、restart、从数据库 PID 猜测进程仍存活、静默修正不一致
 
 **Agent Activity**:
