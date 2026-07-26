@@ -8,6 +8,29 @@ import type { IpcRendererBoundary } from '../src-preload/terminal-api';
 import { workspaceChannels } from '../src-shared/persistence-contract';
 
 describe('preload Workspace API', () => {
+  test('accepts the interaction snapshot on Workspace bootstrap', async () => {
+    const response = {
+      ok: true as const,
+      value: {
+        workspaces: [],
+        activeWorkspace: null,
+        liveRuns: [],
+        interruptedRunCount: 0,
+        interaction: {
+          sessions: []
+        }
+      }
+    };
+    const invoke = vi.fn(async () => response);
+    const api = createWorkspaceApi(createIpcRenderer(invoke));
+
+    await expect(api.bootstrap()).resolves.toEqual(response);
+    expect(invoke).toHaveBeenCalledWith(
+      workspaceChannels.bootstrap,
+      {}
+    );
+  });
+
   test('accepts the selected-root success variant', async () => {
     const response = {
       ok: true as const,

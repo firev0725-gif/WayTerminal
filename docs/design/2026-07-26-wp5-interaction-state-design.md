@@ -2,7 +2,7 @@
 
 Date: 2026-07-26
 
-Status: proposed — awaiting TDD seam confirmation
+Status: accepted — TDD seams confirmed; implementation in progress
 
 Branch: `feat/wp5-interaction-state`
 

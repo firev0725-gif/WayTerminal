@@ -1,6 +1,6 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0–WP4.5、Preview Distribution 与主题系统已完成、验证并合入本地 `main`；WP5 TDD 接缝已确认，Application Shutdown 子里程碑已实现并通过自动化门禁，其余交互状态仍在实施
+状态：WP0–WP4.5、Preview Distribution 与主题系统已完成、验证并合入本地 `main`；WP5 TDD 接缝已确认，Application Shutdown 与 Main-authoritative Run/unread interaction state 子里程碑已实现并通过当前自动化门禁，Composer、通知与 Electron 验收仍在实施
 更新日期：2026-07-26
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
@@ -340,7 +340,7 @@ pnpm build
 
 设计：[`2026-07-26-wp5-interaction-state-design.md`](../design/2026-07-26-wp5-interaction-state-design.md)
 
-状态：实施中。TDD 接缝已确认；Application Shutdown 已完成 Run-start gate、全局 Run 对账、事务化 `stopping`、并行 Ctrl+C、共享截止时间、Windows 进程树捕获/强制终止/残留 PID 验证、可重试失败与 fallible teardown。Run State、未读、Composer、通知和 Electron 可见验收仍待完成。
+状态：实施中。TDD 接缝已确认；Application Shutdown 已完成 Run-start gate、全局 Run 对账、事务化 `stopping`、并行 Ctrl+C、共享截止时间、Windows 进程树捕获/强制终止/残留 PID 验证、可重试失败与 fallible teardown。Main-owned revisioned Run/unread state、严格 readable-pane 确认、Typed IPC/Preload 与 Pinia Renderer store 已通过 203 项测试及 lint、typecheck、生产构建；Composer、通知和 Electron 可见验收仍待完成。
 
 范围：
 

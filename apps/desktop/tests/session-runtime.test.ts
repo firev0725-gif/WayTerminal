@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import { PersistenceError, PersistenceGateway } from '../src-main/persistence/persistence-gateway';
 import {
@@ -17,7 +17,9 @@ import {
   SessionRuntime,
   SessionRuntimeError
 } from '../src-main/runtime/session-runtime';
+import { SessionInteractionModel } from '../src-main/interaction/session-interaction-model';
 import { terminalChannels } from '../src-shared/terminal-contract';
+import { interactionChannels } from '../src-shared/interaction-contract';
 
 const gateways: PersistenceGateway[] = [];
 
@@ -28,6 +30,173 @@ afterEach(() => {
 });
 
 describe('SessionRuntime', () => {
+  test('verified Run liveness requires persistence, ownership, and PtyManager agreement', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new FakePtyManager();
+    const runtime = createRuntime(persistence, pty);
+    const started = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(29)
+    });
+
+    expect(
+      runtime.isVerifiedActiveRun({
+        runId: started.runId,
+        sessionId
+      })
+    ).toBe(true);
+
+    await runtime.stopSession(sessionId);
+    expect(
+      runtime.isVerifiedActiveRun({
+        runId: started.runId,
+        sessionId
+      })
+    ).toBe(false);
+  });
+
+  test('correlated PTY output updates interaction state before terminal delivery without exposing text', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new FakePtyManager();
+    const ownership = new RunOwnershipRegistry();
+    const sender = new FakeWebContents(28);
+    const observe = vi.fn(
+      (event: {
+        type: string;
+        sessionId?: string;
+        runId?: string;
+      }) => {
+        if (event.type !== 'pty-output') {
+          return null;
+        }
+        return {
+          sessionId,
+          workspaceId:
+            persistence.getSession(sessionId).workspaceId,
+          revision: 1,
+          latestRun: persistence.getLatestRun(sessionId),
+          hasActiveRun: true,
+          unreadOutput: true
+        };
+      }
+    );
+    const runtime = new SessionRuntime(
+      persistence,
+      pty as unknown as PtyManager,
+      ownership,
+      undefined,
+      { observe }
+    );
+    const started = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender
+    });
+    observe.mockClear();
+    sender.messages.length = 0;
+
+    pty.emitData('private terminal text');
+
+    expect(observe).toHaveBeenCalledExactlyOnceWith({
+      type: 'pty-output',
+      sessionId,
+      runId: started.runId
+    });
+    expect(sender.messages).toEqual([
+      {
+        channel: interactionChannels.changed,
+        payload: expect.objectContaining({
+          sessionId,
+          revision: 1,
+          unreadOutput: true
+        })
+      },
+      {
+        channel: terminalChannels.data,
+        payload: {
+          sessionId,
+          runId: started.runId,
+          data: 'private terminal text'
+        }
+      }
+    ]);
+  });
+
+  test('Run lifecycle transitions publish revisioned interaction states', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new FakePtyManager();
+    const ownership = new RunOwnershipRegistry();
+    const sender = new FakeWebContents(27);
+    const runtimeHolder: { current?: SessionRuntime } = {};
+    const interaction = new SessionInteractionModel(
+      persistence,
+      {
+        isActiveRun: (input) => {
+          if (runtimeHolder.current === undefined) {
+            throw new Error('SessionRuntime is not ready');
+          }
+          return runtimeHolder.current.isVerifiedActiveRun(input);
+        }
+      },
+      {
+        write: () => undefined
+      }
+    );
+    const runtime = new SessionRuntime(
+      persistence,
+      pty as unknown as PtyManager,
+      ownership,
+      undefined,
+      interaction
+    );
+    runtimeHolder.current = runtime;
+    interaction.connectRenderer(sender);
+
+    await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender
+    });
+    await runtime.stopSession(sessionId);
+
+    expect(
+      sender.messages
+        .filter(
+          ({ channel }) => channel === interactionChannels.changed
+        )
+        .map(({ payload }) => payload)
+    ).toEqual([
+      expect.objectContaining({
+        sessionId,
+        revision: 1,
+        latestRun: expect.objectContaining({
+          status: 'running'
+        }),
+        hasActiveRun: true
+      }),
+      expect.objectContaining({
+        sessionId,
+        revision: 2,
+        latestRun: expect.objectContaining({
+          status: 'stopping'
+        }),
+        hasActiveRun: true
+      }),
+      expect.objectContaining({
+        sessionId,
+        revision: 3,
+        latestRun: expect.objectContaining({
+          status: 'exited'
+        }),
+        hasActiveRun: false
+      })
+    ]);
+  });
+
   test('the closed Run-start gate rejects before persistence or PTY creation', async () => {
     const { persistence, sessionId } = createPersistence();
     const pty = new FakePtyManager();

@@ -7,8 +7,10 @@ import {
 } from 'electron';
 
 import { registerTerminalIpcHandlers } from './ipc/terminal-ipc';
+import { registerInteractionIpcHandlers } from './ipc/interaction-ipc';
 import { registerUiIpcHandlers } from './ipc/ui-ipc';
 import { registerWorkspaceSessionIpcHandlers } from './ipc/workspace-session-ipc';
+import { SessionInteractionModel } from './interaction/session-interaction-model';
 import {
   configureApplicationProfile,
   type ApplicationProfile,
@@ -38,6 +40,8 @@ const ownership = new RunOwnershipRegistry();
 let mainWindow: BrowserWindow | null = null;
 let persistence: PersistenceGateway | null = null;
 let sessionRuntime: SessionRuntime | null = null;
+let interactionModel: SessionInteractionModel | null = null;
+let unregisterInteractionIpc: (() => void) | null = null;
 let unregisterTerminalIpc: (() => void) | null = null;
 let unregisterUiIpc: (() => void) | null = null;
 let unregisterWorkspaceSessionIpc: (() => void) | null = null;
@@ -196,10 +200,26 @@ function installApplicationLifecycle(
       return;
     }
 
+    interactionModel = new SessionInteractionModel(
+      persistence,
+      {
+        isActiveRun(input) {
+          if (sessionRuntime === null) {
+            throw new Error(
+              `Cannot verify Run ${input.runId}: SessionRuntime is unavailable`
+            );
+          }
+          return sessionRuntime.isVerifiedActiveRun(input);
+        }
+      },
+      consoleStructuredLogSink
+    );
     sessionRuntime = new SessionRuntime(
       persistence,
       ptyManager,
-      ownership
+      ownership,
+      consoleStructuredLogSink,
+      interactionModel
     );
 
     unregisterTerminalIpc = registerTerminalIpcHandlers({
@@ -208,11 +228,16 @@ function installApplicationLifecycle(
       workingDirectory: process.cwd(),
       ownership
     });
+    unregisterInteractionIpc = registerInteractionIpcHandlers({
+      ipcMain,
+      interactionModel
+    });
     unregisterWorkspaceSessionIpc =
       registerWorkspaceSessionIpcHandlers({
         ipcMain,
         persistence,
         sessionRuntime,
+        interactionModel,
         directoryPicker: {
           async pickDirectory() {
             const options = {
@@ -242,6 +267,10 @@ function installApplicationLifecycle(
     });
     mainWindow = createMainWindow();
     installWindowCloseGuard(mainWindow);
+    installInteractionWindowTracking(
+      mainWindow,
+      interactionModel
+    );
   });
 
   app.on('before-quit', (event) => {
@@ -261,6 +290,7 @@ function installApplicationLifecycle(
     if (
       shutdownCoordinator.isComplete ||
       (persistence === null &&
+        unregisterInteractionIpc === null &&
         unregisterTerminalIpc === null &&
         unregisterUiIpc === null &&
         unregisterWorkspaceSessionIpc === null)
@@ -292,6 +322,10 @@ async function teardownApplication(): Promise<void> {
       unregisterTerminalIpc();
       unregisterTerminalIpc = null;
     }
+    if (unregisterInteractionIpc !== null) {
+      unregisterInteractionIpc();
+      unregisterInteractionIpc = null;
+    }
     if (unregisterUiIpc !== null) {
       unregisterUiIpc();
       unregisterUiIpc = null;
@@ -305,6 +339,7 @@ async function teardownApplication(): Promise<void> {
       persistence = null;
     }
     sessionRuntime = null;
+    interactionModel = null;
     consoleStructuredLogSink.write({
       timestamp: new Date().toISOString(),
       level: 'info',
@@ -352,6 +387,32 @@ function installWindowCloseGuard(window: BrowserWindow): void {
     event.preventDefault();
     void shutdownCoordinator.request('window-close');
   });
+}
+
+function installInteractionWindowTracking(
+  window: BrowserWindow,
+  model: SessionInteractionModel
+): void {
+  const publishReadability = (): void => {
+    model.observe({
+      type: 'window-readability',
+      visible: window.isVisible() && !window.isMinimized(),
+      focused: window.isFocused()
+    });
+  };
+  window.on('focus', publishReadability);
+  window.on('blur', publishReadability);
+  window.on('show', publishReadability);
+  window.on('hide', publishReadability);
+  window.on('minimize', publishReadability);
+  window.on('restore', publishReadability);
+  const disconnectRenderer = (): void => {
+    model.disconnectRenderer(window.webContents.id);
+  };
+  window.webContents.on('did-start-loading', disconnectRenderer);
+  window.webContents.on('render-process-gone', disconnectRenderer);
+  window.on('closed', disconnectRenderer);
+  publishReadability();
 }
 
 async function showShutdownConfirmation(): Promise<boolean> {

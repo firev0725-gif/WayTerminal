@@ -18,6 +18,11 @@ import {
   serializeError,
   type StructuredLogSink
 } from '../observability/structured-logger';
+import type {
+  InteractionEvent
+} from '../interaction/session-interaction-model';
+import { interactionChannels } from '../../src-shared/interaction-contract';
+import type { SessionInteractionUpdate } from '../../src-shared/interaction-contract';
 import { terminalChannels } from '../../src-shared/terminal-contract';
 import type {
   LiveRunHydrationDto,
@@ -57,6 +62,12 @@ type SessionPtyBoundary = Pick<
   | 'start'
   | 'stop'
 >;
+
+interface SessionInteractionObserver {
+  observe(
+    event: InteractionEvent
+  ): SessionInteractionUpdate | null;
+}
 
 export interface SessionShutdownRequest {
   reason: 'app-shutdown';
@@ -116,7 +127,8 @@ export class SessionRuntime {
     private readonly persistence: SessionPersistenceBoundary,
     private readonly ptyManager: SessionPtyBoundary,
     private readonly ownership: RunOwnershipRegistry,
-    private readonly logSink: StructuredLogSink = consoleStructuredLogSink
+    private readonly logSink: StructuredLogSink = consoleStructuredLogSink,
+    private readonly interactionObserver?: SessionInteractionObserver
   ) {}
 
   async startSession(input: {
@@ -193,8 +205,17 @@ export class SessionRuntime {
           return;
         }
         const owner = this.ownership.getByRunId(run.id);
+        const sender = owner?.sender ?? input.sender;
+        this.#publishInteraction(
+          {
+            type: 'pty-output',
+            sessionId: session.id,
+            runId: run.id
+          },
+          sender
+        );
         sendEvent(
-          owner?.sender ?? input.sender,
+          sender,
           terminalChannels.data,
           { sessionId: session.id, runId: run.id, data },
           run.id,
@@ -210,6 +231,7 @@ export class SessionRuntime {
 
         const owner = this.ownership.getByRunId(run.id);
         const stopReason = owner?.stopReason ?? 'process-exit';
+        let terminalPersisted = false;
         try {
           this.persistence.markRunTerminal(run.id, {
             status: 'exited',
@@ -217,6 +239,7 @@ export class SessionRuntime {
             signal: signal ?? null,
             stopReason
           });
+          terminalPersisted = true;
         } catch (cause) {
           const error = toSessionRuntimeError(
             cause,
@@ -243,6 +266,16 @@ export class SessionRuntime {
             },
             error: serializeError(error)
           });
+        }
+        if (terminalPersisted) {
+          this.#publishInteraction(
+            {
+              type: 'run-transition',
+              sessionId: session.id,
+              runId: run.id
+            },
+            owner?.sender ?? input.sender
+          );
         }
 
         sendEvent(
@@ -288,6 +321,14 @@ export class SessionRuntime {
           unsubscribeExit: pty.unsubscribeExit
         });
         this.persistence.markRunRunning(run.id, pty.pid);
+        this.#publishInteraction(
+          {
+            type: 'run-transition',
+            sessionId: session.id,
+            runId: run.id
+          },
+          input.sender
+        );
       } else {
         const completedRun = this.persistence.getRun(run.id);
         if (
@@ -376,6 +417,14 @@ export class SessionRuntime {
           exitCode: null,
           signal: null
         });
+        this.#publishInteraction(
+          {
+            type: 'run-transition',
+            sessionId: session.id,
+            runId: run.id
+          },
+          input.sender
+        );
       } catch (terminalCause) {
         const persistenceError = new SessionRuntimeError(
           'INTERNAL_ERROR',
@@ -707,6 +756,14 @@ export class SessionRuntime {
       this.persistence.markRunStopping(active.id, reason);
     }
     owner.stopReason = reason;
+    this.#publishInteraction(
+      {
+        type: 'run-transition',
+        sessionId,
+        runId
+      },
+      owner.sender
+    );
 
     try {
       await this.ptyManager.stop(runId, reason);
@@ -800,6 +857,14 @@ export class SessionRuntime {
       this.#pendingShutdownSessionIds.set(
         runId,
         owner.sessionId
+      );
+      this.#publishInteraction(
+        {
+          type: 'run-transition',
+          sessionId: owner.sessionId,
+          runId
+        },
+        owner.sender
       );
     }
 
@@ -918,6 +983,45 @@ export class SessionRuntime {
       },
       error: undefined
     });
+  }
+
+  isVerifiedActiveRun(input: {
+    runId: string;
+    sessionId: string;
+  }): boolean {
+    const run = this.persistence.getRun(input.runId);
+    const owner = this.ownership.getByRunId(input.runId);
+    const ownedRunId = this.ownership.getRunIdForSession(
+      input.sessionId
+    );
+    const ptyActive = this.ptyManager.hasActiveRun(input.runId);
+    const persistedActive =
+      run !== null &&
+      run.sessionId === input.sessionId &&
+      (run.status === 'starting' ||
+        run.status === 'running' ||
+        run.status === 'stopping');
+
+    if (
+      !persistedActive &&
+      owner === undefined &&
+      ownedRunId === undefined &&
+      !ptyActive
+    ) {
+      return false;
+    }
+    if (
+      persistedActive &&
+      owner?.sessionId === input.sessionId &&
+      ownedRunId === input.runId &&
+      ptyActive
+    ) {
+      return true;
+    }
+    throw new SessionRuntimeError(
+      'INTERNAL_ERROR',
+      `Run liveness mismatch for Run ${input.runId} / Session ${input.sessionId}: persistedActive=${persistedActive}, ownerSession=${owner?.sessionId ?? 'none'}, sessionOwnedRun=${ownedRunId ?? 'none'}, ptyActive=${ptyActive}`
+    );
   }
 
   #assertActiveRunOwnershipReconciled(): void {
@@ -1101,6 +1205,44 @@ export class SessionRuntime {
           sessionId: owner.sessionId
         },
         error: serializeError(cleanupCause)
+      });
+    }
+  }
+
+  #publishInteraction(
+    event: InteractionEvent,
+    sender: WebContentsBoundary
+  ): void {
+    if (this.interactionObserver === undefined) {
+      return;
+    }
+    try {
+      const update = this.interactionObserver.observe(event);
+      if (update === null) {
+        return;
+      }
+      sendEvent(
+        sender,
+        interactionChannels.changed,
+        update,
+        'runId' in event ? event.runId : '',
+        'sessionId' in event ? event.sessionId : '',
+        this.logSink
+      );
+    } catch (cause) {
+      this.logSink.write({
+        timestamp: new Date().toISOString(),
+        level: 'error',
+        component: 'session-runtime',
+        event: 'session.interaction.observe.failed',
+        runId: 'runId' in event ? event.runId : undefined,
+        durationMs: undefined,
+        context: {
+          eventType: event.type,
+          sessionId:
+            'sessionId' in event ? event.sessionId : null
+        },
+        error: serializeError(cause)
       });
     }
   }

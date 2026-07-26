@@ -44,6 +44,10 @@ _Avoid_: exited、failed、turn_finished、假造退出码
 Renderer 刷新但 Electron Main 与 PTY 仍存活时，把新 Renderer 重新绑定到所有 Workspace 中原有的 Main-owned Run；绑定前必须核对持久化活跃 Run、Run ownership 与 PtyManager 三者一致。它不会创建新 Run，也不是应用重启后的进程恢复。
 _Avoid_: auto-resume、restart、从数据库 PID 猜测进程仍存活、静默修正不一致
 
+**Unread Output**:
+Main 进程内按 Session 保存的布尔交互状态；只有输出发生时该 Session 不是同一已连接 Renderer 中已提交、已渲染且窗口可见聚焦的 Active Pane，才从 false 变为 true。它不持久化终端内容，也不表示 Agent Activity 或 Attention。
+_Avoid_: 未读行数、PTY 文本状态推断、应用重启后恢复 unread、Renderer 自行清除
+
 **Application Data Profile**:
 一个 Electron 运行通道独占的持久数据命名空间，包含 `userData`、`sessionData`、日志位置和 `wayterminal.sqlite`。打包 Preview、源码开发和显式验收目录互相隔离；同一 Profile 同时只允许一个 WayTerminal 主实例。
 _Avoid_: 共用 Electron 默认目录、开发版直接打开 Preview 数据库、按失败情况回退到其他 Profile

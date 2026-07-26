@@ -13,6 +13,10 @@ import {
   type LayoutApi
 } from '../src-shared/layout-contract';
 import {
+  interactionWorkspaceCatalogResultSchema,
+  type InteractionWorkspaceApi
+} from '../src-shared/interaction-contract';
+import {
   sessionChannels,
   sessionCloseRequestSchema,
   sessionCloseResultSchema,
@@ -24,28 +28,26 @@ import {
   sessionStopResultSchema,
   sessionUpdateShellProfileRequestSchema,
   sessionUpdateShellProfileResultSchema,
-  workspaceCatalogResultSchema,
   workspaceChannels,
   workspaceCreateRequestSchema,
   workspaceOpenRequestSchema,
   workspaceRenameRequestSchema,
   workspaceSelectRootResultSchema,
-  type SessionApi,
-  type WorkspaceApi
+  type SessionApi
 } from '../src-shared/persistence-contract';
 
 import type { IpcRendererBoundary } from './terminal-api';
 
 export function createWorkspaceApi(
   ipcRenderer: IpcRendererBoundary
-): WorkspaceApi {
+): InteractionWorkspaceApi {
   return {
     async bootstrap() {
       const response = await ipcRenderer.invoke(
         workspaceChannels.bootstrap,
         {}
       );
-      return workspaceCatalogResultSchema.parse(response);
+      return interactionWorkspaceCatalogResultSchema.parse(response);
     },
     async create(request) {
       const payload = workspaceCreateRequestSchema.parse(request);
@@ -53,7 +55,7 @@ export function createWorkspaceApi(
         workspaceChannels.create,
         payload
       );
-      return workspaceCatalogResultSchema.parse(response);
+      return interactionWorkspaceCatalogResultSchema.parse(response);
     },
     async rename(request) {
       const payload = workspaceRenameRequestSchema.parse(request);
@@ -61,7 +63,7 @@ export function createWorkspaceApi(
         workspaceChannels.rename,
         payload
       );
-      return workspaceCatalogResultSchema.parse(response);
+      return interactionWorkspaceCatalogResultSchema.parse(response);
     },
     async open(request) {
       const payload = workspaceOpenRequestSchema.parse(request);
@@ -69,7 +71,7 @@ export function createWorkspaceApi(
         workspaceChannels.open,
         payload
       );
-      return workspaceCatalogResultSchema.parse(response);
+      return interactionWorkspaceCatalogResultSchema.parse(response);
     },
     async selectRoot() {
       const response = await ipcRenderer.invoke(

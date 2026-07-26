@@ -14,7 +14,12 @@ import {
   type IpcMainBoundary,
   type TerminalInvokeEvent
 } from '../src-main/ipc/workspace-session-ipc';
-import type { StructuredLogEntry } from '../src-main/observability/structured-logger';
+import { SessionInteractionModel } from '../src-main/interaction/session-interaction-model';
+import {
+  consoleStructuredLogSink,
+  type StructuredLogEntry,
+  type StructuredLogSink
+} from '../src-main/observability/structured-logger';
 import { PersistenceGateway } from '../src-main/persistence/persistence-gateway';
 import {
   PtyManager,
@@ -25,11 +30,14 @@ import {
 import { RunOwnershipRegistry } from '../src-main/runtime/run-ownership';
 import { SessionRuntime } from '../src-main/runtime/session-runtime';
 import {
+  interactionChannels,
+  interactionWorkspaceCatalogResultSchema
+} from '../src-shared/interaction-contract';
+import {
   sessionChannels,
   sessionCreateResultSchema,
   sessionStartResultSchema,
   sessionStopResultSchema,
-  workspaceBootstrapResultSchema,
   workspaceChannels,
   workspaceSelectRootResultSchema
 } from '../src-shared/persistence-contract';
@@ -45,7 +53,7 @@ afterEach(() => {
 describe('workspace and Session IPC handlers', () => {
   test('Workspace root picker returns the selected path and explicit cancellation', async () => {
     const persistence = createSeededPersistence();
-    const runtime = new SessionRuntime(
+    const { runtime, interactionModel } = createRuntimeHarness(
       persistence,
       new PtyManager(),
       new RunOwnershipRegistry()
@@ -58,6 +66,7 @@ describe('workspace and Session IPC handlers', () => {
       ipcMain,
       persistence,
       sessionRuntime: runtime,
+      interactionModel,
       directoryPicker: {
         async pickDirectory() {
           pickCount += 1;
@@ -111,7 +120,7 @@ describe('workspace and Session IPC handlers', () => {
       sender
     });
 
-    const result = workspaceBootstrapResultSchema.parse(
+    const result = interactionWorkspaceCatalogResultSchema.parse(
       await ipcMain.invoke(workspaceChannels.bootstrap, sender, {})
     );
 
@@ -130,6 +139,20 @@ describe('workspace and Session IPC handlers', () => {
             }
           }
         ],
+        interaction: {
+          sessions: [
+            {
+              sessionId,
+              revision: 0,
+              latestRun: {
+                id: started.runId,
+                status: 'running'
+              },
+              hasActiveRun: true,
+              unreadOutput: false
+            }
+          ]
+        },
         activeWorkspace: {
           sessions: [
             {
@@ -147,6 +170,121 @@ describe('workspace and Session IPC handlers', () => {
     });
   });
 
+  test('Workspace catalog mutations return the authoritative interaction snapshot', async () => {
+    const { persistence, sessionId, ipcMain } =
+      createWiredPersistence(new PtyManager());
+    const workspaceId =
+      persistence.bootstrap().activeWorkspace!.workspace.id;
+
+    const result = interactionWorkspaceCatalogResultSchema.parse(
+      await ipcMain.invoke(
+        workspaceChannels.rename,
+        new FakeWebContents(30),
+        {
+          workspaceId,
+          name: 'Renamed Workspace'
+        }
+      )
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        activeWorkspace: {
+          workspace: {
+            id: workspaceId,
+            name: 'Renamed Workspace'
+          }
+        },
+        interaction: {
+          sessions: [
+            {
+              sessionId,
+              workspaceId,
+              revision: 0,
+              latestRun: null,
+              hasActiveRun: false,
+              unreadOutput: false
+            }
+          ]
+        }
+      }
+    });
+  });
+
+  test('committed Active Pane selection authorizes markRead for the same Renderer', async () => {
+    const {
+      persistence,
+      sessionId,
+      interactionModel,
+      ipcMain
+    } = createWiredPersistence(new PtyManager());
+    const workspaceId =
+      persistence.bootstrap().activeWorkspace!.workspace.id;
+    const sender = new FakeWebContents(31);
+    await ipcMain.invoke(workspaceChannels.bootstrap, sender, {});
+    interactionModel.observe({
+      type: 'window-readability',
+      visible: true,
+      focused: true
+    });
+
+    const layoutResult = await ipcMain.invoke(
+      layoutChannels.setActive,
+      sender,
+      { sessionId }
+    );
+
+    expect(layoutResult).toMatchObject({ ok: true });
+    expect(
+      interactionModel.observe({
+        type: 'mark-read',
+        senderId: sender.id,
+        sessionId
+      })
+    ).toBeNull();
+    expect(workspaceId).toBe(
+      persistence.getSession(sessionId).workspaceId
+    );
+  });
+
+  test('first committed selection broadcasts a newly discovered Session state', async () => {
+    const { sessionId, ipcMain } =
+      createWiredPersistence(new PtyManager());
+    const sender = new FakeWebContents(32);
+    await ipcMain.invoke(workspaceChannels.bootstrap, sender, {});
+    const created = layoutSplitCreateResultSchema.parse(
+      await ipcMain.invoke(
+        layoutChannels.splitCreate,
+        sender,
+        {
+          targetSessionId: sessionId,
+          direction: 'horizontal',
+          title: 'Second'
+        }
+      )
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) {
+      return;
+    }
+
+    await ipcMain.invoke(layoutChannels.setActive, sender, {
+      sessionId: created.value.session.id
+    });
+
+    expect(sender.sent).toContainEqual({
+      channel: interactionChannels.changed,
+      payload: expect.objectContaining({
+        sessionId: created.value.session.id,
+        revision: 0,
+        latestRun: null,
+        hasActiveRun: false,
+        unreadOutput: false
+      })
+    });
+  });
+
   test('Renderer bootstrap fails visibly when persisted and owned active Run state disagree', async () => {
     const logs: StructuredLogEntry[] = [];
     const persistence = createSeededPersistence();
@@ -154,24 +292,27 @@ describe('workspace and Session IPC handlers', () => {
       persistence.bootstrap().activeWorkspace!.sessions[0]!.session.id;
     const run = persistence.beginRun(sessionId);
     persistence.markRunRunning(run.id, 4_243);
-    const runtime = new SessionRuntime(
+    const logSink: StructuredLogSink = {
+      write(entry) {
+        logs.push(entry);
+      }
+    };
+    const { runtime, interactionModel } = createRuntimeHarness(
       persistence,
       new StopTimeoutPty(),
-      new RunOwnershipRegistry()
+      new RunOwnershipRegistry(),
+      logSink
     );
     const ipcMain = new FakeIpcMain();
     registerWorkspaceSessionIpcHandlers({
       ipcMain,
       persistence,
       sessionRuntime: runtime,
-      logSink: {
-        write(entry) {
-          logs.push(entry);
-        }
-      }
+      interactionModel,
+      logSink
     });
 
-    const result = workspaceBootstrapResultSchema.parse(
+    const result = interactionWorkspaceCatalogResultSchema.parse(
       await ipcMain.invoke(
         workspaceChannels.bootstrap,
         new FakeWebContents(23),
@@ -206,7 +347,7 @@ describe('workspace and Session IPC handlers', () => {
     const sessionId = active.sessions[0]!.session.id;
     const run = persistence.beginRun(sessionId);
     persistence.markRunRunning(run.id, 4_244);
-    const runtime = new SessionRuntime(
+    const { runtime, interactionModel } = createRuntimeHarness(
       persistence,
       new StopTimeoutPty(),
       new RunOwnershipRegistry()
@@ -215,10 +356,11 @@ describe('workspace and Session IPC handlers', () => {
     registerWorkspaceSessionIpcHandlers({
       ipcMain,
       persistence,
-      sessionRuntime: runtime
+      sessionRuntime: runtime,
+      interactionModel
     });
 
-    const result = workspaceBootstrapResultSchema.parse(
+    const result = interactionWorkspaceCatalogResultSchema.parse(
       await ipcMain.invoke(
         workspaceChannels.rename,
         new FakeWebContents(25),
@@ -350,7 +492,7 @@ describe('workspace and Session IPC handlers', () => {
         }),
         workspaceId
       );
-    const runtime = new SessionRuntime(
+    const { runtime, interactionModel } = createRuntimeHarness(
       persistence,
       new PtyManager(),
       new RunOwnershipRegistry()
@@ -359,10 +501,11 @@ describe('workspace and Session IPC handlers', () => {
     registerWorkspaceSessionIpcHandlers({
       ipcMain,
       persistence,
-      sessionRuntime: runtime
+      sessionRuntime: runtime,
+      interactionModel
     });
 
-    const result = workspaceBootstrapResultSchema.parse(
+    const result = interactionWorkspaceCatalogResultSchema.parse(
       await ipcMain.invoke(
         workspaceChannels.bootstrap,
         new FakeWebContents(25),
@@ -401,7 +544,7 @@ describe('workspace and Session IPC handlers', () => {
       const run = persistence.beginRun(otherSessionId);
       persistence.markRunRunning(run.id, 9_001);
 
-      const runtime = new SessionRuntime(
+      const { runtime, interactionModel } = createRuntimeHarness(
         persistence,
         new StopTimeoutPty(),
         new RunOwnershipRegistry()
@@ -410,10 +553,11 @@ describe('workspace and Session IPC handlers', () => {
       registerWorkspaceSessionIpcHandlers({
         ipcMain,
         persistence,
-        sessionRuntime: runtime
+        sessionRuntime: runtime,
+        interactionModel
       });
 
-      const result = workspaceBootstrapResultSchema.parse(
+      const result = interactionWorkspaceCatalogResultSchema.parse(
         await ipcMain.invoke(
           workspaceChannels.open,
           new FakeWebContents(27),
@@ -443,7 +587,7 @@ describe('workspace and Session IPC handlers', () => {
       const run = persistence.beginRun(sessionId);
       persistence.markRunRunning(run.id, 9_002);
 
-      const runtime = new SessionRuntime(
+      const { runtime, interactionModel } = createRuntimeHarness(
         persistence,
         new StopTimeoutPty(),
         new RunOwnershipRegistry()
@@ -452,10 +596,11 @@ describe('workspace and Session IPC handlers', () => {
       registerWorkspaceSessionIpcHandlers({
         ipcMain,
         persistence,
-        sessionRuntime: runtime
+        sessionRuntime: runtime,
+        interactionModel
       });
 
-      const result = workspaceBootstrapResultSchema.parse(
+      const result = interactionWorkspaceCatalogResultSchema.parse(
         await ipcMain.invoke(
           workspaceChannels.create,
           new FakeWebContents(28),
@@ -532,24 +677,27 @@ describe('workspace and Session IPC handlers', () => {
       const workspaceId =
         created.activeWorkspace!.workspace.id;
       fs.rmSync(root, { recursive: true, force: true });
-      const runtime = new SessionRuntime(
+      const logSink: StructuredLogSink = {
+        write(entry) {
+          logs.push(entry);
+        }
+      };
+      const { runtime, interactionModel } = createRuntimeHarness(
         persistence,
         new PtyManager(),
-        new RunOwnershipRegistry()
+        new RunOwnershipRegistry(),
+        logSink
       );
       const ipcMain = new FakeIpcMain();
       registerWorkspaceSessionIpcHandlers({
         ipcMain,
         persistence,
         sessionRuntime: runtime,
-        logSink: {
-          write(entry) {
-            logs.push(entry);
-          }
-        }
+        interactionModel,
+        logSink
       });
 
-      const result = workspaceBootstrapResultSchema.parse(
+      const result = interactionWorkspaceCatalogResultSchema.parse(
         await ipcMain.invoke(
           workspaceChannels.bootstrap,
           new FakeWebContents(29),
@@ -593,21 +741,24 @@ describe('workspace and Session IPC handlers', () => {
       const workspaceId =
         created.activeWorkspace!.workspace.id;
       fs.rmSync(root, { recursive: true, force: true });
-      const runtime = new SessionRuntime(
+      const logSink: StructuredLogSink = {
+        write(entry) {
+          logs.push(entry);
+        }
+      };
+      const { runtime, interactionModel } = createRuntimeHarness(
         persistence,
         new PtyManager(),
-        new RunOwnershipRegistry()
+        new RunOwnershipRegistry(),
+        logSink
       );
       const ipcMain = new FakeIpcMain();
       registerWorkspaceSessionIpcHandlers({
         ipcMain,
         persistence,
         sessionRuntime: runtime,
-        logSink: {
-          write(entry) {
-            logs.push(entry);
-          }
-        }
+        interactionModel,
+        logSink
       });
 
       const result = sessionCreateResultSchema.parse(
@@ -663,21 +814,23 @@ describe('workspace and Session IPC handlers', () => {
       const sessionId =
         created.activeWorkspace!.sessions[0]!.session.id;
       fs.rmSync(root, { recursive: true, force: true });
-      const runtime = new SessionRuntime(
+      const logSink: StructuredLogSink = {
+        write(entry) {
+          logs.push(entry);
+        }
+      };
+      const { runtime, interactionModel } = createRuntimeHarness(
         persistence,
         new PtyManager(),
         new RunOwnershipRegistry(),
-        {
-          write(entry) {
-            logs.push(entry);
-          }
-        }
+        logSink
       );
       const ipcMain = new FakeIpcMain();
       registerWorkspaceSessionIpcHandlers({
         ipcMain,
         persistence,
-        sessionRuntime: runtime
+        sessionRuntime: runtime,
+        interactionModel
       });
 
       const result = sessionStartResultSchema.parse(
@@ -723,6 +876,43 @@ function createSeededPersistence(): PersistenceGateway {
   return persistence;
 }
 
+function createRuntimeHarness(
+  persistence: PersistenceGateway,
+  pty: PtyManager | StopTimeoutPty,
+  ownership = new RunOwnershipRegistry(),
+  logSink: StructuredLogSink = consoleStructuredLogSink
+): {
+  runtime: SessionRuntime;
+  interactionModel: SessionInteractionModel;
+} {
+  const runtimeHolder: {
+    current: SessionRuntime | null;
+  } = { current: null };
+  const interactionModel = new SessionInteractionModel(
+    persistence,
+    {
+      isActiveRun(input) {
+        if (runtimeHolder.current === null) {
+          throw new Error(
+            `Cannot verify Run ${input.runId}: SessionRuntime is unavailable`
+          );
+        }
+        return runtimeHolder.current.isVerifiedActiveRun(input);
+      }
+    },
+    logSink
+  );
+  const runtime = new SessionRuntime(
+    persistence,
+    pty as PtyManager,
+    ownership,
+    logSink,
+    interactionModel
+  );
+  runtimeHolder.current = runtime;
+  return { runtime, interactionModel };
+}
+
 function createWiredPersistence(
   pty: PtyManager | StopTimeoutPty,
   logs?: StructuredLogEntry[]
@@ -730,32 +920,41 @@ function createWiredPersistence(
   persistence: PersistenceGateway;
   sessionId: string;
   runtime: SessionRuntime;
+  interactionModel: SessionInteractionModel;
   ipcMain: FakeIpcMain;
 } {
   const persistence = createSeededPersistence();
   const sessionId =
     persistence.bootstrap().activeWorkspace!.sessions[0]!.session.id;
-  const ownership = new RunOwnershipRegistry();
-  const runtime = new SessionRuntime(
+  const logSink =
+    logs === undefined
+      ? consoleStructuredLogSink
+      : {
+          write(entry: StructuredLogEntry) {
+            logs.push(entry);
+          }
+        };
+  const { runtime, interactionModel } = createRuntimeHarness(
     persistence,
-    pty as PtyManager,
-    ownership
+    pty,
+    new RunOwnershipRegistry(),
+    logSink
   );
   const ipcMain = new FakeIpcMain();
   registerWorkspaceSessionIpcHandlers({
     ipcMain,
     persistence,
     sessionRuntime: runtime,
-    logSink:
-      logs === undefined
-        ? undefined
-        : {
-            write(entry) {
-              logs.push(entry);
-            }
-          }
+    interactionModel,
+    logSink
   });
-  return { persistence, sessionId, runtime, ipcMain };
+  return {
+    persistence,
+    sessionId,
+    runtime,
+    interactionModel,
+    ipcMain
+  };
 }
 
 type InvokeHandler = (
@@ -788,13 +987,20 @@ class FakeIpcMain implements IpcMainBoundary {
 }
 
 class FakeWebContents {
+  readonly sent: Array<{
+    channel: string;
+    payload: unknown;
+  }> = [];
+
   constructor(readonly id: number) {}
 
   isDestroyed(): boolean {
     return false;
   }
 
-  send(): void {}
+  send(channel: string, payload: unknown): void {
+    this.sent.push({ channel, payload });
+  }
 }
 
 class StopTimeoutPty {

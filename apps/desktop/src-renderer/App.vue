@@ -42,10 +42,12 @@ import { createAppTheme } from './composables/app-theme';
 import { LayoutRatioPersistence } from './composables/layout-ratio-persistence';
 import { SessionPaneRegistry } from './composables/session-pane-registry';
 import { SessionTerminalIo } from './composables/session-terminal-io';
+import { useSessionInteractionStore } from './stores/session-interaction-store';
+import type { InteractionWorkspaceCatalogSnapshot } from '../src-shared/interaction-contract';
 import type {
   SessionDto,
   SessionSummaryDto,
-  WorkspaceCatalogSnapshot,
+  RunStatus,
   WorkspaceDto,
   WorkspaceSummaryDto
 } from '../src-shared/persistence-contract';
@@ -240,6 +242,7 @@ const renameWorkspaceName = ref('');
 /** Bumps when any pane lifecycle changes so computed status stays fresh. */
 const paneTick = ref(0);
 const paneRegistry = new SessionPaneRegistry();
+const interactionStore = useSessionInteractionStore();
 const terminalIo = new SessionTerminalIo(
   window.wayterminal.terminal,
   paneRegistry,
@@ -263,6 +266,8 @@ const {
 
 let unsubscribeData: (() => void) | null = null;
 let unsubscribeExit: (() => void) | null = null;
+let unsubscribeInteraction: (() => void) | null = null;
+let readabilityGeneration = 0;
 
 const selectedShellProfile = computed(
   () =>
@@ -291,9 +296,22 @@ const activePane = computed(() => {
   return paneRegistry.snapshot(selectedSessionId.value);
 });
 
+type DisplayRunStatus = RunStatus | 'idle';
+
+const activeInteraction = computed(() =>
+  selectedSessionId.value === null
+    ? null
+    : interactionStore.bySessionId(selectedSessionId.value)
+);
+const activeRunStatus = computed<DisplayRunStatus>(() =>
+  selectedSessionId.value === null
+    ? 'idle'
+    : paneStatus(selectedSessionId.value)
+);
+
 const statusLabel = computed(() => {
-  const pane = activePane.value;
-  const status = pane?.status ?? 'idle';
+  const status = activeRunStatus.value;
+  const run = activeInteraction.value?.latestRun ?? null;
   const shellName = selectedShellProfile.value?.name ?? 'Shell';
   switch (status) {
     case 'idle':
@@ -301,29 +319,30 @@ const statusLabel = computed(() => {
     case 'starting':
       return `Starting ${shellName}`;
     case 'running':
-      return `${shellName} · PID ${pane?.run?.pid ?? '—'}`;
+      return `${shellName} · PID ${run?.processId ?? '—'}`;
     case 'stopping':
       return 'Stopping';
     case 'exited':
-      return `Exited${pane?.exitCode === null || pane?.exitCode === undefined ? '' : ` · code ${pane.exitCode}`}`;
+      return `Exited${run?.exitCode === null || run?.exitCode === undefined ? '' : ` · code ${run.exitCode}`}`;
     case 'failed':
       return 'Needs attention';
+    case 'interrupted':
+      return 'Interrupted';
   }
   return assertNever(status);
 });
 
-const isRunning = computed(() => activePane.value?.status === 'running');
-const isBusy = computed(
+const isRunning = computed(
   () =>
-    activePane.value?.status === 'starting' ||
-    activePane.value?.status === 'stopping'
+    activeInteraction.value?.hasActiveRun === true &&
+    activeRunStatus.value === 'running'
 );
+const isBusy = computed(() => {
+  const status = activeRunStatus.value;
+  return status === 'starting' || status === 'stopping';
+});
 const canRestart = computed(
-  () =>
-    activePane.value?.status === 'exited' ||
-    activePane.value?.status === 'failed' ||
-    activePane.value?.status === 'idle' ||
-    activePane.value === null
+  () => !isRunning.value && !isBusy.value
 );
 const canChangeShell = computed(
   () => !isRunning.value && !isBusy.value
@@ -344,19 +363,42 @@ function bumpPanes(): void {
   paneTick.value += 1;
 }
 
-function paneStatus(sessionId: string): string {
+function paneStatus(sessionId: string): DisplayRunStatus {
   void paneTick.value;
-  return paneRegistry.snapshot(sessionId)?.status ?? 'idle';
+  const pane = paneRegistry.snapshot(sessionId);
+  const interaction = interactionStore.bySessionId(sessionId);
+  if (
+    pane?.status === 'starting' &&
+    interaction?.hasActiveRun !== true
+  ) {
+    return 'starting';
+  }
+  if (
+    pane?.status === 'stopping' &&
+    interaction?.latestRun?.status === 'running'
+  ) {
+    return 'stopping';
+  }
+  return interaction?.latestRun?.status ?? 'idle';
 }
 
 function paneIsRunning(sessionId: string): boolean {
-  void paneTick.value;
-  return paneRegistry.isRunning(sessionId);
+  const interaction = interactionStore.bySessionId(sessionId);
+  return (
+    interaction?.hasActiveRun === true &&
+    interaction.latestRun?.status === 'running'
+  );
 }
 
 function paneIsBusy(sessionId: string): boolean {
-  void paneTick.value;
-  return paneRegistry.isBusy(sessionId);
+  const status = paneStatus(sessionId);
+  return status === 'starting' || status === 'stopping';
+}
+
+function paneHasUnread(sessionId: string): boolean {
+  return (
+    interactionStore.bySessionId(sessionId)?.unreadOutput === true
+  );
 }
 
 const visibleProjectEntries = computed(() => {
@@ -377,6 +419,15 @@ let resizeFrame: number | null = null;
 const surfaceHost = ref<HTMLElement | null>(null);
 
 onMounted(async () => {
+  window.addEventListener('focus', onRendererFocus);
+  document.addEventListener(
+    'visibilitychange',
+    onRendererVisibilityChange
+  );
+  unsubscribeInteraction =
+    window.wayterminal.interaction.onChanged((update) => {
+      interactionStore.apply(update);
+    });
   unsubscribeData = window.wayterminal.terminal.onData((event) => {
     try {
       paneRegistry.writeOutput(
@@ -420,7 +471,7 @@ onMounted(async () => {
   if (bootstrapped) {
     await loadShellProfiles();
     await nextTick();
-    focusSelectedPane();
+    await confirmSelectedPaneReadable();
   }
 });
 
@@ -436,6 +487,12 @@ onBeforeUnmount(() => {
   resizeObserver?.disconnect();
   unsubscribeData?.();
   unsubscribeExit?.();
+  unsubscribeInteraction?.();
+  window.removeEventListener('focus', onRendererFocus);
+  document.removeEventListener(
+    'visibilitychange',
+    onRendererVisibilityChange
+  );
   paneRegistry.disposeAll();
 });
 
@@ -603,6 +660,72 @@ function focusSelectedPane(): void {
   paneRegistry.get(selectedSessionId.value)?.terminal.focus();
 }
 
+function onRendererFocus(): void {
+  void confirmSelectedPaneReadable();
+}
+
+function onRendererVisibilityChange(): void {
+  if (document.visibilityState === 'visible') {
+    void confirmSelectedPaneReadable();
+  }
+}
+
+async function confirmSelectedPaneReadable(): Promise<void> {
+  const generation = ++readabilityGeneration;
+  await nextTick();
+  const sessionId = selectedSessionId.value;
+  if (
+    sessionId === null ||
+    workspaceLayout.value === null ||
+    document.visibilityState !== 'visible' ||
+    !document.hasFocus()
+  ) {
+    return;
+  }
+
+  focusSelectedPane();
+  try {
+    const selection =
+      await window.wayterminal.layout.setActive({ sessionId });
+    if (
+      generation !== readabilityGeneration ||
+      selectedSessionId.value !== sessionId
+    ) {
+      return;
+    }
+    if (!selection.ok) {
+      failSession(sessionId, {
+        code: 'INTERNAL_ERROR',
+        message: selection.error.message
+      });
+      return;
+    }
+    if (selection.value.activeSessionId !== sessionId) {
+      throw new Error(
+        `Main committed Active Pane ${selection.value.activeSessionId}, not ${sessionId}`
+      );
+    }
+    setAuthoritativeLayout(selection.value);
+    const marked = await interactionStore.markRead(sessionId);
+    if (
+      !marked.ok &&
+      marked.error.code !== 'SESSION_NOT_READABLE'
+    ) {
+      failSession(sessionId, {
+        code: 'INTERNAL_ERROR',
+        message: marked.error.message
+      });
+    }
+  } catch (cause) {
+    failSession(sessionId, {
+      code: 'INTERNAL_ERROR',
+      message: `Failed to confirm the readable pane: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    });
+  }
+}
+
 async function bootstrapWorkspace(): Promise<boolean> {
   try {
     const result = await window.wayterminal.workspace.bootstrap();
@@ -634,7 +757,10 @@ async function bootstrapWorkspace(): Promise<boolean> {
  * Apply Main-authoritative catalog. Hidden Workspace panes stay in the
  * registry so live Runs keep routing output after a switch.
  */
-function applyCatalogSnapshot(snapshot: WorkspaceCatalogSnapshot): void {
+function applyCatalogSnapshot(
+  snapshot: InteractionWorkspaceCatalogSnapshot
+): void {
+  interactionStore.hydrate(snapshot.interaction);
   const active = snapshot.activeWorkspace;
   const activeSummary =
     active === null
@@ -715,7 +841,7 @@ function applyCatalogSnapshot(snapshot: WorkspaceCatalogSnapshot): void {
 }
 
 function resetLiveRunTracking(
-  snapshot: WorkspaceCatalogSnapshot
+  snapshot: InteractionWorkspaceCatalogSnapshot
 ): void {
   const next = new Map<string, string>();
   const counts = new Map<string, number>();
@@ -829,7 +955,7 @@ async function openWorkspace(workspaceId: string): Promise<void> {
     bumpPanes();
     await nextTick();
     fitAndResize();
-    focusSelectedPane();
+    await confirmSelectedPaneReadable();
   } catch (cause) {
     globalError.value = {
       code: 'INTERNAL_ERROR',
@@ -894,7 +1020,7 @@ async function confirmCreateWorkspace(): Promise<void> {
     bumpPanes();
     await nextTick();
     fitAndResize();
-    focusSelectedPane();
+    await confirmSelectedPaneReadable();
   } catch (cause) {
     globalError.value = {
       code: 'INTERNAL_ERROR',
@@ -931,6 +1057,7 @@ async function confirmRenameWorkspace(): Promise<void> {
     }
     renameWorkspaceOpen.value = false;
     applyCatalogSnapshot(result.value);
+    await confirmSelectedPaneReadable();
   } catch (cause) {
     globalError.value = {
       code: 'INTERNAL_ERROR',
@@ -1179,7 +1306,7 @@ function patchSession(next: SessionDto): void {
 
 async function selectSession(sessionId: string): Promise<void> {
   if (sessionId === selectedSessionId.value) {
-    focusSelectedPane();
+    await confirmSelectedPaneReadable();
     return;
   }
 
@@ -1197,7 +1324,7 @@ async function selectSession(sessionId: string): Promise<void> {
 
   if (workspaceLayout.value === null) {
     await nextTick();
-    focusSelectedPane();
+    await confirmSelectedPaneReadable();
     return;
   }
 
@@ -1246,7 +1373,7 @@ async function selectSession(sessionId: string): Promise<void> {
   }
 
   await nextTick();
-  focusSelectedPane();
+  await confirmSelectedPaneReadable();
   bumpPanes();
 }
 
@@ -1302,7 +1429,7 @@ async function splitActivePane(direction: SplitDirection): Promise<void> {
     bumpPanes();
     await nextTick();
     fitAndResize();
-    focusSelectedPane();
+    await confirmSelectedPaneReadable();
   } catch (cause) {
     failSession(targetSessionId, {
       code: 'INTERNAL_ERROR',
@@ -1337,7 +1464,7 @@ async function closeActivePane(): Promise<void> {
     }
     await nextTick();
     fitAndResize();
-    focusSelectedPane();
+    await confirmSelectedPaneReadable();
     bumpPanes();
   } catch (cause) {
     failSession(sessionId, {
@@ -1475,11 +1602,15 @@ async function stopTerminal(): Promise<void> {
     return;
   }
   const sessionId = selectedSessionId.value;
-  const runId = paneRegistry.get(sessionId)?.run?.runId;
-  if (runId === undefined) {
+  const interaction = interactionStore.bySessionId(sessionId);
+  const runId = interaction?.latestRun?.id;
+  if (
+    runId === undefined ||
+    interaction?.hasActiveRun !== true
+  ) {
     failSession(sessionId, {
       code: 'INTERNAL_ERROR',
-      message: `Session ${sessionId} has no renderer Run to stop`
+      message: `Session ${sessionId} has no Main-verified Run to stop`
     });
     return;
   }
@@ -1675,7 +1806,7 @@ async function createSessionTab(): Promise<void> {
       bumpPanes();
       await nextTick();
       fitAndResize();
-      focusSelectedPane();
+      await confirmSelectedPaneReadable();
       return;
     }
 
@@ -1691,7 +1822,7 @@ async function createSessionTab(): Promise<void> {
 }
 
 async function closeSessionTab(sessionId: string): Promise<void> {
-  if (paneRegistry.isRunning(sessionId) || paneRegistry.isBusy(sessionId)) {
+  if (paneIsRunning(sessionId) || paneIsBusy(sessionId)) {
     failSession(sessionId, {
       code: 'INTERNAL_ERROR',
       message:
@@ -1730,7 +1861,7 @@ async function closeSessionTab(sessionId: string): Promise<void> {
       }
       await nextTick();
       fitAndResize();
-      focusSelectedPane();
+      await confirmSelectedPaneReadable();
     }
     bumpPanes();
   } catch (cause) {
@@ -1744,7 +1875,7 @@ async function closeSessionTab(sessionId: string): Promise<void> {
 }
 
 function focusTerminal(): void {
-  focusSelectedPane();
+  void confirmSelectedPaneReadable();
 }
 
 function toggleTabs(): void {
@@ -2041,7 +2172,8 @@ function iconForEntry(entry: ProjectEntry): Component {
                   v-else
                   :class="{
                     online: paneIsRunning(item.session.id),
-                    failed: paneStatus(item.session.id) === 'failed'
+                    failed: paneStatus(item.session.id) === 'failed',
+                    unread: paneHasUnread(item.session.id)
                   }"
                   :size="8"
                   weight="fill"
@@ -2439,9 +2571,7 @@ function iconForEntry(entry: ProjectEntry): Component {
                 weight="bold"
               />
               {{
-                activePane?.status === 'idle' || activePane === null
-                  ? 'Start'
-                  : 'Restart'
+                activeRunStatus === 'idle' ? 'Start' : 'Restart'
               }}
             </button>
           </div>

@@ -7,6 +7,7 @@ import {
   serializeError,
   type StructuredLogSink
 } from '../observability/structured-logger';
+import type { SessionInteractionModel } from '../interaction/session-interaction-model';
 import type {
   CatalogSnapshot,
   PersistenceGateway
@@ -30,6 +31,11 @@ import {
   type LayoutSplitCreateResult
 } from '../../src-shared/layout-contract';
 import {
+  interactionChannels,
+  type InteractionWorkspaceCatalogResult,
+  type InteractionWorkspaceCatalogSnapshot
+} from '../../src-shared/interaction-contract';
+import {
   sessionChannels,
   sessionCloseRequestSchema,
   sessionCreateRequestSchema,
@@ -47,7 +53,6 @@ import {
   type SessionStopResult,
   type SessionSummaryDto,
   type SessionUpdateShellProfileResult,
-  type WorkspaceCatalogResult,
   type WorkspaceCatalogSnapshot,
   type WorkspaceSelectRootResult
 } from '../../src-shared/persistence-contract';
@@ -76,6 +81,7 @@ interface RegisterWorkspaceSessionIpcOptions {
   ipcMain: IpcMainBoundary;
   persistence: PersistenceGateway;
   sessionRuntime: SessionRuntime;
+  interactionModel: SessionInteractionModel;
   directoryPicker?: DirectoryPicker;
   logSink?: StructuredLogSink;
 }
@@ -84,6 +90,7 @@ export function registerWorkspaceSessionIpcHandlers({
   ipcMain,
   persistence,
   sessionRuntime,
+  interactionModel,
   directoryPicker,
   logSink = consoleStructuredLogSink
 }: RegisterWorkspaceSessionIpcOptions): () => void {
@@ -114,19 +121,26 @@ export function registerWorkspaceSessionIpcHandlers({
   const materializeCatalog = (
     sender: WebContentsBoundary,
     operation: string
-  ): WorkspaceCatalogSnapshot => {
+  ): InteractionWorkspaceCatalogSnapshot => {
     const liveRuns = sessionRuntime.reconcileAndAttachAll(sender);
-    return composeCatalogSnapshot(
-      persistence,
-      liveRuns,
-      logSink,
-      operation
+    return attachInteraction(
+      composeCatalogSnapshot(
+        persistence,
+        liveRuns,
+        logSink,
+        operation
+      ),
+      sender,
+      interactionModel
     );
   };
 
   ipcMain.handle(
     workspaceChannels.bootstrap,
-    async (event, payload): Promise<WorkspaceCatalogResult> =>
+    async (
+      event,
+      payload
+    ): Promise<InteractionWorkspaceCatalogResult> =>
       await handleRequest(
         workspaceChannels.bootstrap,
         event,
@@ -145,7 +159,10 @@ export function registerWorkspaceSessionIpcHandlers({
 
   ipcMain.handle(
     workspaceChannels.create,
-    async (event, payload): Promise<WorkspaceCatalogResult> =>
+    async (
+      event,
+      payload
+    ): Promise<InteractionWorkspaceCatalogResult> =>
       await handleRequest(
         workspaceChannels.create,
         event,
@@ -178,11 +195,15 @@ export function registerWorkspaceSessionIpcHandlers({
               request,
               activeRunCounts
             );
-            const catalog = overlayLiveRuns(
-              created,
-              liveRuns,
-              logSink,
-              'workspace.create'
+            const catalog = attachInteraction(
+              overlayLiveRuns(
+                created,
+                liveRuns,
+                logSink,
+                'workspace.create'
+              ),
+              event.sender,
+              interactionModel
             );
             logSink.write({
               timestamp: new Date().toISOString(),
@@ -233,7 +254,10 @@ export function registerWorkspaceSessionIpcHandlers({
 
   ipcMain.handle(
     workspaceChannels.rename,
-    async (event, payload): Promise<WorkspaceCatalogResult> =>
+    async (
+      event,
+      payload
+    ): Promise<InteractionWorkspaceCatalogResult> =>
       await handleRequest(
         workspaceChannels.rename,
         event,
@@ -264,11 +288,15 @@ export function registerWorkspaceSessionIpcHandlers({
               request,
               countActiveRunsByWorkspace(liveRuns)
             );
-            const catalog = overlayLiveRuns(
-              renamed,
-              liveRuns,
-              logSink,
-              'workspace.rename'
+            const catalog = attachInteraction(
+              overlayLiveRuns(
+                renamed,
+                liveRuns,
+                logSink,
+                'workspace.rename'
+              ),
+              event.sender,
+              interactionModel
             );
             logSink.write({
               timestamp: new Date().toISOString(),
@@ -310,7 +338,10 @@ export function registerWorkspaceSessionIpcHandlers({
 
   ipcMain.handle(
     workspaceChannels.open,
-    async (event, payload): Promise<WorkspaceCatalogResult> =>
+    async (
+      event,
+      payload
+    ): Promise<InteractionWorkspaceCatalogResult> =>
       await handleRequest(
         workspaceChannels.open,
         event,
@@ -345,11 +376,15 @@ export function registerWorkspaceSessionIpcHandlers({
               request.workspaceId,
               countActiveRunsByWorkspace(liveRuns)
             );
-            const catalog = overlayLiveRuns(
-              opened,
-              liveRuns,
-              logSink,
-              'workspace.open'
+            const catalog = attachInteraction(
+              overlayLiveRuns(
+                opened,
+                liveRuns,
+                logSink,
+                'workspace.open'
+              ),
+              event.sender,
+              interactionModel
             );
             logSink.write({
               timestamp: new Date().toISOString(),
@@ -624,6 +659,24 @@ export function registerWorkspaceSessionIpcHandlers({
         logSink,
         (request) => {
           const layout = persistence.setActiveLayoutSession(request.sessionId);
+          const session = persistence.getSession(
+            layout.activeSessionId
+          );
+          const update = interactionModel.observe({
+            type: 'pane-selection-committed',
+            senderId: event.sender.id,
+            workspaceId: session.workspaceId,
+            sessionId: layout.activeSessionId
+          });
+          if (
+            update !== null &&
+            !event.sender.isDestroyed()
+          ) {
+            event.sender.send(
+              interactionChannels.changed,
+              update
+            );
+          }
           return { ok: true as const, value: layout };
         }
       )
@@ -722,6 +775,17 @@ function composeCatalogSnapshot(
     logSink,
     operation
   );
+}
+
+function attachInteraction(
+  snapshot: WorkspaceCatalogSnapshot,
+  sender: WebContentsBoundary,
+  interactionModel: SessionInteractionModel
+): InteractionWorkspaceCatalogSnapshot {
+  return {
+    ...snapshot,
+    interaction: interactionModel.connectRenderer(sender)
+  };
 }
 
 function countActiveRunsByWorkspace(
