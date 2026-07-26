@@ -1,10 +1,18 @@
-import { onBeforeUnmount, ref, type Ref } from 'vue';
+import { onScopeDispose, ref, type Ref } from 'vue';
 
-import type { AppTheme, UiApi } from '../../src-shared/ui-contract';
+import type {
+  AppTheme,
+  UiApi,
+  UiErrorCode
+} from '../../src-shared/ui-contract';
 
 export type { AppTheme };
 
 export const THEME_STORAGE_KEY = 'wayterminal.theme';
+
+export function readStoredThemeChoice(stored: string | null): AppTheme | null {
+  return stored === 'light' || stored === 'dark' ? stored : null;
+}
 
 /**
  * Explicit stored choice wins; otherwise follow the operating system.
@@ -14,8 +22,9 @@ export function resolveTheme(
   stored: string | null,
   prefersDark: boolean
 ): AppTheme {
-  if (stored === 'light' || stored === 'dark') {
-    return stored;
+  const explicit = readStoredThemeChoice(stored);
+  if (explicit !== null) {
+    return explicit;
   }
   return prefersDark ? 'dark' : 'light';
 }
@@ -40,7 +49,28 @@ export function initializeDocumentTheme(): AppTheme {
 
 export interface AppThemeController {
   readonly theme: Ref<AppTheme>;
-  toggleTheme(): void;
+  readonly isApplying: Ref<boolean>;
+  readonly failure: Readonly<Ref<AppThemeFailure | null>>;
+  toggleTheme(): Promise<void>;
+  retryTheme(): Promise<void>;
+  dismissFailure(): void;
+}
+
+export interface AppThemeFailure {
+  code:
+    | UiErrorCode
+    | 'IPC_UNAVAILABLE'
+    | 'RENDERER_APPLY_FAILED'
+    | 'STORAGE_UNAVAILABLE';
+  message: string;
+  phase: 'initial-sync' | 'system-change' | 'toggle';
+  requestedTheme: AppTheme;
+}
+
+interface ThemeApplication {
+  next: AppTheme;
+  phase: AppThemeFailure['phase'];
+  persistChoice: boolean;
 }
 
 /**
@@ -55,49 +85,192 @@ export function createAppTheme(
   const theme = ref<AppTheme>(
     resolveTheme(localStorage.getItem(THEME_STORAGE_KEY), systemPrefersDark())
   );
+  const isApplying = ref(false);
+  const failure = ref<AppThemeFailure | null>(null);
   const media = window.matchMedia('(prefers-color-scheme: dark)');
+  let pendingApplications = 0;
+  let applicationQueue = Promise.resolve();
+  let failedApplication: ThemeApplication | null = null;
 
-  const apply = (next: AppTheme): void => {
+  const commitRendererTheme = (next: AppTheme): void => {
     theme.value = next;
     document.documentElement.dataset['theme'] = next;
     applyTerminalTheme(next);
-    void ui
-      .applyTheme({ theme: next })
-      .then((result) => {
-        if (!result.ok) {
-          console.error(
-            `[ui-theme] native title bar rejected ${next}: ${result.error.code} ${result.error.message}`
-          );
+  };
+
+  const surfaceFailure = (
+    phase: AppThemeFailure['phase'],
+    requestedTheme: AppTheme,
+    code: AppThemeFailure['code'],
+    message: string,
+    retry: ThemeApplication,
+    cause?: unknown
+  ): void => {
+    const error =
+      cause instanceof Error
+        ? cause
+        : new Error(message, cause === undefined ? undefined : { cause });
+    console.error(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        level: 'error',
+        component: 'renderer-theme',
+        event: 'ui.theme.synchronization_failed',
+        context: {
+          phase,
+          requestedTheme,
+          code
+        },
+        error: {
+          name: error.name,
+          message: error.message,
+          stack: error.stack
         }
       })
-      .catch((cause: unknown) => {
-        console.error(
-          `[ui-theme] failed to reach Main for ${next}: ${
-            cause instanceof Error ? cause.message : String(cause)
-          }`
+    );
+    failure.value = { code, message, phase, requestedTheme };
+    failedApplication = retry;
+  };
+
+  const synchronize = (
+    next: AppTheme,
+    phase: AppThemeFailure['phase'],
+    options: {
+      commitAfterNative: boolean;
+      persistChoice: boolean;
+      rollbackInitialToLight: boolean;
+    }
+  ): Promise<void> => {
+    const retry: ThemeApplication = {
+      next,
+      phase,
+      persistChoice: options.persistChoice
+    };
+    pendingApplications += 1;
+    isApplying.value = true;
+    const operation = applicationQueue.then(async () => {
+      try {
+        const result = await ui.applyTheme({ theme: next });
+        if (!result.ok) {
+          if (options.rollbackInitialToLight && next !== 'light') {
+            commitRendererTheme('light');
+          }
+          surfaceFailure(
+            phase,
+            next,
+            result.error.code,
+            result.error.message,
+            retry
+          );
+          return;
+        }
+        if (options.commitAfterNative) {
+          try {
+            commitRendererTheme(next);
+          } catch (cause) {
+            surfaceFailure(
+              phase,
+              next,
+              'RENDERER_APPLY_FAILED',
+              `Main applied theme ${next}, but the Renderer could not commit it`,
+              retry,
+              cause
+            );
+            return;
+          }
+        }
+        if (options.persistChoice) {
+          try {
+            localStorage.setItem(THEME_STORAGE_KEY, next);
+          } catch (cause) {
+            surfaceFailure(
+              phase,
+              next,
+              'STORAGE_UNAVAILABLE',
+              `Theme ${next} was applied but its explicit choice could not be persisted`,
+              retry,
+              cause
+            );
+            return;
+          }
+        }
+        failure.value = null;
+        failedApplication = null;
+      } catch (cause) {
+        if (options.rollbackInitialToLight && next !== 'light') {
+          commitRendererTheme('light');
+        }
+        surfaceFailure(
+          phase,
+          next,
+          'IPC_UNAVAILABLE',
+          `Failed to reach Main while applying theme ${next}`,
+          retry,
+          cause
         );
-      });
+      }
+    });
+    applicationQueue = operation.finally(() => {
+      pendingApplications -= 1;
+      isApplying.value = pendingApplications > 0;
+    });
+    return applicationQueue;
   };
 
   const onMediaChange = (event: MediaQueryListEvent): void => {
-    if (localStorage.getItem(THEME_STORAGE_KEY) === null) {
-      apply(event.matches ? 'dark' : 'light');
+    if (
+      readStoredThemeChoice(localStorage.getItem(THEME_STORAGE_KEY)) === null
+    ) {
+      void synchronize(
+        event.matches ? 'dark' : 'light',
+        'system-change',
+        {
+          commitAfterNative: true,
+          persistChoice: false,
+          rollbackInitialToLight: false
+        }
+      );
     }
   };
   media.addEventListener('change', onMediaChange);
-  onBeforeUnmount(() => {
+  onScopeDispose(() => {
     media.removeEventListener('change', onMediaChange);
   });
 
   // Sync xterm and the native overlay with the already-painted boot theme.
-  apply(theme.value);
+  applyTerminalTheme(theme.value);
+  void synchronize(theme.value, 'initial-sync', {
+    commitAfterNative: false,
+    persistChoice: false,
+    rollbackInitialToLight: true
+  });
 
   return {
     theme,
-    toggleTheme: () => {
+    isApplying,
+    failure,
+    toggleTheme: async () => {
       const next: AppTheme = theme.value === 'dark' ? 'light' : 'dark';
-      localStorage.setItem(THEME_STORAGE_KEY, next);
-      apply(next);
+      await synchronize(next, 'toggle', {
+        commitAfterNative: true,
+        persistChoice: true,
+        rollbackInitialToLight: false
+      });
+    },
+    retryTheme: async () => {
+      const retry = failedApplication;
+      if (retry === null) {
+        return;
+      }
+      await synchronize(retry.next, retry.phase, {
+        commitAfterNative: true,
+        persistChoice: retry.persistChoice,
+        rollbackInitialToLight: false
+      });
+    },
+    dismissFailure: () => {
+      failure.value = null;
+      failedApplication = null;
     }
   };
 }

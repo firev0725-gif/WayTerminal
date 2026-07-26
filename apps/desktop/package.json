@@ -10,8 +10,9 @@
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
-    "package:dir": "pnpm run verify:native-prebuilds && pnpm run build && electron-builder --dir --win --x64",
-    "package:win": "pnpm run verify:native-prebuilds && pnpm run build && electron-builder --win nsis --x64",
+    "package:dir": "pnpm run wait:preview-artifacts && pnpm run verify:native-prebuilds && pnpm run build && electron-builder --dir --win --x64",
+    "package:win": "pnpm run wait:preview-artifacts && pnpm run verify:native-prebuilds && pnpm run build && electron-builder --win nsis --x64",
+    "wait:preview-artifacts": "node scripts/wait-for-preview-artifacts.mjs",
     "verify:native-prebuilds": "node scripts/verify-native-prebuilds.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && vue-tsc --noEmit -p tsconfig.web.json"
   },

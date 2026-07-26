@@ -23,6 +23,8 @@ Delivered:
   `TerminalWindow` icon
 - ASAR packaging with `better-sqlite3` and `node-pty` unpacked
 - deterministic vendor `win32-x64` native-prebuild preflight
+- bounded, observable artifact-replaceability preflight before Electron
+  Builder may clean an earlier `win-unpacked` directory
 - disposable silent install, real installed-app execution, and uninstall
 
 This gate does not add code signing or automatic updates and does not close
@@ -79,15 +81,18 @@ Results:
 
 - lint — pass
 - typecheck — pass
-- tests — 148/148, 21 files
+- tests — 164/164, 24 files
 - Electron Vite production build — pass
 - vendor native prebuild verification — 4/4
 - Windows x64 `win-unpacked` — pass
 - Windows x64 assisted NSIS installer — pass
 
 The packaging contract tests lock version alignment, target architecture,
-artifact naming, ASAR/native handling, uninstall data retention, and the
-Phosphor product icon.
+artifact naming, ASAR/native handling, uninstall data retention, the
+Phosphor product icon, cleanup-before-pass ordering, and the Windows artifact
+lock preflight. The lock regression holds a disposable executable open,
+asserts `PREVIEW_ARTIFACT_LOCKED`, releases it, and then asserts the same
+preflight succeeds.
 
 ## Real packaged Electron matrix
 
@@ -128,7 +133,7 @@ Windows title bar overlay tracks the Renderer theme.
 Final report:
 
 ```text
-C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-package-validation-20260726141320\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-package-validation-20260726151841\report.json
 ```
 
 ## Disposable install and uninstall
@@ -142,20 +147,37 @@ C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-package-validation-2026072
 3. verifies that no process at the exact installed executable path remains;
 4. silently uninstalls it and verifies the installed executable is removed.
 
-The refreshed installer validation passed all three outer checks against the
-refreshed artifact; the outer report records the matching SHA-256
-`5e3054be90fee4c8eb71537356f7e1b78dcbd503a69aa40dbb524fe979b19d17`. The
-installed application passed the same 14-check Electron matrix, including the
-exact-once Ctrl+V and Shift+Insert clipboard paste regression and the theme
-toggle regression:
+The review-hardened installer validation passed all three outer checks
+against the refreshed artifact; the outer report records the matching
+SHA-256
+`83c344c8271b09e80ac0e2df1bc6bd111a6c599d07dbaa31618d6c44676697e9`.
+The installed application passed the same 14-check Electron matrix,
+including the exact-once Ctrl+V and Shift+Insert clipboard paste regression
+and the transactional theme-toggle regression:
 
 ```text
-C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installed-validation-20260726141459\report.json
-C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installer-validation-GiZitE\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installed-validation-20260726152025\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installer-validation-opMKYN\report.json
 ```
 
 The validation process sets the Windows clipboard directly instead of
 depending on a background Renderer receiving Clipboard API permission.
+It stops every known validation Session and closes Electron before writing a
+passing report. Cleanup errors are aggregated; requiring forced process-tree
+termination fails the validation even when the forced termination eventually
+succeeds. A clean Main exit additionally requires exit code zero, no signal,
+and—when validating a packaged executable—successful exclusive access to that
+exact executable after both the restart checkpoint and final cleanup. This
+detects a same-EXE Renderer, GPU, or other child that outlives Main.
+
+During review hardening, immediately rebuilding after a packaged matrix
+reproduced an Electron Builder `EBUSY` while replacing the previous
+`win-unpacked\WayTerminal.exe`. A minimized lock harness reproduced the same
+failure deterministically. Both package entry points now run
+`wait-for-preview-artifacts.mjs` before Electron Builder: the preflight waits
+on exact file replaceability, reports matching WayTerminal PIDs when
+available, emits a structured `preview.artifact.locked` failure, and fails
+before Builder can partially delete the old output.
 
 The earlier reports below belong to pre-theme and pre-picker artifacts and
 their 12-check and 13-check matrices; they are retained only as historical
@@ -179,8 +201,8 @@ C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installer-validation-upjap
 
 ```text
 D:\Work\WayTerminal\release\preview\WayTerminal-0.1.0-preview.1-x64-setup.exe
-size: 116905801 bytes (111.49 MiB)
-SHA-256: 5E3054BE90FEE4C8EB71537356F7E1B78DCBD503A69AA40DBB524FE979B19D17
+size: 116907049 bytes (111.49 MiB)
+SHA-256: 83C344C8271B09E80AC0E2DF1BC6BD111A6C599D07DBAA31618D6C44676697E9
 Authenticode: NotSigned
 ```
 

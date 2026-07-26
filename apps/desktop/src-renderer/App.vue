@@ -245,9 +245,16 @@ const terminalIo = new SessionTerminalIo(
   paneRegistry,
   bumpPanes
 );
-const globalError = ref<TerminalCommandError | null>(null);
+const globalError = ref<{ code: string; message: string } | null>(null);
 
-const { theme, toggleTheme } = createAppTheme(
+const {
+  theme,
+  isApplying: themeIsApplying,
+  failure: themeFailure,
+  toggleTheme,
+  retryTheme,
+  dismissFailure: dismissThemeFailure
+} = createAppTheme(
   window.wayterminal.ui,
   (next) => {
     paneRegistry.setTheme(next);
@@ -322,7 +329,15 @@ const canChangeShell = computed(
   () => !isRunning.value && !isBusy.value
 );
 const activeError = computed(
-  () => activePane.value?.error ?? globalError.value
+  () =>
+    (themeFailure.value === null
+      ? null
+      : {
+          code: themeFailure.value.code,
+          message: `Theme synchronization failed during ${themeFailure.value.phase}: ${themeFailure.value.message}`
+        }) ??
+    globalError.value ??
+    activePane.value?.error
 );
 
 function bumpPanes(): void {
@@ -1918,6 +1933,7 @@ function iconForEntry(entry: ProjectEntry): Component {
               : 'Switch to dark theme'
           "
           :aria-pressed="theme === 'dark'"
+          :disabled="themeIsApplying"
           @click="toggleTheme"
         >
           <PhSun
@@ -2283,19 +2299,44 @@ function iconForEntry(entry: ProjectEntry): Component {
               <p class="error-code">
                 {{ activeError.code }}
               </p>
-              <h2>Shell could not continue</h2>
+              <h2>
+                {{
+                  themeFailure === null
+                    ? 'Shell could not continue'
+                    : 'Theme could not synchronize'
+                }}
+              </h2>
               <p>{{ activeError.message }}</p>
             </div>
-            <button
-              type="button"
-              @click="restartTerminal"
-            >
-              <PhArrowClockwise
-                :size="16"
-                weight="bold"
-              />
-              Retry
-            </button>
+            <div class="error-actions">
+              <button
+                v-if="themeFailure !== null"
+                type="button"
+                :disabled="themeIsApplying"
+                @click="dismissThemeFailure"
+              >
+                <PhX
+                  :size="16"
+                  weight="bold"
+                />
+                Dismiss
+              </button>
+              <button
+                type="button"
+                :disabled="themeIsApplying"
+                @click="
+                  themeFailure === null
+                    ? restartTerminal()
+                    : retryTheme()
+                "
+              >
+                <PhArrowClockwise
+                  :size="16"
+                  weight="bold"
+                />
+                {{ themeFailure === null ? 'Retry' : 'Retry theme' }}
+              </button>
+            </div>
           </div>
         </div>
 

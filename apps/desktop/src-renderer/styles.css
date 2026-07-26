@@ -56,6 +56,7 @@
   --create-bg-hover: #d9f0f7;
   --create-border-hover: #9fcbd9;
   --create-text-hover: #205d72;
+  --create-shadow: 0 1px 1px rgb(50 83 94 / 8%);
 
   /* New session (green-tinted) button */
   --new-session-icon: #3a8967;
@@ -83,6 +84,43 @@
   /* Scrollbar and splitter */
   --scrollbar: #cecec7;
   --splitter-hover: #79c9e8;
+
+  /*
+   * Existing OTTY light-shell values. Component-level roles keep the
+   * pre-theme light appearance exact while dark mode remains centralized.
+   */
+  --window-title-text: #777974;
+  --brand-hover: #e4e3dd;
+  --toolbar-icon: #8a8c87;
+  --toolbar-active-text: #535652;
+  --subtle-icon: #aaa9a2;
+  --section-label: #aaa9a2;
+  --new-session-text: #626660;
+  --session-active-border: #d9d7cf;
+  --session-active-shadow: 0 1px 1px #4e51490d;
+  --session-close: #8b8e88;
+  --session-state: #b2b3ad;
+  --roadmap-text: #737570;
+  --roadmap-icon: #999b96;
+  --roadmap-meta: #aaa9a2;
+  --roadmap-primary: #4f524e;
+  --sidebar-note-text: #7a7d77;
+  --breadcrumb-text: #3a3d39;
+  --encoding-text: #a6a7a2;
+  --empty-terminal-text: #7f827d;
+  --splitter: #e4e4de;
+  --statusbar-text: #949690;
+  --text-button-text: #6d706b;
+  --subtle-hover: #eae9e3;
+  --file-search-border: #dedcd4;
+  --file-search-icon: #a0a29c;
+  --file-search-text: #555853;
+  --file-search-placeholder: #aaa9a3;
+  --file-tree-text: #666963;
+  --folder-hover-text: #3f423e;
+  --file-row-text: #7f817c;
+  --tree-caret: #a4a59f;
+  --empty-tree-text: #a0a19c;
 }
 
 :root[data-theme='dark'] {
@@ -121,6 +159,7 @@
   --create-bg-hover: #234654;
   --create-border-hover: #3a7089;
   --create-text-hover: #9adcf0;
+  --create-shadow: var(--shadow-card);
   --new-session-icon: #55b487;
   --new-session-bg-hover: #24352a;
   --new-session-border-hover: #355641;
@@ -140,6 +179,38 @@
   --shadow-error: 0 16px 36px rgb(0 0 0 / 45%);
   --scrollbar: #4a4d43;
   --splitter-hover: #4fa9cc;
+  --window-title-text: var(--text-soft);
+  --brand-hover: var(--hover);
+  --toolbar-icon: var(--muted);
+  --toolbar-active-text: var(--text);
+  --subtle-icon: var(--quiet);
+  --section-label: var(--quiet);
+  --new-session-text: var(--text-soft);
+  --session-active-border: var(--border);
+  --session-active-shadow: var(--shadow-card);
+  --session-close: var(--muted);
+  --session-state: var(--quiet);
+  --roadmap-text: var(--text-soft);
+  --roadmap-icon: var(--muted);
+  --roadmap-meta: var(--quiet);
+  --roadmap-primary: var(--text);
+  --sidebar-note-text: var(--text-soft);
+  --breadcrumb-text: var(--text-strong);
+  --encoding-text: var(--quiet);
+  --empty-terminal-text: var(--text-soft);
+  --splitter: var(--border-soft);
+  --statusbar-text: var(--muted);
+  --text-button-text: var(--text-soft);
+  --subtle-hover: var(--hover);
+  --file-search-border: var(--border-pane);
+  --file-search-icon: var(--quiet);
+  --file-search-text: var(--text);
+  --file-search-placeholder: var(--quiet);
+  --file-tree-text: var(--text-soft);
+  --folder-hover-text: var(--text-strong);
+  --file-row-text: var(--text-soft);
+  --tree-caret: var(--quiet);
+  --empty-tree-text: var(--quiet);
 }
 
 * {
@@ -360,7 +431,7 @@ p {
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
-  color: var(--text-soft);
+  color: var(--window-title-text);
   font-size: 13px;
   font-weight: 600;
   text-overflow: ellipsis;
@@ -404,7 +475,7 @@ p {
 }
 
 .brand-button:hover {
-  background: var(--hover);
+  background: var(--brand-hover);
 }
 
 .window-actions {
@@ -420,7 +491,7 @@ p {
   min-width: 30px;
   height: 28px;
   border-radius: 7px;
-  color: var(--muted);
+  color: var(--toolbar-icon);
 }
 
 .toolbar-button {
@@ -436,7 +507,7 @@ p {
   padding: 0 11px;
   border: 1px solid var(--create-border);
   background: var(--create-bg);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--create-shadow);
   color: var(--create-text);
   white-space: nowrap;
 }
@@ -461,14 +532,14 @@ p {
 .toolbar-button:hover,
 .icon-button.selected,
 .toolbar-button.selected {
-  color: var(--text);
+  color: var(--toolbar-active-text);
   background: var(--hover);
 }
 
 .icon-button.subtle {
   min-width: 26px;
   height: 26px;
-  color: var(--quiet);
+  color: var(--subtle-icon);
 }
 
 .workspace-frame {
@@ -516,7 +587,7 @@ p {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  color: var(--quiet);
+  color: var(--section-label);
   font-size: 10px;
   font-weight: 750;
   letter-spacing: 0.075em;
@@ -544,7 +615,7 @@ p {
   border-radius: 7px;
   background: var(--paper);
   box-shadow: var(--shadow-card);
-  color: var(--text-soft);
+  color: var(--new-session-text);
   font-size: 11px;
   font-weight: 650;
   cursor: pointer;
@@ -590,9 +661,9 @@ p {
 }
 
 .session-row.active {
-  border-color: var(--border);
+  border-color: var(--session-active-border);
   background: var(--paper);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--session-active-shadow);
 }
 
 .session-row-main {
@@ -619,7 +690,7 @@ p {
   height: 26px;
   border: 0;
   border-radius: 6px;
-  color: var(--muted);
+  color: var(--session-close);
   background: transparent;
   cursor: pointer;
 }
@@ -670,7 +741,7 @@ p {
   align-items: flex-end;
   flex-direction: column;
   gap: 4px;
-  color: var(--quiet);
+  color: var(--session-state);
 }
 
 .session-state code {
@@ -704,22 +775,22 @@ p {
   gap: 9px;
   min-height: 38px;
   padding: 0 5px;
-  color: var(--text-soft);
+  color: var(--roadmap-text);
   font-size: 12px;
 }
 
 .roadmap-row svg {
-  color: var(--muted);
+  color: var(--roadmap-icon);
 }
 
 .roadmap-row small {
-  color: var(--quiet);
+  color: var(--roadmap-meta);
   font-size: 9px;
   text-transform: uppercase;
 }
 
 .roadmap-row:first-of-type {
-  color: var(--text);
+  color: var(--roadmap-primary);
 }
 
 .roadmap-row:first-of-type svg,
@@ -735,7 +806,7 @@ p {
   margin: 10px;
   padding: 10px;
   border-top: 1px solid var(--border-soft);
-  color: var(--text-soft);
+  color: var(--sidebar-note-text);
 }
 
 .sidebar-note strong {
@@ -797,13 +868,13 @@ p {
 }
 
 .breadcrumb strong {
-  color: var(--text-strong);
+  color: var(--breadcrumb-text);
   font-weight: 650;
 }
 
 .encoding {
   flex: 0 0 auto;
-  color: var(--quiet);
+  color: var(--encoding-text);
   font-size: 10px;
 }
 
@@ -821,7 +892,7 @@ p {
   display: grid;
   place-content: center;
   gap: 12px;
-  color: var(--text-soft);
+  color: var(--empty-terminal-text);
   text-align: center;
 }
 
@@ -921,7 +992,7 @@ p {
 
 .layout-splitter {
   flex: 0 0 5px;
-  background: var(--border-soft);
+  background: var(--splitter);
   transition: background 120ms ease;
   z-index: 2;
 }
@@ -1086,7 +1157,7 @@ p {
   min-width: 0;
   padding: 0 12px;
   border-top: 1px solid var(--border-paper);
-  color: var(--muted);
+  color: var(--statusbar-text);
   font-size: 10px;
 }
 
@@ -1113,13 +1184,13 @@ p {
   min-height: 24px;
   padding: 0 7px;
   border-radius: 6px;
-  color: var(--text-soft);
+  color: var(--text-button-text);
   font-size: 10px;
   font-weight: 650;
 }
 
 .text-button:hover {
-  background: var(--hover);
+  background: var(--subtle-hover);
 }
 
 .text-button.danger {
@@ -1184,6 +1255,12 @@ p {
   background: var(--error-button-bg-hover);
 }
 
+.error-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .file-search {
   display: flex;
   align-items: center;
@@ -1191,9 +1268,9 @@ p {
   min-height: 32px;
   margin: 0 10px 8px;
   padding: 0 10px;
-  border: 1px solid var(--border-pane);
+  border: 1px solid var(--file-search-border);
   border-radius: 16px;
-  color: var(--quiet);
+  color: var(--file-search-icon);
   background: var(--paper);
 }
 
@@ -1207,13 +1284,13 @@ p {
   min-width: 0;
   border: 0;
   outline: 0;
-  color: var(--text);
+  color: var(--file-search-text);
   background: transparent;
   font-size: 11px;
 }
 
 .file-search input::placeholder {
-  color: var(--quiet);
+  color: var(--file-search-placeholder);
 }
 
 .file-tree {
@@ -1231,7 +1308,7 @@ p {
   min-height: 27px;
   border: 0;
   border-radius: 5px;
-  color: var(--text-soft);
+  color: var(--file-tree-text);
   text-align: left;
   background: transparent;
   font-size: 11px;
@@ -1248,22 +1325,22 @@ p {
 }
 
 .folder-row:hover {
-  color: var(--text-strong);
-  background: var(--hover);
+  color: var(--folder-hover-text);
+  background: var(--subtle-hover);
 }
 
 .file-row {
-  color: var(--text-soft);
+  color: var(--file-row-text);
 }
 
 .tree-caret {
   flex: 0 0 auto;
-  color: var(--quiet);
+  color: var(--tree-caret);
 }
 
 .empty-tree,
 .snapshot-note {
-  color: var(--quiet);
+  color: var(--empty-tree-text);
   font-size: 10px;
 }
 

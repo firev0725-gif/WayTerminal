@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { createWriteStream, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -73,6 +80,7 @@ const report = {
 let electron;
 let cdp;
 const liveSessionIds = new Set();
+let validationError;
 
 function record(name, evidence) {
   report.checks.push({ name, result: 'pass', evidence });
@@ -798,32 +806,173 @@ async function assertClipboardPasteDeliveredOnce(
 }
 
 async function closeElectron(instance) {
+  let closeRequestError;
   if (instance?.client !== undefined) {
-    await instance.client
-      .evaluate('window.close(); true')
-      .catch(() => undefined);
+    try {
+      await instance.client.evaluate('window.close(); true');
+    } catch (cause) {
+      closeRequestError = cause;
+    }
     instance.client.close();
   }
   if (instance?.child === undefined) {
+    if (closeRequestError !== undefined) {
+      throw closeRequestError;
+    }
     return;
   }
-  const exited = await waitFor(
-    async () => instance.child.exitCode !== null,
-    'Electron exit',
-    10_000,
-    false
-  );
-  if (!exited) {
-    spawnSync(
-      'taskkill.exe',
-      ['/PID', String(instance.child.pid), '/T', '/F'],
-      { windowsHide: true, stdio: 'ignore' }
+  let gracefulExit;
+  try {
+    gracefulExit = await waitForChildExit(
+      instance.child,
+      'Electron',
+      10_000
     );
-    await waitFor(
-      async () => instance.child.exitCode !== null,
-      'forced Electron exit',
-      10_000,
-      false
+  } catch (cause) {
+    closeRequestError =
+      closeRequestError === undefined
+        ? cause
+        : new AggregateError(
+            [closeRequestError, cause],
+            'Electron close request and graceful exit wait both failed'
+          );
+  }
+  if (gracefulExit !== undefined) {
+    if (
+      gracefulExit.code !== 0 ||
+      gracefulExit.signal !== null
+    ) {
+      throw new AggregateError(
+        [closeRequestError].filter(
+          (cause) => cause !== undefined
+        ),
+        `Electron exited uncleanly (code=${gracefulExit.code}, signal=${gracefulExit.signal})`
+      );
+    }
+    verifyPackagedProcessTreeReleased();
+    return;
+  }
+
+  const pid = instance.child.pid;
+  const forced = spawnSync(
+    'taskkill.exe',
+    ['/PID', String(pid), '/T', '/F'],
+    { windowsHide: true, encoding: 'utf8' }
+  );
+  if (forced.error !== undefined) {
+    throw new AggregateError(
+      [forced.error, closeRequestError].filter(
+        (cause) => cause !== undefined
+      ),
+      `Electron PID ${pid} did not exit gracefully and forced process-tree cleanup could not start`
+    );
+  }
+  const forcedFailures = [closeRequestError].filter(
+    (cause) => cause !== undefined
+  );
+  if (forced.status !== 0) {
+    forcedFailures.push(
+      new Error(
+        `taskkill exited with code ${forced.status}: ${forced.stderr.trim()}`
+      )
+    );
+  }
+  try {
+    await waitForChildExit(
+      instance.child,
+      'forced Electron process-tree cleanup',
+      10_000
+    );
+  } catch (cause) {
+    forcedFailures.push(cause);
+  }
+  if (
+    instance.child.exitCode === null &&
+    instance.child.signalCode === null
+  ) {
+    throw new AggregateError(
+      forcedFailures,
+      `Electron PID ${pid} and its process tree remained alive after forced cleanup`
+    );
+  }
+  throw new AggregateError(
+    forcedFailures,
+    `Electron PID ${pid} required forced process-tree cleanup after the graceful close deadline`
+  );
+}
+
+function verifyPackagedProcessTreeReleased() {
+  if (externalExecutable === undefined) {
+    return;
+  }
+  assert.equal(
+    existsSync(externalExecutable),
+    true,
+    `Packaged Electron executable disappeared during validation: ${externalExecutable}`
+  );
+  const result = spawnSync(
+    process.execPath,
+    [path.join(scriptDirectory, 'wait-for-preview-artifacts.mjs')],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        WAYTERMINAL_PREVIEW_ARTIFACT_PATH: externalExecutable,
+        WAYTERMINAL_PREVIEW_ARTIFACT_WAIT_MS: '30000'
+      },
+      timeout: 35_000,
+      windowsHide: true
+    }
+  );
+  if (result.stdout.length > 0) {
+    process.stdout.write(result.stdout);
+  }
+  if (result.error !== undefined) {
+    throw new Error(
+      `Failed to verify packaged Electron process-tree release for ${externalExecutable}`,
+      { cause: result.error }
+    );
+  }
+  if (result.signal !== null) {
+    throw new Error(
+      `Packaged Electron process-tree release check terminated by signal ${result.signal}: ${externalExecutable}`
+    );
+  }
+  if (result.status !== 0) {
+    throw new Error(
+      `Packaged Electron process tree still owns ${externalExecutable}: ${result.stderr.trim()}`
+    );
+  }
+}
+
+async function cleanupValidation() {
+  const failures = [];
+  if (cdp !== undefined) {
+    for (const sessionId of [...liveSessionIds]) {
+      try {
+        await stopSession(cdp, sessionId);
+      } catch (cause) {
+        failures.push(
+          new Error(`Failed to stop validation Session ${sessionId}`, {
+            cause
+          })
+        );
+      }
+    }
+  }
+  try {
+    await closeElectron(electron);
+  } catch (cause) {
+    failures.push(
+      new Error('Failed to close the validation Electron process tree', {
+        cause
+      })
+    );
+  }
+  if (failures.length > 0) {
+    throw new AggregateError(
+      failures,
+      `Validation cleanup failed in ${failures.length} operation(s)`
     );
   }
 }
@@ -1417,25 +1566,43 @@ try {
     'metadata remains selectable; UI disabled; Session create/Run start/invalid create rejected'
   );
 
+} catch (cause) {
+  validationError = cause;
+}
+
+try {
+  await cleanupValidation();
+} catch (cleanupCause) {
+  validationError =
+    validationError === undefined
+      ? cleanupCause
+      : new AggregateError(
+          [validationError, cleanupCause],
+          'Validation and cleanup both failed'
+        );
+}
+
+report.finishedAt = new Date().toISOString();
+if (validationError === undefined) {
   report.status = 'passed';
-  report.finishedAt = new Date().toISOString();
   persistReport();
   process.stdout.write(`REPORT ${reportPath}\n`);
-} catch (cause) {
+} else {
   report.status = 'failed';
-  report.finishedAt = new Date().toISOString();
   report.error = {
-    name: cause instanceof Error ? cause.name : 'Error',
-    message: cause instanceof Error ? cause.message : String(cause),
-    stack: cause instanceof Error ? cause.stack : undefined
+    name:
+      validationError instanceof Error
+        ? validationError.name
+        : 'Error',
+    message:
+      validationError instanceof Error
+        ? validationError.message
+        : String(validationError),
+    stack:
+      validationError instanceof Error
+        ? validationError.stack
+        : undefined
   };
   persistReport();
-  throw cause;
-} finally {
-  if (cdp !== undefined) {
-    for (const sessionId of [...liveSessionIds]) {
-      await stopSession(cdp, sessionId).catch(() => undefined);
-    }
-  }
-  await closeElectron(electron).catch(() => undefined);
+  throw validationError;
 }

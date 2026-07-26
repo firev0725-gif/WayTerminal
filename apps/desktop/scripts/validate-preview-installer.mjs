@@ -19,11 +19,19 @@ const repositoryDirectory = path.resolve(
   '..',
   '..'
 );
+const desktopPackage = JSON.parse(
+  readFileSync(path.join(desktopDirectory, 'package.json'), 'utf8')
+);
+assert.equal(
+  typeof desktopPackage.version,
+  'string',
+  'Desktop package version must be a string'
+);
 const installerPath = path.join(
   repositoryDirectory,
   'release',
   'preview',
-  'WayTerminal-0.1.0-preview.1-x64-setup.exe'
+  `WayTerminal-${desktopPackage.version}-x64-setup.exe`
 );
 const electronValidationScript = path.join(
   scriptDirectory,
