@@ -12,7 +12,7 @@ describe('ApplicationShutdownCoordinator', () => {
       closeRunStartGate: vi.fn(),
       shutdownAll: vi.fn(),
       teardown: vi.fn(),
-      quit: vi.fn(),
+      terminate: vi.fn(),
       reportFailure: vi.fn(),
       logSink: {
         write(entry) {
@@ -47,7 +47,7 @@ describe('ApplicationShutdownCoordinator', () => {
       teardown: async () => {
         sequence.push('teardown');
       },
-      quit: () => {
+      terminate: () => {
         sequence.push('quit');
       },
       reportFailure: vi.fn()
@@ -73,7 +73,7 @@ describe('ApplicationShutdownCoordinator', () => {
       closeRunStartGate: () => undefined,
       shutdownAll,
       teardown: async () => undefined,
-      quit,
+      terminate: quit,
       reportFailure: vi.fn()
     });
 
@@ -101,7 +101,7 @@ describe('ApplicationShutdownCoordinator', () => {
         throw failure;
       },
       teardown: async () => undefined,
-      quit,
+      terminate: quit,
       reportFailure
     });
 
@@ -131,7 +131,7 @@ describe('ApplicationShutdownCoordinator', () => {
           throw failure;
         }
       },
-      quit,
+      terminate: quit,
       reportFailure
     });
 
@@ -173,7 +173,7 @@ describe('ApplicationShutdownCoordinator', () => {
       closeRunStartGate: () => undefined,
       shutdownAll,
       teardown,
-      quit,
+      terminate: quit,
       reportFailure: vi.fn()
     });
 
@@ -217,7 +217,7 @@ describe('ApplicationShutdownCoordinator', () => {
       teardown: async () => {
         sequence.push('teardown');
       },
-      quit: () => {
+      terminate: () => {
         sequence.push('quit');
       },
       reportFailure: vi.fn()

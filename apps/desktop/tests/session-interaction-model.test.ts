@@ -352,6 +352,79 @@ describe('SessionInteractionModel', () => {
     );
   });
 
+  test('Prompt target checks require the readable Pane and exact running Run', () => {
+    const persistence = createPersistence();
+    const session =
+      persistence.listAllSessionSummaries()[0]!.session;
+    const run = persistence.beginRun(session.id);
+    persistence.markRunRunning(run.id, 4_246);
+    const model = new SessionInteractionModel(persistence, {
+      isActiveRun: ({ runId }) => runId === run.id
+    });
+    model.connectRenderer({ id: 83 });
+    model.observe({
+      type: 'window-readability',
+      visible: true,
+      focused: true
+    });
+    model.observe({
+      type: 'pane-selection-committed',
+      senderId: 83,
+      workspaceId: session.workspaceId,
+      sessionId: session.id
+    });
+    model.observe({
+      type: 'mark-read',
+      senderId: 83,
+      sessionId: session.id
+    });
+
+    expect(
+      model.observe({
+        type: 'prompt-target-check',
+        senderId: 83,
+        sessionId: session.id,
+        runId: run.id
+      })
+    ).toBeNull();
+
+    model.observe({
+      type: 'window-readability',
+      visible: true,
+      focused: false
+    });
+    expect(() =>
+      model.observe({
+        type: 'prompt-target-check',
+        senderId: 83,
+        sessionId: session.id,
+        runId: run.id
+      })
+    ).toThrow(
+      expect.objectContaining({
+        code: 'SESSION_NOT_READABLE'
+      })
+    );
+
+    model.observe({
+      type: 'window-readability',
+      visible: true,
+      focused: true
+    });
+    expect(() =>
+      model.observe({
+        type: 'prompt-target-check',
+        senderId: 83,
+        sessionId: session.id,
+        runId: run.id
+      })
+    ).toThrow(
+      expect.objectContaining({
+        code: 'SESSION_NOT_READABLE'
+      })
+    );
+  });
+
   test('unread changes log correlation and reason without terminal content', () => {
     const persistence = createPersistence();
     const session =

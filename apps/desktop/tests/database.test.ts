@@ -16,6 +16,213 @@ afterEach(() => {
 });
 
 describe('persistence database', () => {
+  test('migration 4 adds durable Prompt drafts and correlated history', () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'wayterminal-prompt-migration-')
+    );
+    temporaryDirectories.push(directory);
+    const databasePath = path.join(directory, 'wayterminal.sqlite');
+
+    const database = openDatabase(databasePath);
+    const version = database
+      .prepare(
+        'SELECT MAX(version) AS version FROM schema_migrations'
+      )
+      .get() as { version: number };
+    const tables = database
+      .prepare(
+        `SELECT name FROM sqlite_master
+         WHERE type = 'table' AND name LIKE 'prompt_%'
+         ORDER BY name ASC`
+      )
+      .all() as Array<{ name: string }>;
+    const indexes = database
+      .prepare(
+        `SELECT name FROM sqlite_master
+         WHERE type = 'index' AND tbl_name = 'prompt_history'
+         ORDER BY name ASC`
+      )
+      .all() as Array<{ name: string }>;
+    database.close();
+
+    expect(version.version).toBe(4);
+    expect(tables).toEqual([
+      { name: 'prompt_drafts' },
+      { name: 'prompt_history' }
+    ]);
+    expect(indexes).toContainEqual({
+      name: 'idx_prompt_history_session_created'
+    });
+  });
+
+  test('migration 4 preserves schema-v3 identity and Active Workspace state', () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'wayterminal-prompt-identity-')
+    );
+    temporaryDirectories.push(directory);
+    const databasePath = path.join(directory, 'wayterminal.sqlite');
+    const seeded = new Database(databasePath);
+    const workspaceId = '11111111-1111-4111-8111-111111111111';
+    const sessionId = '22222222-2222-4222-8222-222222222222';
+    const runId = '33333333-3333-4333-8333-333333333333';
+    const layoutJson = JSON.stringify({
+      root: { type: 'pane', sessionId },
+      activeSessionId: sessionId
+    });
+    seeded.exec(`
+      CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY NOT NULL,
+        applied_at TEXT NOT NULL
+      );
+      INSERT INTO schema_migrations (version, applied_at)
+      VALUES (3, '2026-07-25T00:00:00.000Z');
+      CREATE TABLE workspaces (
+        id TEXT PRIMARY KEY NOT NULL,
+        cwd TEXT NOT NULL
+      );
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY NOT NULL,
+        workspace_id TEXT NOT NULL
+      );
+      CREATE TABLE terminal_runs (
+        id TEXT PRIMARY KEY NOT NULL,
+        session_id TEXT NOT NULL,
+        status TEXT NOT NULL
+      );
+      CREATE TABLE layouts (
+        workspace_id TEXT PRIMARY KEY NOT NULL,
+        layout_json TEXT NOT NULL
+      );
+      CREATE TABLE app_state (
+        id INTEGER PRIMARY KEY,
+        active_workspace_id TEXT
+      );
+    `);
+    seeded
+      .prepare(
+        'INSERT INTO workspaces (id, cwd) VALUES (?, ?)'
+      )
+      .run(workspaceId, directory);
+    seeded
+      .prepare(
+        'INSERT INTO sessions (id, workspace_id) VALUES (?, ?)'
+      )
+      .run(sessionId, workspaceId);
+    seeded
+      .prepare(
+        `INSERT INTO terminal_runs (id, session_id, status)
+         VALUES (?, ?, 'exited')`
+      )
+      .run(runId, sessionId);
+    seeded
+      .prepare(
+        `INSERT INTO layouts (workspace_id, layout_json)
+         VALUES (?, ?)`
+      )
+      .run(workspaceId, layoutJson);
+    seeded
+      .prepare(
+        `INSERT INTO app_state (id, active_workspace_id)
+         VALUES (1, ?)`
+      )
+      .run(workspaceId);
+    seeded.close();
+
+    const upgraded = openDatabase(databasePath);
+    const identity = upgraded
+      .prepare(
+        `SELECT
+           w.id AS workspace_id,
+           s.id AS session_id,
+           r.id AS run_id,
+           l.layout_json,
+           a.active_workspace_id
+         FROM workspaces w
+         JOIN sessions s ON s.workspace_id = w.id
+         JOIN terminal_runs r ON r.session_id = s.id
+         JOIN layouts l ON l.workspace_id = w.id
+         JOIN app_state a ON a.id = 1`
+      )
+      .get() as {
+      workspace_id: string;
+      session_id: string;
+      run_id: string;
+      layout_json: string;
+      active_workspace_id: string;
+    };
+    const version = upgraded
+      .prepare(
+        'SELECT MAX(version) AS version FROM schema_migrations'
+      )
+      .get() as { version: number };
+    upgraded.close();
+
+    expect(version.version).toBe(4);
+    expect(identity).toEqual({
+      workspace_id: workspaceId,
+      session_id: sessionId,
+      run_id: runId,
+      layout_json: layoutJson,
+      active_workspace_id: workspaceId
+    });
+  });
+
+  test('migration 4 rolls back atomically without deleting schema-v3 data', () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'wayterminal-prompt-rollback-')
+    );
+    temporaryDirectories.push(directory);
+    const databasePath = path.join(directory, 'wayterminal.sqlite');
+    const seeded = new Database(databasePath);
+    seeded.exec(`
+      CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY NOT NULL,
+        applied_at TEXT NOT NULL
+      );
+      INSERT INTO schema_migrations (version, applied_at)
+      VALUES (3, '2026-07-25T00:00:00.000Z');
+      CREATE TABLE sessions (id TEXT PRIMARY KEY NOT NULL);
+      CREATE TABLE terminal_runs (
+        id TEXT PRIMARY KEY NOT NULL,
+        session_id TEXT NOT NULL
+      );
+      CREATE TABLE prompt_drafts (marker TEXT NOT NULL);
+      INSERT INTO prompt_drafts (marker) VALUES ('preserve-me');
+    `);
+    seeded.close();
+
+    expect(() => openDatabase(databasePath)).toThrow(
+      expect.objectContaining({
+        name: 'DatabaseError',
+        code: 'MIGRATION_FAILED'
+      })
+    );
+
+    const inspected = new Database(databasePath, {
+      readonly: true
+    });
+    const version = inspected
+      .prepare(
+        'SELECT MAX(version) AS version FROM schema_migrations'
+      )
+      .get() as { version: number };
+    const marker = inspected
+      .prepare('SELECT marker FROM prompt_drafts')
+      .get() as { marker: string };
+    const historyTable = inspected
+      .prepare(
+        `SELECT COUNT(*) AS count
+         FROM sqlite_master
+         WHERE type = 'table' AND name = 'prompt_history'`
+      )
+      .get() as { count: number };
+    inspected.close();
+
+    expect(version.version).toBe(3);
+    expect(marker.marker).toBe('preserve-me');
+    expect(historyTable.count).toBe(0);
+  });
+
   test('migration 2 deterministically seeds one layout when earliest Session timestamps tie', () => {
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), 'wayterminal-migration-')
@@ -124,7 +331,7 @@ describe('persistence database', () => {
       .get() as { active_workspace_id: string };
     upgraded.close();
 
-    expect(version.version).toBe(3);
+    expect(version.version).toBe(4);
     expect(layoutCount.count).toBe(1);
     expect(JSON.parse(layout.layout_json)).toEqual({
       root: { type: 'pane', sessionId },

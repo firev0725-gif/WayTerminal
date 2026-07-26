@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import {
-  createWriteStream,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   rmSync,
   writeFileSync
@@ -59,6 +60,11 @@ const ansiCsiPattern = new RegExp(
   `${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`,
   'gu'
 );
+const ansiOscPattern = new RegExp(
+  `${String.fromCharCode(27)}\\][^${String.fromCharCode(7)}]*` +
+    `(?:${String.fromCharCode(7)}|${String.fromCharCode(27)}\\\\)`,
+  'gu'
+);
 
 for (const directory of [
   validationDirectory,
@@ -79,8 +85,10 @@ const report = {
 };
 let electron;
 let cdp;
+let focusLease;
 const liveSessionIds = new Set();
 let validationError;
+let cwdProbeSequence = 0;
 
 function record(name, evidence) {
   report.checks.push({ name, result: 'pass', evidence });
@@ -135,33 +143,33 @@ async function getFreePort() {
 
 async function launchElectron(label) {
   const port = await getFreePort();
-  const stdout = createWriteStream(
+  const stdoutFd = openSync(
     path.join(validationDirectory, `${label}-stdout.log`),
-    { flags: 'a' }
+    'a'
   );
-  const stderr = createWriteStream(
+  const stderrFd = openSync(
     path.join(validationDirectory, `${label}-stderr.log`),
-    { flags: 'a' }
+    'a'
   );
-  const child = spawn(
-    electronExecutable,
-    [
-      `--remote-debugging-port=${port}`,
-      `--user-data-dir=${userDataDirectory}`,
-      ...applicationArguments
-    ],
-    {
-      cwd: launchWorkingDirectory,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe']
-    }
-  );
-  child.stdout.pipe(stdout);
-  child.stderr.pipe(stderr);
-  child.once('exit', () => {
-    stdout.end();
-    stderr.end();
-  });
+  let child;
+  try {
+    child = spawn(
+      electronExecutable,
+      [
+        `--remote-debugging-port=${port}`,
+        `--user-data-dir=${userDataDirectory}`,
+        ...applicationArguments
+      ],
+      {
+        cwd: launchWorkingDirectory,
+        windowsHide: true,
+        stdio: ['ignore', stdoutFd, stderrFd]
+      }
+    );
+  } finally {
+    closeSync(stdoutFd);
+    closeSync(stderrFd);
+  }
   const target = await waitFor(
     async () => {
       const response = await fetch(
@@ -189,15 +197,16 @@ async function launchElectron(label) {
   return { child, client, port };
 }
 
-async function verifyPackagedSingleInstance(primary) {
-  assert.notEqual(
-    externalExecutable,
-    undefined,
-    'Packaged single-instance validation requires an external executable'
-  );
+async function focusPrimaryThroughSecondInstance(
+  primary,
+  recordEvidence = false
+) {
   const secondary = spawn(
-    externalExecutable,
-    [`--user-data-dir=${userDataDirectory}`],
+    electronExecutable,
+    [
+      `--user-data-dir=${userDataDirectory}`,
+      ...applicationArguments
+    ],
     {
       cwd: launchWorkingDirectory,
       windowsHide: true,
@@ -232,15 +241,120 @@ async function verifyPackagedSingleInstance(primary) {
       ),
       true
     );
-    record(
-      'single instance per data profile',
-      'secondary process exited cleanly while the primary packaged Renderer remained live'
-    );
+    if (recordEvidence) {
+      record(
+        'single instance per data profile',
+        'secondary process exited cleanly, focused the primary window, and left its Renderer live'
+      );
+    }
   } finally {
     if (secondary.exitCode === null && secondary.signalCode === null) {
       secondary.kill();
     }
   }
+}
+
+function startElectronFocusLease(primary) {
+  releaseElectronFocusLease();
+  focusLease = spawn(
+    'powershell.exe',
+    [
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      [
+        '$shell = New-Object -ComObject WScript.Shell',
+        '$pidToFocus = [int]$env:WAYTERMINAL_VALIDATION_FOCUS_PID',
+        'for ($attempt = 0; $attempt -lt 1200; $attempt += 1) { ' +
+          'if (-not $shell.AppActivate($pidToFocus)) { exit 2 }; ' +
+          'Start-Sleep -Milliseconds 50 }'
+      ].join('; ')
+    ],
+    {
+      env: {
+        ...process.env,
+        WAYTERMINAL_VALIDATION_FOCUS_PID: String(
+          primary.child.pid
+        )
+      },
+      windowsHide: true,
+      stdio: 'ignore'
+    }
+  );
+}
+
+function releaseElectronFocusLease() {
+  if (
+    focusLease !== undefined &&
+    focusLease.exitCode === null &&
+    focusLease.signalCode === null
+  ) {
+    focusLease.kill();
+  }
+  focusLease = undefined;
+}
+
+async function confirmReadableSession(client, sessionId) {
+  startElectronFocusLease(electron);
+  return await waitFor(
+    async () => {
+      if (
+        focusLease.exitCode !== null ||
+        focusLease.signalCode !== null
+      ) {
+        throw new Error(
+          `Focus lease exited before activating Electron PID ${electron.child.pid}`
+        );
+      }
+      const outcome = await client.evaluate(`
+        (async () => {
+          if (
+            !document.hasFocus() ||
+            document.visibilityState !== 'visible'
+          ) {
+            return { stage: 'focus-pending' };
+          }
+          const selected =
+            await window.wayterminal.layout.setActive(
+              ${JSON.stringify({ sessionId })}
+            );
+          if (!selected.ok) {
+            return {
+              stage: 'layout-failed',
+              error: selected.error
+            };
+          }
+          const marked =
+            await window.wayterminal.interaction.markRead(
+              ${JSON.stringify({ sessionId })}
+            );
+          return { stage: 'mark-read', result: marked };
+        })()
+      `);
+      if (outcome.stage === 'focus-pending') {
+        return null;
+      }
+      if (outcome.stage === 'layout-failed') {
+        throw new Error(
+          `layout.setActive failed: ${JSON.stringify(outcome.error)}`
+        );
+      }
+      if (outcome.result.ok) {
+        return outcome.result.value ?? true;
+      }
+      if (
+        outcome.result.error.code === 'SESSION_NOT_READABLE'
+      ) {
+        return null;
+      }
+      throw new Error(
+        `interaction.markRead failed: ${JSON.stringify(outcome.result.error)}`
+      );
+    },
+    `Main-confirmed readable Session ${sessionId}`,
+    5_000
+  );
 }
 
 async function waitForChildExit(child, label, timeoutMs) {
@@ -383,6 +497,123 @@ async function openWorkspaceInUi(client, workspaceId) {
     `Workspace UI switch to ${workspaceId}`
   );
   return await bootstrap(client);
+}
+
+async function selectReadableSessionInUi(client, sessionId) {
+  await client.send('Page.bringToFront');
+  const snapshot = await bootstrap(client);
+  const sessions = snapshot.activeWorkspace?.sessions ?? [];
+  const index = sessions.findIndex(
+    (item) => item.session.id === sessionId
+  );
+  assert.notEqual(
+    index,
+    -1,
+    `Session ${sessionId} is not listed in the Active Workspace`
+  );
+  await client.evaluate(`window.focus(); true`);
+  await client.evaluate(`
+    (() => {
+      const rows = [
+        ...document.querySelectorAll('.session-row')
+      ];
+      const row = rows[${index}];
+      const button = row?.querySelector('.session-row-main');
+      if (!(button instanceof HTMLButtonElement)) {
+        throw new Error(
+          ${JSON.stringify(`Session row ${index} is missing its activation button`)}
+        );
+      }
+      button.click();
+      return true;
+    })()
+  `);
+  await waitFor(
+    async () => {
+      const current = await bootstrap(client);
+      const activeInMain =
+        current.activeWorkspace?.layout?.activeSessionId ===
+        sessionId;
+      const activeInRenderer = await client.evaluate(`
+        (() => {
+          const rows = [
+            ...document.querySelectorAll('.session-row')
+          ];
+          return rows[${index}]?.classList.contains('active') === true &&
+            document.visibilityState === 'visible';
+        })()
+      `);
+      return activeInMain && activeInRenderer ? true : null;
+    },
+    `rendered Active Pane for Session ${sessionId}`,
+    20_000
+  );
+  await confirmReadableSession(client, sessionId);
+}
+
+async function setPromptDraftInUi(client, content) {
+  await waitFor(
+    async () =>
+      (await client.evaluate(`
+        (() => {
+          const input = document.querySelector(
+            '#prompt-composer-input'
+          );
+          return input instanceof HTMLTextAreaElement &&
+            !input.disabled;
+        })()
+      `)) === true,
+    'Prompt Composer readiness'
+  );
+  await client.evaluate(`
+    (() => {
+      const input = document.querySelector(
+        '#prompt-composer-input'
+      );
+      if (!(input instanceof HTMLTextAreaElement)) {
+        throw new Error('Prompt Composer textarea is missing');
+      }
+      input.value = ${JSON.stringify(content)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()
+  `);
+  await waitFor(
+    async () =>
+      (await client.evaluate(`
+        document.querySelector('#prompt-composer-input')?.value
+      `)) === content,
+    'Prompt Composer draft update'
+  );
+}
+
+async function waitForPromptDraftInUi(client, expected) {
+  await waitFor(
+    async () =>
+      (await client.evaluate(`
+        (() => {
+          const input = document.querySelector(
+            '#prompt-composer-input'
+          );
+          return input instanceof HTMLTextAreaElement &&
+            !input.disabled &&
+            input.value === ${JSON.stringify(expected)};
+        })()
+      `)) === true,
+    'Prompt Composer draft hydration',
+    20_000
+  );
+}
+
+async function loadPrompt(client, sessionId) {
+  return expectOk(
+    await client.evaluate(`
+      window.wayterminal.prompt.load(
+        ${JSON.stringify({ sessionId })}
+      )
+    `),
+    `prompt.load(${sessionId})`
+  );
 }
 
 async function clickButton(client, text, selector = 'button') {
@@ -676,8 +907,9 @@ async function stopSession(client, sessionId) {
 
 async function assertRunCwd(client, live, expectedRoot, marker) {
   await client.evaluate('window.__wp45DataEvents = []');
-  const prefix = `__WAYTERMINAL_${marker}_CWD__=`;
-  const suffix = '=__WAYTERMINAL_CWD_END__';
+  const probeToken = (++cwdProbeSequence).toString(36);
+  const prefix = `__WT${probeToken}=`;
+  const suffix = '=WT__';
   const command =
     `Write-Output ('${prefix}' + (Get-Location).Path + ` +
     `'${suffix}')\r`;
@@ -690,7 +922,165 @@ async function assertRunCwd(client, live, expectedRoot, marker) {
     `),
     `terminal.write(${marker})`
   );
-  const actualCwd = await waitFor(
+  let actualCwd;
+  try {
+    actualCwd = await waitFor(
+      async () => {
+        const events = await client.evaluate(
+          'window.__wp45DataEvents ?? []'
+        );
+        const text = events
+          .filter((event) => event.runId === live.run.id)
+          .map((event) => event.data)
+          .join('');
+        return (
+          collectDelimitedCandidates(text, prefix, suffix).find(
+            (candidate) => path.win32.isAbsolute(candidate)
+          ) ?? null
+        );
+      },
+      `${marker} output`,
+      20_000
+    );
+  } catch (cause) {
+    const events = await client.evaluate(
+      'window.__wp45DataEvents ?? []'
+    );
+    const matchingEvents = events.filter(
+      (event) => event.runId === live.run.id
+    );
+    const text = matchingEvents
+      .map((event) => event.data)
+      .join('');
+    const prefixIndex = text.indexOf(prefix);
+    const suffixIndex =
+      prefixIndex === -1
+        ? -1
+        : text.indexOf(suffix, prefixIndex + prefix.length);
+    const delimitedValue =
+      prefixIndex === -1 || suffixIndex === -1
+        ? null
+        : text.slice(
+            prefixIndex + prefix.length,
+            suffixIndex
+          );
+    const withoutFormatting =
+      delimitedValue === null
+        ? null
+        : delimitedValue
+            .replaceAll(ansiCsiPattern, '')
+            .replaceAll(/\r\n|\n|\r/gu, '')
+            .trim();
+    const diagnostics = {
+      matchingEventCount: matchingEvents.length,
+      receivedByteLength: Buffer.byteLength(text, 'utf8'),
+      prefixSeen: prefixIndex !== -1,
+      suffixAfterPrefixSeen: suffixIndex !== -1,
+      lineBreakCountWithinDelimitedValue:
+        delimitedValue?.match(/\r\n|\n|\r/gu)?.length ?? 0,
+      expectedCwdAfterRemovingFormatting:
+        withoutFormatting === null
+          ? false
+          : normalizeWindowsPath(withoutFormatting) ===
+            normalizeWindowsPath(expectedRoot),
+      delimitedCandidateCount: collectDelimitedCandidates(
+        text,
+        prefix,
+        suffix
+      ).length,
+      absolutePathCandidateCount: collectDelimitedCandidates(
+        text,
+        prefix,
+        suffix
+      ).filter((candidate) => path.win32.isAbsolute(candidate))
+        .length,
+      expectedPathCandidateCount: collectDelimitedCandidates(
+        text,
+        prefix,
+        suffix
+      ).filter(
+        (candidate) =>
+          path.win32.isAbsolute(candidate) &&
+          normalizeWindowsPath(candidate) ===
+            normalizeWindowsPath(expectedRoot)
+      ).length,
+      sanitizedAbsolutePathCandidates:
+        collectDelimitedCandidates(text, prefix, suffix)
+          .filter((candidate) => path.win32.isAbsolute(candidate))
+          .map((candidate) =>
+            candidate.replaceAll(
+              validationDirectory,
+              '<validation>'
+            )
+          )
+    };
+    throw new Error(
+      `${marker} output diagnostics: ${JSON.stringify(diagnostics)}`,
+      { cause }
+    );
+  }
+  assert.equal(
+    normalizeWindowsPath(actualCwd),
+    normalizeWindowsPath(expectedRoot),
+    `${marker} reported CWD ${JSON.stringify(actualCwd)}, expected exact Workspace Root ${JSON.stringify(expectedRoot)}`
+  );
+}
+
+async function assertPromptDeliveredOnce(
+  client,
+  live,
+  sessionId,
+  content,
+  expectedOutput,
+  prefix,
+  suffix,
+  logSecret
+) {
+  await client.evaluate('window.__wp45DataEvents = []');
+  await setPromptDraftInUi(client, content);
+  await waitFor(
+    async () =>
+      (await client.evaluate(`
+        (() => {
+          const button = document.querySelector('.prompt-send');
+          return button instanceof HTMLButtonElement &&
+            !button.disabled;
+        })()
+      `)) === true,
+    'enabled Prompt send action',
+    20_000
+  );
+  await confirmReadableSession(client, sessionId);
+  await client.evaluate(`
+    (() => {
+      const button = document.querySelector('.prompt-send');
+      if (!(button instanceof HTMLButtonElement)) {
+        throw new Error('Prompt send button is missing');
+      }
+      button.click();
+      return true;
+    })()
+  `);
+
+  const result = await waitFor(
+    async () => {
+      const snapshot = await loadPrompt(client, sessionId);
+      const entry =
+        snapshot.history.find(
+          (candidate) => candidate.content === content
+        ) ?? null;
+      return snapshot.draft.content === '' && entry !== null
+        ? { snapshot, entry }
+        : null;
+    },
+    'durable Prompt delivery history',
+    20_000
+  );
+  await waitForPromptDraftInUi(client, '');
+  assert.equal(result.entry.sessionId, sessionId);
+  assert.equal(result.entry.runId, live.run.id);
+
+  await waitFor(
     async () => {
       const events = await client.evaluate(
         'window.__wp45DataEvents ?? []'
@@ -699,16 +1089,85 @@ async function assertRunCwd(client, live, expectedRoot, marker) {
         .filter((event) => event.runId === live.run.id)
         .map((event) => event.data)
         .join('');
-      return extractDelimitedLineValue(text, prefix, suffix);
+      return collectDelimitedCandidates(
+        text,
+        prefix,
+        suffix
+      ).includes(expectedOutput)
+        ? true
+        : null;
     },
-    `${marker} output`,
+    'Prompt terminal output',
     20_000
   );
-  assert.equal(
-    normalizeWindowsPath(actualCwd),
-    normalizeWindowsPath(expectedRoot),
-    `${marker} reported CWD ${JSON.stringify(actualCwd)}, expected exact Workspace Root ${JSON.stringify(expectedRoot)}`
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const events = await client.evaluate(
+    'window.__wp45DataEvents ?? []'
   );
+  const terminalText = events
+    .filter((event) => event.runId === live.run.id)
+    .map((event) => event.data)
+    .join('');
+  assert.equal(
+    collectDelimitedCandidates(
+      terminalText,
+      prefix,
+      suffix
+    ).filter((candidate) => candidate === expectedOutput).length,
+    1,
+    'The exact Prompt output was not observed exactly once'
+  );
+
+  await waitFor(
+    () => {
+      const log = readFileSync(
+        path.join(validationDirectory, 'initial-stdout.log'),
+        'utf8'
+      );
+      const phases = [
+        ...log.matchAll(
+          new RegExp(
+            `"phase":"([^"]+)".*?"submissionId":"${result.entry.submissionId}"`,
+            'gu'
+          )
+        )
+      ].map((match) => match[1]);
+      return [
+        'started',
+        'target-verified',
+        'terminal-write',
+        'persistence'
+      ].every((phase) => phases.includes(phase))
+        ? true
+        : null;
+    },
+    'Prompt structured phase logs'
+  );
+  const structuredLog = readFileSync(
+    path.join(validationDirectory, 'initial-stdout.log'),
+    'utf8'
+  );
+  assert.equal(
+    structuredLog.includes(logSecret),
+    false,
+    'Prompt content leaked into structured logs'
+  );
+
+  await client.evaluate(`
+    (() => {
+      const select = document.querySelector(
+        'select[aria-label="Reuse a recent Prompt"]'
+      );
+      if (!(select instanceof HTMLSelectElement)) {
+        throw new Error('Prompt history selector is missing');
+      }
+      select.value = ${JSON.stringify(result.entry.submissionId)};
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()
+  `);
+  await waitForPromptDraftInUi(client, content);
+  return result.entry;
 }
 
 function writeSystemClipboard(text) {
@@ -809,7 +1268,7 @@ async function closeElectron(instance) {
   let closeRequestError;
   if (instance?.client !== undefined) {
     try {
-      await instance.client.evaluate('window.close(); true');
+      await instance.client.send('Browser.close');
     } catch (cause) {
       closeRequestError = cause;
     }
@@ -947,6 +1406,7 @@ function verifyPackagedProcessTreeReleased() {
 
 async function cleanupValidation() {
   const failures = [];
+  releaseElectronFocusLease();
   if (cdp !== undefined) {
     for (const sessionId of [...liveSessionIds]) {
       try {
@@ -1006,16 +1466,30 @@ async function waitFor(
   );
 }
 
-function extractDelimitedLineValue(text, prefix, suffix) {
-  for (const rawLine of text.split(/\r\n|\n|\r/u)) {
-    const line = rawLine
-      .replaceAll(ansiCsiPattern, '')
-      .trim();
-    if (line.startsWith(prefix) && line.endsWith(suffix)) {
-      return line.slice(prefix.length, -suffix.length);
+function collectDelimitedCandidates(text, prefix, suffix) {
+  const candidates = [];
+  let searchFrom = 0;
+  while (searchFrom < text.length) {
+    const prefixIndex = text.indexOf(prefix, searchFrom);
+    if (prefixIndex === -1) {
+      break;
     }
+    const valueStart = prefixIndex + prefix.length;
+    const suffixIndex = text.indexOf(suffix, valueStart);
+    if (suffixIndex === -1) {
+      break;
+    }
+    candidates.push(
+      text
+        .slice(valueStart, suffixIndex)
+        .replaceAll(ansiOscPattern, '')
+        .replaceAll(ansiCsiPattern, '')
+        .replaceAll(/\r\n|\n|\r/gu, '')
+        .trim()
+    );
+    searchFrom = suffixIndex + suffix.length;
   }
-  return null;
+  return candidates;
 }
 
 function normalizeWindowsPath(value) {
@@ -1102,9 +1576,7 @@ try {
   electron = await launchElectron('initial');
   cdp = electron.client;
   await installDataCapture(cdp);
-  if (externalExecutable !== undefined) {
-    await verifyPackagedSingleInstance(electron);
-  }
+  await focusPrimaryThroughSecondInstance(electron, true);
 
   const empty = await bootstrap(cdp);
   assert.deepEqual(empty.workspaces, []);
@@ -1435,8 +1907,218 @@ try {
     'both exact Run IDs/PIDs reattached and accepted input/output'
   );
 
+  await selectReadableSessionInUi(cdp, deploySplitSessionId);
+  const deployReadable = await bootstrap(cdp);
+  assert.equal(
+    deployReadable.interaction.sessions.find(
+      (state) => state.sessionId === deploySplitSessionId
+    )?.unreadOutput,
+    false
+  );
+  const unreadOutputMarker = `__WP5_UNREAD_${stamp}__`;
+  expectOk(
+    await cdp.evaluate(`
+      window.wayterminal.terminal.write(
+        ${JSON.stringify({
+          runId: allInOneAfterReload.run.id,
+          data: `Write-Output '${unreadOutputMarker}'\r`
+        })}
+      )
+    `),
+    'terminal.write(WP5 hidden unread probe)'
+  );
+  await waitFor(
+    async () => {
+      const current = await bootstrap(cdp);
+      return current.interaction.sessions.find(
+        (state) => state.sessionId === allInOneSplitSessionId
+      )?.unreadOutput === true
+        ? true
+        : null;
+    },
+    'hidden Session unread state',
+    20_000
+  );
+  await openWorkspaceInUi(cdp, allInOneId);
+  await selectReadableSessionInUi(
+    cdp,
+    allInOneSplitSessionId
+  );
+  await waitFor(
+    async () => {
+      const current = await bootstrap(cdp);
+      const interaction = current.interaction.sessions.find(
+        (state) => state.sessionId === allInOneSplitSessionId
+      );
+      const activeRow = await cdp.evaluate(`
+        (() => {
+          const row = document.querySelector('.session-row.active');
+          return {
+            hasUnread: row?.querySelector('.unread') !== null,
+            status:
+              row?.querySelector('.session-state code')
+                ?.textContent?.trim() ?? null
+          };
+        })()
+      `);
+      return interaction?.unreadOutput === false &&
+        interaction.hasActiveRun === true &&
+        interaction.latestRun?.status === 'running' &&
+        activeRow.hasUnread === false &&
+        activeRow.status === 'running'
+        ? true
+        : null;
+    },
+    'exact Session unread clear and authoritative Run state',
+    20_000
+  );
+  record(
+    'authoritative unread and Run presentation',
+    'hidden AllInOne output set unread; selecting, rendering, and confirming that exact Session cleared it; its row remained Main-verified running'
+  );
+
+  await openWorkspaceInUi(cdp, deployId);
+  await selectReadableSessionInUi(cdp, deploySplitSessionId);
+  const promptLogSecret = `WP5_LOG_SECRET_${stamp}`;
+  const promptValues = [
+    `${promptLogSecret}-第一行-${'甲乙丙丁戊己庚辛壬癸'.repeat(6)}`,
+    `第二行-${'天地玄黄宇宙洪荒'.repeat(8)}`,
+    `third-line-${'αβγδεζηθ'.repeat(10)}`
+  ];
+  const promptOutputPrefix = '__WTP5=';
+  const promptOutputSuffix = '=WTP5__';
+  const promptOutputSignature = [
+    String(promptValues.length),
+    ...promptValues.map((value) => String(value.length)),
+    promptValues[0][0],
+    promptValues[1][0],
+    promptValues[2].at(-1)
+  ].join(':');
+  const promptContent = [
+    '$wp5Prompt = @(',
+    ...promptValues.map((value) => `  '${value}'`),
+    ')',
+    `Write-Output ('${promptOutputPrefix}' + ` +
+      "$wp5Prompt.Count + ':' + " +
+      "$wp5Prompt[0].Length + ':' + " +
+      "$wp5Prompt[1].Length + ':' + " +
+      "$wp5Prompt[2].Length + ':' + " +
+      "$wp5Prompt[0][0] + ':' + " +
+      "$wp5Prompt[1][0] + ':' + " +
+      `$wp5Prompt[2][-1] + '${promptOutputSuffix}')`
+  ].join('\n');
+  const promptHistoryEntry = await assertPromptDeliveredOnce(
+    cdp,
+    deployAfterReload,
+    deploySplitSessionId,
+    promptContent,
+    promptOutputSignature,
+    promptOutputPrefix,
+    promptOutputSuffix,
+    promptLogSecret
+  );
+  record(
+    'exact multiline Prompt delivery and reusable history',
+    `submission ${promptHistoryEntry.submissionId} reached only Run ${promptHistoryEntry.runId} once; Unicode lines were preserved, history reused the exact content, and structured logs omitted content`
+  );
+
+  const deployDraft =
+    `Deploy draft ${stamp}\n` +
+    'second line remains owned by the Deploy Session';
+  const allInOneDraft =
+    `AllInOne 草稿 ${stamp}\n` +
+    '不会移动到另一个 Workspace 或 Session';
+  await setPromptDraftInUi(cdp, deployDraft);
+  await openWorkspaceInUi(cdp, allInOneId);
+  await selectReadableSessionInUi(
+    cdp,
+    allInOneSplitSessionId
+  );
+  await setPromptDraftInUi(cdp, allInOneDraft);
+  await openWorkspaceInUi(cdp, deployId);
+  await selectReadableSessionInUi(cdp, deploySplitSessionId);
+  await waitForPromptDraftInUi(cdp, deployDraft);
+  await openWorkspaceInUi(cdp, allInOneId);
+  await selectReadableSessionInUi(
+    cdp,
+    allInOneSplitSessionId
+  );
+  await waitForPromptDraftInUi(cdp, allInOneDraft);
+  assert.equal(
+    (await loadPrompt(cdp, deploySplitSessionId)).draft.content,
+    deployDraft
+  );
+  assert.equal(
+    (await loadPrompt(cdp, allInOneSplitSessionId)).draft.content,
+    allInOneDraft
+  );
+  record(
+    'Prompt drafts stay isolated while switching',
+    'exact per-Session drafts round-tripped across both Workspace switches without cross-assignment'
+  );
+
   await stopSession(cdp, deploySplitSessionId);
-  await stopSession(cdp, allInOneSplitSessionId);
+  expectOk(
+    await cdp.evaluate(`
+      window.wayterminal.terminal.write(
+        ${JSON.stringify({
+          runId: allInOneAfterReload.run.id,
+          data: 'exit 7\r'
+        })}
+      )
+    `),
+    'terminal.write(non-zero exit)'
+  );
+  await waitFor(
+    async () => {
+      const current = await bootstrap(cdp);
+      const interaction = current.interaction.sessions.find(
+        (state) => state.sessionId === allInOneSplitSessionId
+      );
+      const visible = await cdp.evaluate(`
+        (() => ({
+          rowStatus:
+            document.querySelector(
+              '.session-row.active .session-state code'
+            )?.textContent?.trim() ?? null,
+          statusLabel:
+            document.querySelector(
+              '.terminal-statusbar .run-state span'
+            )?.textContent?.trim() ?? null
+        }))()
+      `);
+      return !current.liveRuns.some(
+        (item) => item.sessionId === allInOneSplitSessionId
+      ) &&
+        interaction?.latestRun?.status === 'exited' &&
+        interaction.latestRun.exitCode === 7 &&
+        interaction.hasActiveRun === false &&
+        visible.rowStatus === 'exited' &&
+        visible.statusLabel === 'Exited · code 7'
+        ? true
+        : null;
+    },
+    'non-zero Run exit diagnostics',
+    20_000
+  );
+  liveSessionIds.delete(allInOneSplitSessionId);
+  const initialStructuredLog = readFileSync(
+    path.join(validationDirectory, 'initial-stdout.log'),
+    'utf8'
+  );
+  assert.equal(
+    initialStructuredLog.includes(
+      '"component":"notification-service"'
+    ),
+    false,
+    'Run output or exit unexpectedly reached NotificationService'
+  );
+  record(
+    'non-zero exit remains Run diagnostic only',
+    'exit code 7 appeared in authoritative Session and statusbar state; no NotificationService event was produced'
+  );
+  releaseElectronFocusLease();
+
   const persistedWorkspaceStates = new Map();
   for (const workspaceId of [allInOneId, deployId]) {
     const current = await openWorkspaceInUi(cdp, workspaceId);
@@ -1450,6 +2132,16 @@ try {
   const persistedActiveWorkspaceId =
     beforeRestart.activeWorkspace.workspace.id;
   await closeElectron(electron);
+  const databaseBytes = readFileSync(
+    path.join(userDataDirectory, 'wayterminal.sqlite')
+  );
+  assert.equal(
+    databaseBytes.includes(
+      Buffer.from(unreadOutputMarker, 'utf8')
+    ),
+    false,
+    'PTY output content was found in the WayTerminal database'
+  );
   electron = await launchElectron('restart');
   cdp = electron.client;
   await installDataCapture(cdp);
@@ -1479,9 +2171,40 @@ try {
       ),
     true
   );
+  const restartedDeployPrompt = await loadPrompt(
+    cdp,
+    deploySplitSessionId
+  );
+  const restartedAllInOnePrompt = await loadPrompt(
+    cdp,
+    allInOneSplitSessionId
+  );
+  assert.equal(
+    restartedDeployPrompt.draft.content,
+    deployDraft
+  );
+  assert.equal(
+    restartedAllInOnePrompt.draft.content,
+    allInOneDraft
+  );
+  assert.deepEqual(
+    restartedDeployPrompt.history.find(
+      (entry) =>
+        entry.submissionId ===
+        promptHistoryEntry.submissionId
+    ),
+    promptHistoryEntry
+  );
+  await waitForPromptDraftInUi(cdp, deployDraft);
+  await openWorkspaceInUi(cdp, allInOneId);
+  await waitForPromptDraftInUi(cdp, allInOneDraft);
   record(
     'application restart is metadata-only',
-    'catalog, Active Workspace, and both Workspace Session/layout snapshots restored exactly with zero live Runs'
+    'catalog, Active Workspace, and both Workspace Session/layout snapshots restored exactly with zero live Runs; PTY output was absent from SQLite'
+  );
+  record(
+    'Prompt drafts and history survive restart',
+    `both isolated drafts restored; submission ${promptHistoryEntry.submissionId} retained its exact Session/Run correlation`
   );
 
   mkdirSync(missingRoot, { recursive: true });

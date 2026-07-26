@@ -32,7 +32,7 @@ interface ApplicationShutdownCoordinatorOptions {
   closeRunStartGate(): void;
   shutdownAll(reason: ShutdownTrigger): Promise<void>;
   teardown(): Promise<void>;
-  quit(): void;
+  terminate(): void;
   reportFailure(reason: ShutdownTrigger, cause: unknown): void;
   logSink?: StructuredLogSink;
 }
@@ -200,7 +200,7 @@ export class ApplicationShutdownCoordinator {
     this.#blockedPhase = null;
     this.#state = 'complete';
     this.#log('app.shutdown.completed', {});
-    this.#options.quit();
+    this.#options.terminate();
   }
 
   #log(

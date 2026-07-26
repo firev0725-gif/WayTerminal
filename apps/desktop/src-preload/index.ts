@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 import { createInteractionApi } from './interaction-api';
+import { createPromptApi } from './prompt-api';
 import {
   createLayoutApi,
   createSessionApi,
@@ -30,6 +31,7 @@ contextBridge.exposeInMainWorld(
     interaction: Object.freeze(
       createInteractionApi(ipcRendererBoundary)
     ),
+    prompt: Object.freeze(createPromptApi(ipcRendererBoundary)),
     workspace: Object.freeze(createWorkspaceApi(ipcRendererBoundary)),
     session: Object.freeze(createSessionApi(ipcRendererBoundary)),
     layout: Object.freeze(createLayoutApi(ipcRendererBoundary)),

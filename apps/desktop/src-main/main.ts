@@ -8,14 +8,19 @@ import {
 
 import { registerTerminalIpcHandlers } from './ipc/terminal-ipc';
 import { registerInteractionIpcHandlers } from './ipc/interaction-ipc';
+import { registerPromptIpcHandlers } from './ipc/prompt-ipc';
 import { registerUiIpcHandlers } from './ipc/ui-ipc';
 import { registerWorkspaceSessionIpcHandlers } from './ipc/workspace-session-ipc';
-import { SessionInteractionModel } from './interaction/session-interaction-model';
+import {
+  SessionInteractionModel,
+  SessionInteractionModelError
+} from './interaction/session-interaction-model';
 import {
   configureApplicationProfile,
   type ApplicationProfile,
   WAYTERMINAL_APP_ID
 } from './lifecycle/application-profile';
+import { terminateApplication } from './lifecycle/application-termination';
 import { reportPersistenceStartupFailure } from './lifecycle/persistence-startup-failure';
 import {
   ApplicationShutdownCoordinator,
@@ -26,6 +31,10 @@ import {
   serializeError
 } from './observability/structured-logger';
 import { PersistenceGateway } from './persistence/persistence-gateway';
+import {
+  PromptCoordinator,
+  PromptCoordinatorError
+} from './prompt/prompt-coordinator';
 import { PtyManager } from './pty/pty-manager';
 import { RunOwnershipRegistry } from './runtime/run-ownership';
 import {
@@ -41,7 +50,9 @@ let mainWindow: BrowserWindow | null = null;
 let persistence: PersistenceGateway | null = null;
 let sessionRuntime: SessionRuntime | null = null;
 let interactionModel: SessionInteractionModel | null = null;
+let promptCoordinator: PromptCoordinator | null = null;
 let unregisterInteractionIpc: (() => void) | null = null;
+let unregisterPromptIpc: (() => void) | null = null;
 let unregisterTerminalIpc: (() => void) | null = null;
 let unregisterUiIpc: (() => void) | null = null;
 let unregisterWorkspaceSessionIpc: (() => void) | null = null;
@@ -58,8 +69,8 @@ const shutdownCoordinator = new ApplicationShutdownCoordinator({
   },
   shutdownAll: shutdownPtys,
   teardown: teardownApplication,
-  quit: () => {
-    app.quit();
+  terminate: () => {
+    terminateApplication();
   },
   reportFailure: reportShutdownFailure
 });
@@ -214,13 +225,59 @@ function installApplicationLifecycle(
       },
       consoleStructuredLogSink
     );
+    const activeInteractionModel = interactionModel;
     sessionRuntime = new SessionRuntime(
       persistence,
       ptyManager,
       ownership,
       consoleStructuredLogSink,
-      interactionModel
+      activeInteractionModel
     );
+    promptCoordinator = new PromptCoordinator({
+      persistence,
+      targetVerifier: {
+        assertWritableTarget(input) {
+          try {
+            activeInteractionModel.observe({
+              type: 'prompt-target-check',
+              senderId: input.senderId,
+              sessionId: input.sessionId,
+              runId: input.runId
+            });
+          } catch (cause) {
+            if (cause instanceof SessionInteractionModelError) {
+              throw new PromptCoordinatorError(
+                cause.code,
+                cause.message,
+                { cause }
+              );
+            }
+            throw cause;
+          }
+          const owner = ownership.getByRunId(input.runId);
+          if (
+            owner === undefined ||
+            owner.sessionId !== input.sessionId
+          ) {
+            throw new PromptCoordinatorError(
+              'STALE_RUN',
+              `Run ${input.runId} is not owned by Session ${input.sessionId}`
+            );
+          }
+          if (owner.sender.id !== input.senderId) {
+            throw new PromptCoordinatorError(
+              'SESSION_NOT_READABLE',
+              `Renderer ${input.senderId} does not own Run ${input.runId}`
+            );
+          }
+        }
+      },
+      terminalWriter: {
+        write({ runId, data }) {
+          ptyManager.write(runId, data);
+        }
+      }
+    });
 
     unregisterTerminalIpc = registerTerminalIpcHandlers({
       ipcMain,
@@ -230,14 +287,18 @@ function installApplicationLifecycle(
     });
     unregisterInteractionIpc = registerInteractionIpcHandlers({
       ipcMain,
-      interactionModel
+      interactionModel: activeInteractionModel
+    });
+    unregisterPromptIpc = registerPromptIpcHandlers({
+      ipcMain,
+      coordinator: promptCoordinator
     });
     unregisterWorkspaceSessionIpc =
       registerWorkspaceSessionIpcHandlers({
         ipcMain,
         persistence,
         sessionRuntime,
-        interactionModel,
+        interactionModel: activeInteractionModel,
         directoryPicker: {
           async pickDirectory() {
             const options = {
@@ -269,7 +330,7 @@ function installApplicationLifecycle(
     installWindowCloseGuard(mainWindow);
     installInteractionWindowTracking(
       mainWindow,
-      interactionModel
+      activeInteractionModel
     );
   });
 
@@ -291,6 +352,7 @@ function installApplicationLifecycle(
       shutdownCoordinator.isComplete ||
       (persistence === null &&
         unregisterInteractionIpc === null &&
+        unregisterPromptIpc === null &&
         unregisterTerminalIpc === null &&
         unregisterUiIpc === null &&
         unregisterWorkspaceSessionIpc === null)
@@ -326,6 +388,10 @@ async function teardownApplication(): Promise<void> {
       unregisterInteractionIpc();
       unregisterInteractionIpc = null;
     }
+    if (unregisterPromptIpc !== null) {
+      unregisterPromptIpc();
+      unregisterPromptIpc = null;
+    }
     if (unregisterUiIpc !== null) {
       unregisterUiIpc();
       unregisterUiIpc = null;
@@ -340,6 +406,7 @@ async function teardownApplication(): Promise<void> {
     }
     sessionRuntime = null;
     interactionModel = null;
+    promptCoordinator = null;
     consoleStructuredLogSink.write({
       timestamp: new Date().toISOString(),
       level: 'info',

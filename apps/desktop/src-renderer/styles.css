@@ -820,7 +820,7 @@ p {
 .terminal-pane {
   position: relative;
   display: grid;
-  grid-template-rows: 50px minmax(0, 1fr) 34px;
+  grid-template-rows: 50px minmax(0, 1fr) auto 34px;
   min-width: 0;
   min-height: 0;
   margin: 9px 8px;
@@ -889,6 +889,127 @@ p {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+.prompt-composer {
+  min-width: 0;
+  padding: 8px 10px 9px;
+  border-top: 1px solid var(--border-paper);
+  background: var(--paper);
+}
+
+.prompt-composer-heading,
+.prompt-composer-meta,
+.prompt-composer-body,
+.prompt-progress {
+  display: flex;
+  align-items: center;
+}
+
+.prompt-composer-heading {
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.prompt-composer-heading label {
+  color: var(--text-strong);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.prompt-composer-heading label span {
+  margin-left: 7px;
+  color: var(--muted);
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.prompt-composer-meta {
+  gap: 8px;
+}
+
+.prompt-progress {
+  gap: 5px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.prompt-history {
+  max-width: 220px;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-soft);
+  background: var(--control);
+  font: inherit;
+  font-size: 10px;
+}
+
+.prompt-composer-body {
+  align-items: stretch;
+  gap: 8px;
+}
+
+.prompt-composer textarea {
+  min-width: 0;
+  min-height: 58px;
+  max-height: 180px;
+  flex: 1 1 auto;
+  resize: vertical;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  outline: none;
+  color: var(--text);
+  background: var(--control);
+  font: 12px/1.4 "Cascadia Mono", Consolas, monospace;
+}
+
+.prompt-composer textarea:focus {
+  border-color: var(--focus-border);
+  box-shadow: 0 0 0 2px var(--focus-glow);
+}
+
+.prompt-composer textarea:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.prompt-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 76px;
+  padding: 0 12px;
+  border: 1px solid var(--create-border);
+  border-radius: 5px;
+  color: var(--create-text);
+  background: var(--create-bg);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.prompt-send:hover:not(:disabled) {
+  border-color: var(--create-border-hover);
+  color: var(--create-text-hover);
+  background: var(--create-bg-hover);
+}
+
+.prompt-send:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.prompt-error {
+  margin: 5px 0 0;
+  color: var(--danger);
+  font-size: 10px;
 }
 
 .terminal-empty {

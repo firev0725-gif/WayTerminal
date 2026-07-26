@@ -57,6 +57,12 @@ export type InteractionEvent =
       type: 'mark-read';
       senderId: number;
       sessionId: string;
+    }
+  | {
+      type: 'prompt-target-check';
+      senderId: number;
+      sessionId: string;
+      runId: string;
     };
 
 export class SessionInteractionModelError extends Error {
@@ -141,6 +147,9 @@ export class SessionInteractionModel {
     if (event.type === 'window-readability') {
       this.#windowVisible = event.visible;
       this.#windowFocused = event.focused;
+      if (!event.visible || !event.focused) {
+        this.#readConfirmedSessionId = null;
+      }
       return null;
     }
     if (event.type === 'pane-selection-committed') {
@@ -179,6 +188,10 @@ export class SessionInteractionModel {
     }
     if (event.type === 'mark-read') {
       return this.#markRead(event);
+    }
+    if (event.type === 'prompt-target-check') {
+      this.#assertPromptTarget(event);
+      return null;
     }
 
     const summary = this.persistence
@@ -306,6 +319,62 @@ export class SessionInteractionModel {
       'renderer-mark-read'
     );
     return cloneState(next);
+  }
+
+  #assertPromptTarget(event: {
+    senderId: number;
+    sessionId: string;
+    runId: string;
+  }): void {
+    this.#assertConnectedSender(event.senderId);
+    const state = this.#states.get(event.sessionId);
+    if (state === undefined) {
+      throw new SessionInteractionModelError(
+        'UNKNOWN_SESSION',
+        `Unknown Session ${event.sessionId}`
+      );
+    }
+    if (!this.#isReadable(event.sessionId)) {
+      throw new SessionInteractionModelError(
+        'SESSION_NOT_READABLE',
+        `Session ${event.sessionId} is not readable by Renderer ${event.senderId}`
+      );
+    }
+    const catalog = this.persistence.readCatalogSnapshot();
+    if (
+      catalog.activeWorkspace?.workspace.id !==
+        state.workspaceId ||
+      catalog.activeWorkspace.layout?.activeSessionId !==
+        event.sessionId
+    ) {
+      throw new SessionInteractionModelError(
+        'SESSION_NOT_ACTIVE',
+        `Session ${event.sessionId} is not the persisted Active Pane`
+      );
+    }
+    const summary = this.persistence
+      .listAllSessionSummaries()
+      .find(({ session }) => session.id === event.sessionId);
+    if (
+      summary?.latestRun?.id !== event.runId ||
+      summary.latestRun.status !== 'running'
+    ) {
+      throw new SessionInteractionModelError(
+        'STALE_RUN',
+        `Run ${event.runId} is not the running Run for Session ${event.sessionId}`
+      );
+    }
+    if (
+      !this.runLiveness.isActiveRun({
+        runId: event.runId,
+        sessionId: event.sessionId
+      })
+    ) {
+      throw new SessionInteractionModelError(
+        'STALE_RUN',
+        `Run ${event.runId} is not a verified active Run for Session ${event.sessionId}`
+      );
+    }
   }
 
   #assertConnectedSender(senderId: number): void {

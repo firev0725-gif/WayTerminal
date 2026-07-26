@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** Applied only when schema_migrations has no version 1 row. */
 export const MIGRATION_1_SQL = `
@@ -103,4 +103,27 @@ CREATE TABLE app_state (
   active_workspace_id TEXT,
   FOREIGN KEY (active_workspace_id) REFERENCES workspaces(id)
 );
+`;
+
+/** WP5: durable per-Session Prompt draft and delivered history. */
+export const MIGRATION_4_SQL = `
+CREATE TABLE prompt_drafts (
+  session_id TEXT PRIMARY KEY NOT NULL,
+  content TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
+CREATE TABLE prompt_history (
+  id TEXT PRIMARY KEY NOT NULL,
+  session_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
+  FOREIGN KEY (run_id) REFERENCES terminal_runs(id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_prompt_history_session_created
+  ON prompt_history(session_id, created_at DESC, id DESC);
 `;

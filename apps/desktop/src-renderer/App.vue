@@ -5,6 +5,7 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  watch,
   type Component
 } from 'vue';
 import {
@@ -22,6 +23,7 @@ import {
   PhFolderOpen,
   PhMagnifyingGlass,
   PhMoon,
+  PhPaperPlaneRight,
   PhPlay,
   PhPlus,
   PhRobot,
@@ -40,10 +42,12 @@ import '@xterm/xterm/css/xterm.css';
 import LayoutTreeView from './components/LayoutTreeView.vue';
 import { createAppTheme } from './composables/app-theme';
 import { LayoutRatioPersistence } from './composables/layout-ratio-persistence';
+import { PromptComposerController } from './composables/prompt-composer-controller';
 import { SessionPaneRegistry } from './composables/session-pane-registry';
 import { SessionTerminalIo } from './composables/session-terminal-io';
 import { useSessionInteractionStore } from './stores/session-interaction-store';
 import type { InteractionWorkspaceCatalogSnapshot } from '../src-shared/interaction-contract';
+import type { PromptHistoryEntry } from '../src-shared/prompt-contract';
 import type {
   SessionDto,
   SessionSummaryDto,
@@ -243,6 +247,10 @@ const renameWorkspaceName = ref('');
 const paneTick = ref(0);
 const paneRegistry = new SessionPaneRegistry();
 const interactionStore = useSessionInteractionStore();
+const promptController = new PromptComposerController(
+  window.wayterminal.prompt
+);
+const promptState = promptController.state;
 const terminalIo = new SessionTerminalIo(
   window.wayterminal.terminal,
   paneRegistry,
@@ -344,6 +352,17 @@ const isBusy = computed(() => {
 const canRestart = computed(
   () => !isRunning.value && !isBusy.value
 );
+const canSendPrompt = computed(
+  () =>
+    promptState.value.sessionId === selectedSessionId.value &&
+    promptState.value.draft.trim().length > 0 &&
+    !promptState.value.loading &&
+    !promptState.value.saving &&
+    !promptState.value.sending &&
+    !promptState.value.sendBlocked &&
+    activeInteraction.value?.hasActiveRun === true &&
+    activeInteraction.value.latestRun?.status === 'running'
+);
 const canChangeShell = computed(
   () => !isRunning.value && !isBusy.value
 );
@@ -400,6 +419,14 @@ function paneHasUnread(sessionId: string): boolean {
     interactionStore.bySessionId(sessionId)?.unreadOutput === true
   );
 }
+
+watch(selectedSessionId, (sessionId) => {
+  if (sessionId === null) {
+    void promptController.flush();
+    return;
+  }
+  void promptController.activate(sessionId);
+});
 
 const visibleProjectEntries = computed(() => {
   const query = fileQuery.value.trim().toLocaleLowerCase();
@@ -493,6 +520,7 @@ onBeforeUnmount(() => {
     'visibilitychange',
     onRendererVisibilityChange
   );
+  void promptController.dispose();
   paneRegistry.disposeAll();
 });
 
@@ -1309,6 +1337,11 @@ async function selectSession(sessionId: string): Promise<void> {
     await confirmSelectedPaneReadable();
     return;
   }
+  if (
+    !(await flushPromptBeforeContextChange('switch Session'))
+  ) {
+    return;
+  }
 
   // Optimistic activation so keystrokes cannot race into the previous pane.
   const previousSessionId = selectedSessionId.value;
@@ -1395,6 +1428,9 @@ async function splitActivePane(direction: SplitDirection): Promise<void> {
     });
     return;
   }
+  if (!(await flushPromptBeforeContextChange('split Pane'))) {
+    return;
+  }
 
   const targetSessionId = selectedSessionId.value;
   const index = sessionSummaries.value.length + 1;
@@ -1442,6 +1478,9 @@ async function splitActivePane(direction: SplitDirection): Promise<void> {
 
 async function closeActivePane(): Promise<void> {
   if (selectedSessionId.value === null || workspaceLayout.value === null) {
+    return;
+  }
+  if (!(await flushPromptBeforeContextChange('close Pane'))) {
     return;
   }
   const sessionId = selectedSessionId.value;
@@ -1512,6 +1551,9 @@ function clearRatioPersistTimer(): void {
 async function flushPendingLayoutBeforeWorkspaceChange(
   operation: string
 ): Promise<boolean> {
+  if (!(await flushPromptBeforeContextChange(operation))) {
+    return false;
+  }
   clearRatioPersistTimer();
   const flush = ratioPersistence.flush();
   if (flush === null) {
@@ -1524,6 +1566,33 @@ async function flushPendingLayoutBeforeWorkspaceChange(
     globalError.value = {
       code: 'INTERNAL_ERROR',
       message: `Cannot ${operation} until pending layout persistence succeeds: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    };
+    return false;
+  }
+}
+
+async function flushPromptBeforeContextChange(
+  operation: string
+): Promise<boolean> {
+  try {
+    const saved = await promptController.flush();
+    if (saved) {
+      return true;
+    }
+    const failure = promptState.value.error;
+    globalError.value = {
+      code: failure?.code ?? 'INTERNAL_ERROR',
+      message:
+        failure?.message ??
+        `Cannot ${operation} until the Prompt draft is saved`
+    };
+    return false;
+  } catch (cause) {
+    globalError.value = {
+      code: 'INTERNAL_ERROR',
+      message: `Cannot ${operation} until the Prompt draft is saved: ${
         cause instanceof Error ? cause.message : String(cause)
       }`
     };
@@ -1636,6 +1705,52 @@ async function stopTerminal(): Promise<void> {
       }`
     });
   }
+}
+
+function onPromptInput(event: Event): void {
+  const target = event.target;
+  if (!(target instanceof HTMLTextAreaElement)) {
+    throw new Error(
+      'Prompt input event did not originate from a textarea'
+    );
+  }
+  promptController.updateDraft(target.value);
+}
+
+async function sendPrompt(): Promise<void> {
+  if (!canSendPrompt.value) {
+    return;
+  }
+  const runId = activeInteraction.value?.latestRun?.id;
+  if (runId === undefined) {
+    return;
+  }
+  await promptController.send(runId);
+}
+
+function reusePromptHistory(event: Event): void {
+  const target = event.target;
+  if (!(target instanceof HTMLSelectElement)) {
+    throw new Error(
+      'Prompt history event did not originate from a select'
+    );
+  }
+  if (target.value.length > 0) {
+    promptController.reuseHistory(target.value);
+  }
+  target.value = '';
+}
+
+function promptHistoryLabel(
+  entry: PromptHistoryEntry
+): string {
+  const firstLine = entry.content
+    .split(/\r\n|\r|\n/, 1)[0]!
+    .trim();
+  const compact = firstLine.length > 0 ? firstLine : '(blank line)';
+  return compact.length > 48
+    ? `${compact.slice(0, 48)}…`
+    : compact;
 }
 
 function handleTerminalKeyEvent(
@@ -1766,6 +1881,11 @@ async function createSessionTab(): Promise<void> {
     });
     return;
   }
+  if (
+    !(await flushPromptBeforeContextChange('create Session'))
+  ) {
+    return;
+  }
 
   // Do not stop other Sessions — multiple Runs may stay live.
   const contextSessionId = selectedSessionId.value;
@@ -1828,6 +1948,12 @@ async function closeSessionTab(sessionId: string): Promise<void> {
       message:
         'Stop the session run before closing it. Closing does not stop a live process automatically.'
     });
+    return;
+  }
+  if (
+    sessionId === selectedSessionId.value &&
+    !(await flushPromptBeforeContextChange('close Session'))
+  ) {
     return;
   }
 
@@ -2471,6 +2597,92 @@ function iconForEntry(entry: ProjectEntry): Component {
             </div>
           </div>
         </div>
+
+        <section
+          class="prompt-composer"
+          aria-label="Prompt Composer"
+        >
+          <div class="prompt-composer-heading">
+            <label for="prompt-composer-input">
+              Prompt
+              <span>
+                {{
+                  selectedPersistedSession?.title ??
+                    'No active Session'
+                }}
+              </span>
+            </label>
+            <div class="prompt-composer-meta">
+              <span
+                v-if="promptState.saving || promptState.sending"
+                class="prompt-progress"
+              >
+                <PhSpinnerGap
+                  class="spin"
+                  :size="12"
+                  weight="bold"
+                />
+                {{ promptState.sending ? 'Sending' : 'Saving' }}
+              </span>
+              <select
+                v-if="promptState.history.length > 0"
+                class="prompt-history"
+                aria-label="Reuse a recent Prompt"
+                value=""
+                @change="reusePromptHistory"
+              >
+                <option
+                  value=""
+                  disabled
+                >
+                  Recent prompts
+                </option>
+                <option
+                  v-for="entry in promptState.history"
+                  :key="entry.submissionId"
+                  :value="entry.submissionId"
+                >
+                  {{ promptHistoryLabel(entry) }}
+                </option>
+              </select>
+            </div>
+          </div>
+          <div class="prompt-composer-body">
+            <textarea
+              id="prompt-composer-input"
+              :value="promptState.draft"
+              :disabled="
+                selectedSessionId === null ||
+                  promptState.sessionId !== selectedSessionId ||
+                  promptState.loading ||
+                  promptState.sending
+              "
+              rows="3"
+              placeholder="Write a multiline prompt… Enter adds a line; Ctrl+Enter sends."
+              @input="onPromptInput"
+              @keydown.ctrl.enter.prevent="sendPrompt"
+            />
+            <button
+              class="prompt-send"
+              type="button"
+              :disabled="!canSendPrompt"
+              @click="sendPrompt"
+            >
+              <PhPaperPlaneRight
+                :size="15"
+                weight="fill"
+              />
+              Send
+            </button>
+          </div>
+          <p
+            v-if="promptState.error"
+            class="prompt-error"
+            role="alert"
+          >
+            {{ promptState.error.message }}
+          </p>
+        </section>
 
         <footer class="terminal-statusbar">
           <div
