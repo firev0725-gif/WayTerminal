@@ -1,6 +1,6 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0–WP4.5、Preview Distribution 与主题系统已完成、验证并合入本地 `main`；WP5 TDD 接缝已确认，Application Shutdown 与 Main-authoritative Run/unread interaction state 子里程碑已实现并通过当前自动化门禁，Composer、通知与 Electron 验收仍在实施
+状态：WP0–WP4.5、Preview Distribution 与主题系统已完成、验证并合入本地 `main`；WP5 已在 `feat/wp5-interaction-state` 实现并通过自动化、源码 Electron、`win-unpacked` 与已安装 Preview 门禁；下一阶段 WP6 尚未开始
 更新日期：2026-07-26
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
@@ -9,13 +9,13 @@
 
 - 工作目录：`D:\Work\WayTerminal`
 - 远端目标：`git@github.com:firev0725-gif/WayTerminal.git`
-- 本地 `main` 已在 `a40606b` 包含 WP1–WP4.5、Preview Distribution 与主题系统；`origin/main` 仍在 `6f17dcd`，后续 push、PR 或安装包发布仍需当次明确授权
+- 本地 `main` 已在 `e7afb9f` 包含 WP1–WP4.5、Preview Distribution 与主题系统；`origin/main` 仍在 `6f17dcd`，后续 push、PR 或安装包发布仍需当次明确授权
 - WP2 已在 `feat/wp2-shell-profiles` 完成并验证；设计见 `docs/design/2026-07-24-wp2-shell-profiles-design.md`；证据见 `docs/implementation/wp2-validation.md`
 - WP3 已完成并验证；设计见 `docs/design/2026-07-24-wp3-session-persistence-design.md`；证据见 `docs/implementation/wp3-validation.md`
 - WP4 已完成、review hardening 并验证；证据见 `docs/implementation/wp4-validation.md`（分支 `feat/wp4-split-layout`）
 - WP4.5 Multi-Workspace 已合入 `main` 并完成自动化与隔离真实 Electron 双 Workspace 验收；证据见 `docs/implementation/wp45-validation.md`，设计见 `docs/design/2026-07-25-wp45-multi-workspace-design.md`，决策见 ADR-0010
 - `feat/preview-packaging` 完成的 Windows x64 Preview Distribution 与 light/dark 主题系统已在 `a40606b` 合入本地 `main`：隔离数据 Profile、单实例、官方原生预构建校验、ASAR、`win-unpacked`、NSIS 安装器、事务化原生/Renderer 主题同步，以及可机器检索的清理和产物锁失败；证据见 `docs/implementation/preview-packaging-validation.md`，决策见 ADR-0011。它不关闭 WP11
-- `feat/wp5-interaction-state` 已从本地 `main` 创建；设计见 `docs/design/2026-07-26-wp5-interaction-state-design.md`。在用户确认文档列出的 TDD 接缝前不得写实现测试
+- `feat/wp5-interaction-state` 已从本地 `main` 创建并完成 WP5 实现与验证；设计见 `docs/design/2026-07-26-wp5-interaction-state-design.md`，证据见 `docs/implementation/wp5-validation.md`
 - `apps/desktop` 已包含持久 Workspace / Session / Run、Session-owned PTY 生命周期与 OTTY 三栏 UI；文件侧栏仍是无 filesystem provider 的本地脚手架
 - 当前没有 `.codegraph`
 - 已建立 pnpm workspace、锁文件、Electron/Vue/TypeScript 构建和测试入口
@@ -33,7 +33,8 @@
 5. 与当前 Work Package 相关的 `docs/adr/*.md`
 6. 执行 WP4.5 前阅读 `docs/design/2026-07-25-wp45-multi-workspace-design.md` 和 ADR-0010
 7. 修改 Preview 打包或数据 Profile 前阅读 ADR-0011 和 `docs/implementation/preview-packaging-validation.md`
-8. 开始 Agent Adapter 前阅读 `docs/research/agent-status-integration-survey.md`
+8. 修改 WP5 交互状态层前阅读 `docs/design/2026-07-26-wp5-interaction-state-design.md` 和 `docs/implementation/wp5-validation.md`
+9. 开始 Agent Adapter 前阅读 `docs/research/agent-status-integration-survey.md`
 
 如果实现需要改变已经锁定的产品或架构方向，先停止编码，更新实施方案、`CONTEXT.md`、`AGENTS.md` 和相应 ADR，再继续。
 
@@ -340,7 +341,7 @@ pnpm build
 
 设计：[`2026-07-26-wp5-interaction-state-design.md`](../design/2026-07-26-wp5-interaction-state-design.md)
 
-状态：实施中。TDD 接缝已确认；Application Shutdown 已完成 Run-start gate、全局 Run 对账、事务化 `stopping`、并行 Ctrl+C、共享截止时间、Windows 进程树捕获/强制终止/残留 PID 验证、可重试失败与 fallible teardown。Main-owned revisioned Run/unread state、严格 readable-pane 确认、Typed IPC/Preload 与 Pinia Renderer store 已通过 203 项测试及 lint、typecheck、生产构建；Composer、通知和 Electron 可见验收仍待完成。
+状态：2026-07-26 已在 `feat/wp5-interaction-state` 实现并验证。Application Shutdown 具备 Run-start gate、in-flight `starting` Run drain、全局 Run 对账、统一 `app-shutdown` 停止原因、并行 Ctrl+C、共享截止时间、Windows 进程树捕获/强制终止/残留 PID 验证、跨失败阶段保留的进程树重试状态、逐阶段可观测 fallible teardown 与仅在完成态调用的显式 Main 终止边界。Main-owned revisioned Run/unread state、严格 readable-pane 确认、交互状态失败的可见 Renderer 通知、migration 4、Typed IPC/Preload、Pinia store、每 Session Prompt Draft/History、精确单次交付和无 PTY producer 的 Main-only NotificationService 均已完成。门禁为 240 项测试、lint、typecheck、生产构建，以及源码、`win-unpacked`、已安装 Preview 各 19 项 Electron 检查；证据见 [`wp5-validation.md`](wp5-validation.md)。
 
 范围：
 
@@ -352,11 +353,13 @@ pnpm build
 
 验收：
 
-- 长 Prompt 完整发送到唯一激活 Pane
-- 非零退出码只显示为 Run 诊断
-- PTY 输出、静默或退出不生成 Agent 完成通知
-- 有活跃 Run 时关闭窗口必须确认
-- 清理失败中止正常退出并显示、记录仍存活 PID
+- 长 Unicode 多行 Prompt 只发送到唯一可读 Active Pane 一次；原文进入相关 Run 的历史且可复用
+- Draft 在 Session / Workspace 切换和应用重启后保持隔离；保存失败阻止上下文切换
+- 隐藏 Session 输出置 unread，精确选择并渲染后清除；PTY 内容不进入 SQLite
+- 非零退出码只显示为 Run 诊断；PTY 输出、静默或退出不生成 Agent 完成通知
+- 可信结构化通知去重并把点击路由到精确 Workspace / Session；首个 Adapter 前没有生产 producer
+- 有活跃 Run 时关闭窗口必须确认；一个共享期限覆盖全部 Run
+- 残留 PID 或 teardown / SQLite 失败中止正常退出并显示、记录精确阶段，显式重试后才能完成
 
 ## 12. Work Package 6：Adapter 基础设施
 

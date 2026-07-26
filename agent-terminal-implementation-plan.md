@@ -4,7 +4,7 @@
 >
 > 执行模型从 [`docs/implementation/execution-roadmap.md`](docs/implementation/execution-roadmap.md) 开始；本文保存完整设计依据。
 
-实施状态（2026-07-26）：WP0–WP4.5、Windows x64 Preview Distribution 与主题系统已完成、验证并合入本地 `main`；验收证据见 [`wp45-validation.md`](docs/implementation/wp45-validation.md) 和 [`preview-packaging-validation.md`](docs/implementation/preview-packaging-validation.md)，Preview 门禁不等于完成最终 WP11。WP5 已在 `feat/wp5-interaction-state` 完成设计并确认 TDD 接缝，见 [`2026-07-26-wp5-interaction-state-design.md`](docs/design/2026-07-26-wp5-interaction-state-design.md)；Application Shutdown 与 Main-authoritative Run/unread interaction state 两个子里程碑已实现并通过当前自动化门禁，Composer、通知、真实 Electron 验收与 Preview 证据刷新仍在实施。IDEA 风格 Git 工作台是可选后续，不阻塞 V1。
+实施状态（2026-07-26）：WP0–WP4.5、Windows x64 Preview Distribution 与主题系统已完成、验证并合入本地 `main`；验收证据见 [`wp45-validation.md`](docs/implementation/wp45-validation.md) 和 [`preview-packaging-validation.md`](docs/implementation/preview-packaging-validation.md)，Preview 门禁不等于完成最终 WP11。WP5 已在 `feat/wp5-interaction-state` 实现并通过 240 项测试、lint、typecheck、生产构建，以及源码、`win-unpacked`、已安装 Preview 各 19 项 Electron 检查；设计见 [`2026-07-26-wp5-interaction-state-design.md`](docs/design/2026-07-26-wp5-interaction-state-design.md)，证据见 [`wp5-validation.md`](docs/implementation/wp5-validation.md)。WP6 Agent Adapter 基础设施尚未开始。IDEA 风格 Git 工作台是可选后续，不阻塞 V1。
 
 ---
 
@@ -1048,15 +1048,17 @@ grok --plugin-dir <wayterminal-grok-observer-plugin>
 发送逻辑：
 
 ```ts
-function sendPrompt(sessionId: string, prompt: string): void {
-  if (!prompt.trim()) {
-    return;
-  }
-
-  const terminalInput = prompt.replace(/\r?\n/g, '\r') + '\r';
-
-  window.terminalApi.write(sessionId, terminalInput);
-}
+PromptComposerController.send(expectedRunId)
+  → prompt:send({
+      submissionId,
+      sessionId,
+      runId: expectedRunId,
+      content
+    })
+  → Main 验证 connected Renderer、可见聚焦窗口、
+    persisted Active Pane、Run ownership 和 PtyManager liveness
+  → 一次 PTY write
+  → append Prompt History + delete Prompt Draft（同一事务）
 ```
 
 注意：
@@ -1064,8 +1066,12 @@ function sendPrompt(sessionId: string, prompt: string): void {
 - 不要第一版就广播到多个 Agent
 - 不要做 Agent 自动路由
 - 不要自动修改用户 Prompt
-- 不要自动执行危险命令
-- 当前 Pane 必须明确可见
+- Renderer 不得绕过 Prompt IPC 直接调用 terminal write
+- 当前 Pane 必须是 Main 确认可读的精确 Active Pane
+- Submission ID 在历史成功落库后提供幂等性；不确定交付不得自动重试
+- PTY 已写入但历史事务失败时显示 `delivery=delivered`，不得再次发送
+- Draft 保存按 Session 串行、debounce，并在 Session / Workspace / Pane 上下文变化前 flush
+- 结构化日志只记录 ID、UTF-8 byte length、line count、phase 和 duration，不记录 Prompt 内容
 
 后续功能：
 
@@ -1154,16 +1160,27 @@ CREATE TABLE layouts (
   updated_at TEXT NOT NULL
 );
 
-CREATE TABLE prompt_history (
-  id TEXT PRIMARY KEY,
-  workspace_id TEXT,
-  session_id TEXT,
+CREATE TABLE prompt_drafts (
+  session_id TEXT PRIMARY KEY NOT NULL,
   content TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
+CREATE TABLE prompt_history (
+  id TEXT PRIMARY KEY NOT NULL,
+  session_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
+  FOREIGN KEY (run_id) REFERENCES terminal_runs(id) ON DELETE CASCADE
 );
 ```
 
 WP4.5 使用 schema migration 3 新增 `root_path_key` 和 `app_state`。规范化路径键由 Main 中唯一的 Windows 路径规范化实现生成并在迁移事务内回填；运行时不得在 Active Workspace 丢失时重新选择“最早 Workspace”来隐藏损坏。
+
+WP5 使用 schema migration 4 事务化新增 `prompt_drafts` 和与原始 Run 相关的 `prompt_history`。Migration 失败必须完整回滚并保留 schema-v3 身份；Session 关闭通过外键级联删除两类 Prompt 数据。Unread 和 PTY 输出不持久化。
 
 ---
 
@@ -1235,14 +1252,17 @@ tmux attach/create
 
 V1 不提供系统托盘或后台守护进程。窗口关闭就是应用退出：
 
-- 没有活跃 Run 时直接退出
+- 没有活跃 Run 时不显示确认，但仍先执行 fallible application teardown
 - 存在活跃 Run 时拦截关闭，显示数量，并只提供“取消”和“停止全部并退出”
-- 用户确认后禁止创建新 Run，把全部活跃 Run 标记为 `stopping`，并行发送优雅中断
+- 用户确认后禁止创建新 Run，等待已经进入 `starting` 的 Run 完成或失败，再完成 persistence / ownership / PtyManager 对账
+- 把全部活跃 Run（包括此前已 `stopping` 的 Run）的停止原因统一改记为 `app-shutdown`，并行发送优雅中断
 - 在统一的有限清理期限内保持 Agent Observation Bridge 可用，以接收最终结构化事件
 - 期限到达后终止每个 PTY 的完整 Windows 进程树，不能只杀顶层 Shell
-- 进程确认退出后再 dispose Adapter、撤销旁路令牌并关闭数据库
+- 进程确认退出后再 dispose Adapter、撤销旁路令牌、撤销 IPC 并关闭数据库
+- 只有协调器到达完成态后，才通过显式 Main 进程终止边界退出；`app.quit()` / `app.exit()` 不拥有 fallible cleanup
 - 记录每个 Run 的停止原因 `app-shutdown`、各清理阶段耗时、最终退出信息和强制终止结果
 - 任一进程树确认清理失败时中止正常退出，显示仍存活的 PID 和可重试错误；不得静默留下进程
+- Persistence 初始化失败发生在普通运行期资源成立前；报告并关闭部分数据库资源后直接使用 fatal-startup 终止边界，不进入 SessionRuntime 协调器
 
 Grok Conversation ID 属于持久 Session，不随 Run 停止而删除；下次用户可显式精确恢复。
 
@@ -1427,6 +1447,8 @@ Ctrl+C
 
 ## 阶段 4：Run State、未读与通知基础
 
+状态：WP5 已实现并验证。NotificationService 当前只有可信结构化意图入口和精确点击路由，没有生产 producer；第一个 Adapter 才补真实事件到 OS 的端到端证据。
+
 任务：
 
 - 实现 `starting / running / stopping / exited / failed / interrupted` Run State
@@ -1461,6 +1483,8 @@ PTY 创建失败                    Run State = failed
 ---
 
 ## 阶段 5：Prompt Composer
+
+状态：WP5 已实现并验证，包括 migration 4、每 Session Draft、相关 Run History、上下文切换前 flush、精确 Active Pane 发送和 typed uncertain-delivery handling。
 
 任务：
 

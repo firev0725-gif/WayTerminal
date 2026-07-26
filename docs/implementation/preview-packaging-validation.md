@@ -2,8 +2,10 @@
 
 Date: 2026-07-26
 Source branch: `feat/preview-packaging`
-Merged to local `main`: `a40606b`
+Implementation merged to local `main`: `a40606b`
+Evidence closeout on local `main`: `e7afb9f`
 Architecture: ADR-0011
+WP5 artifact refresh: `feat/wp5-interaction-state`, 2026-07-26
 
 ## Scope
 
@@ -82,7 +84,7 @@ Results:
 
 - lint — pass
 - typecheck — pass
-- tests — 164/164, 24 files
+- tests — 240/240, 36 files
 - Electron Vite production build — pass
 - vendor native prebuild verification — 4/4
 - Windows x64 `win-unpacked` — pass
@@ -101,7 +103,7 @@ preflight succeeds.
 `win-unpacked\WayTerminal.exe` with a disposable explicit user-data
 directory and drives the production Renderer and Preload through local CDP.
 
-Checks — 14/14 pass:
+Checks — 19/19 pass:
 
 1. second process exits while the primary instance remains live
 2. fresh database creates no Workspace, Run, or PTY
@@ -115,8 +117,15 @@ Checks — 14/14 pass:
 10. rename preserves owned state and live Run identity
 11. switching Workspaces preserves both exact Runs and PIDs
 12. Renderer reload reattaches both Workspaces' live Runs
-13. application restart restores metadata only
-14. unavailable Root remains visible and fails mutations explicitly
+13. hidden output sets Main-authoritative unread and exact selection clears it
+14. one long Unicode multiline Prompt reaches only the exact Run once and its
+    correlated history is reusable
+15. per-Session Prompt drafts stay isolated across Workspace switches
+16. non-zero exit remains Run diagnostic data and produces no notification
+17. application restart restores metadata only and PTY output is absent from
+    SQLite
+18. both Prompt drafts and exact Session/Run-correlated history survive restart
+19. unavailable Root remains visible and fails mutations explicitly
 
 The clipboard regression writes unique Unicode text to the real system
 clipboard, focuses xterm's helper textarea, dispatches each supported paste
@@ -134,7 +143,7 @@ Windows title bar overlay tracks the Renderer theme.
 Final report:
 
 ```text
-C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-package-validation-20260726151841\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-package-validation-20260726182118\report.json
 ```
 
 ## Disposable install and uninstall
@@ -143,22 +152,23 @@ C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-package-validation-2026072
 
 1. installs the NSIS artifact silently for the current user into a new
    directory under `%TEMP%`;
-2. runs the same 14-check packaged Electron matrix against the installed
+2. runs the same 19-check packaged Electron matrix against the installed
    `WayTerminal.exe`;
 3. verifies that no process at the exact installed executable path remains;
 4. silently uninstalls it and verifies the installed executable is removed.
 
 The review-hardened installer validation passed all three outer checks
-against the refreshed artifact; the outer report records the matching
+against the WP5-refreshed artifact; the outer report records the matching
 SHA-256
-`83c344c8271b09e80ac0e2df1bc6bd111a6c599d07dbaa31618d6c44676697e9`.
-The installed application passed the same 14-check Electron matrix,
-including the exact-once Ctrl+V and Shift+Insert clipboard paste regression
-and the transactional theme-toggle regression:
+`c0a66937df745055577358818cbb5b668713dae059968c9390e015224da245fb`.
+The installed application passed the same 19-check Electron matrix,
+including the exact-once clipboard and transactional theme regressions,
+Main-authoritative unread/Run presentation, exact Prompt delivery, durable
+draft/history restoration, and the non-notifying exit-code regression:
 
 ```text
-C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installed-validation-20260726152025\report.json
-C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installer-validation-opMKYN\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installed-validation-20260726182224\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installer-validation-I57HQp\report.json
 ```
 
 The validation process sets the Windows clipboard directly instead of
@@ -202,8 +212,8 @@ C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installer-validation-upjap
 
 ```text
 D:\Work\WayTerminal\release\preview\WayTerminal-0.1.0-preview.1-x64-setup.exe
-size: 116907049 bytes (111.49 MiB)
-SHA-256: 83C344C8271B09E80AC0E2DF1BC6BD111A6C599D07DBAA31618D6C44676697E9
+size: 116936168 bytes (111.52 MiB)
+SHA-256: C0A66937DF745055577358818CBB5B668713DAE059968C9390E015224DA245FB
 Authenticode: NotSigned
 ```
 

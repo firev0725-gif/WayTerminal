@@ -2,7 +2,8 @@
 
 Date: 2026-07-26
 
-Status: accepted — TDD seams confirmed; implementation in progress
+Status: implemented and validated — evidence in
+`docs/implementation/wp5-validation.md`
 
 Branch: `feat/wp5-interaction-state`
 
@@ -84,25 +85,38 @@ WP5 does not introduce an Agent Adapter or infer Agent state from PTY data.
 
 ### Application shutdown
 
-- With no active Run, a close request still performs fallible application
-  teardown before calling `app.quit()`.
+- With no active Run, a close request still closes the start gate and invokes
+  `shutdownAll` for authoritative reconciliation before fallible application
+  teardown and the final Main process termination boundary.
 - With active Runs, close is intercepted and shows the total across every
   Workspace. The user may cancel or choose Stop all and exit.
 - After confirmation, new Run starts are rejected with
   `APP_SHUTTING_DOWN`.
+- Run count includes persisted, PTY-owned, and in-flight `starting` Run IDs.
+  After the gate closes, `shutdownAll` drains starts that already passed the
+  gate before taking the three-way reconciliation snapshot.
 - Every active Run is reconciled, transactionally marked `stopping` with
-  `stopReason=app-shutdown`, and sent a graceful Ctrl+C interrupt in parallel.
+  `stopReason=app-shutdown` (overwriting an earlier stop reason when needed),
+  and sent a graceful Ctrl+C interrupt in parallel.
 - All Runs share one bounded graceful deadline; the timeout is not multiplied
   by Run count.
 - Remaining Runs are terminated as complete Windows process trees. Known tree
   PIDs are captured and verified after termination.
 - Only after every Run is terminal and every process tree is verified gone may
   Main unregister IPC, dispose future Adapter resources, close SQLite, and
-  call `app.quit()`.
+  explicitly terminate the already-clean Main process.
 - Any failure aborts normal exit, keeps the start gate closed, reports the
-  exact phase and surviving PIDs, and permits an explicit retry.
+  exact `runId`, root PID, shutdown/teardown phase, and any surviving PIDs,
+  and permits an explicit retry.
+- After Ctrl+C, every captured tree remains retained for retry when capture,
+  liveness verification, force termination, exit wait, or final verification
+  fails—even if the root PTY exits before the failure is reported.
 - `will-quit` is not a place to swallow fallible cleanup. It becomes an
   invariant check/idempotent final hook after the coordinator is complete.
+- A persistence initialization failure occurs before SessionRuntime is a valid
+  boundary. It reports the fatal startup error, attempts partial database
+  cleanup, and crosses a dedicated fatal-startup termination boundary instead
+  of entering the ordinary coordinator.
 
 ### Notifications
 
@@ -172,7 +186,7 @@ type ShutdownTrigger =
 
 The implementation hides confirmation, request coalescing, the Run-start
 gate, all-Workspace reconciliation, graceful and forced phases, teardown,
-retry state, structured phase logs, and the final `app.quit()`.
+retry state, structured phase logs, and final Main process termination.
 
 Main window/app handlers know only that they must prevent the native close
 until `state === 'complete'` and forward a trigger. Deleting this module would
@@ -184,7 +198,7 @@ Internal seams are injected for tests:
 - confirmation adapter;
 - SessionRuntime shutdown adapter;
 - fallible application-teardown adapter;
-- Electron quit adapter;
+- final process-termination adapter;
 - monotonic clock/deadline adapter.
 
 These internal seams are not exposed to ordinary callers.
@@ -206,10 +220,11 @@ interface SessionRuntime {
 }
 ```
 
-`shutdownAll` closes the start gate before taking its active-Run snapshot,
-reconciles persistence/ownership/PtyManager, marks all Runs stopping in one
-transaction, invokes one bounded PtyManager shutdown, verifies terminal
-persistence transitions, and returns a per-Run report.
+`shutdownAll` closes the start gate, drains every start operation that already
+passed it, then takes its active-Run snapshot. It reconciles
+persistence/ownership/PtyManager, marks all Runs stopping in one transaction,
+invokes one bounded PtyManager shutdown, verifies terminal persistence
+transitions, and returns a per-Run report.
 
 The PtyManager implementation gains a deep batch shutdown operation. A
 Windows process-tree adapter is a true external seam: production uses Windows
@@ -307,7 +322,10 @@ interface PromptCoordinator {
 The implementation verifies that the requesting Renderer owns the confirmed
 Active Pane and exact running Run. It performs the PTY write itself through an
 injected terminal-write adapter, then records delivered history and clears the
-draft. Logs contain IDs, byte length, line count, phase, and duration only.
+draft. Prompt SQL and its delivery transaction remain behind
+`PersistenceGateway`; the coordinator depends only on named persistence
+operations. Logs contain IDs, byte length, line count, phase, and duration
+only.
 
 Renderer uses a `PromptComposerController` module to hide per-Session draft
 queues, debounce/flush, stale-load generations, history selection, and send
@@ -328,6 +346,8 @@ An Electron Notification adapter and an in-memory test adapter occupy the
 external OS seam. Click handling and exact Session targeting stay inside the
 implementation. No notification method is exposed through Preload, so
 Renderer and PTY handlers cannot manufacture Agent completion.
+Source-validation, OS-adapter, and click-routing exceptions are logged with
+adapter/event/Workspace/Session context before they propagate.
 
 ## Shared contracts and Typed IPC
 
@@ -426,11 +446,11 @@ close requested
           → verify all known PIDs gone
           → verify terminal Run rows
           → unregister IPC / dispose integrations / close SQLite
-          → app.quit
+          → explicit Main process termination
 
 any failure
   → typed blocked state + phase + surviving PIDs
-  → no app.quit
+  → no process termination
   → explicit retry
 ```
 
@@ -475,15 +495,18 @@ Composer captures sessionId + runId + submissionId
 
 Required structured events include:
 
-- shutdown request, confirmation/cancellation, start-gate close;
+- shutdown request, confirmation/cancellation, start-gate close, and in-flight
+  start drain;
 - each Run's graceful interrupt, deadline outcome, force-tree request,
   observed exit, surviving PIDs, and persistence transition;
-- application teardown and database close;
+- application teardown and database close with the exact failing phase;
 - unread set/clear with Workspace/Session/Run IDs and reason, never output;
+- an authoritative interaction transition failure is emitted through a
+  validated Preload event and shown by Renderer, not left only in Main logs;
 - Prompt draft save and submission phases with IDs, byte length, and line
   count, never content;
-- notification accepted/suppressed/shown/clicked with structured source event
-  ID and exact target;
+- notification accepted/suppressed/shown/clicked or failed with structured
+  source event ID and exact target;
 - every typed IPC rejection with sender and correlation IDs.
 
 ## Pre-agreed TDD seams
@@ -512,6 +535,8 @@ behavior. Tests will proceed one red → one minimal green slice at a time.
 ## Acceptance matrix
 
 - No active Run: close performs teardown and exits without a confirmation.
+- A Run between persisted `starting` and PTY ownership is counted, drained,
+  reconciled, and shut down instead of racing zero-Run teardown.
 - Active Runs in two Workspaces: one confirmation reports the total, Run
   starts are gated, graceful interrupts are parallel, and one shared deadline
   applies.
@@ -530,8 +555,9 @@ behavior. Tests will proceed one red → one minimal green slice at a time.
   application restart.
 - Delivered Prompt history is reusable and correlated to the original Run.
 - PTY output/exit cannot call NotificationService.
-- A structured notification click focuses its exact Workspace and Session in
-  module integration tests; the first Adapter later adds real event-to-OS
+- A structured notification click crosses the real target router and focuses
+  its exact Workspace and Session, including a switch from another Workspace,
+  in module integration tests; the first Adapter later adds real event-to-OS
   end-to-end evidence.
 - migration 4 preserves schema-v3 Workspace, Session, Run, layout, and app
   state identity and fails atomically on error.

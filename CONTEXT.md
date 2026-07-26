@@ -33,8 +33,8 @@ Run 自身的执行生命周期状态，与其中运行的 Coding Agent 是否�
 _Avoid_: Agent Status、Session Status
 
 **Application Shutdown**:
-一次由 Main 统一拥有、可失败并可重试的应用退出生命周期；它先关闭 Run-start gate，对账所有 Workspace 的活跃 Run，事务化进入 `stopping`，在一个共享期限内并行优雅中断，再强制并验证完整 Windows 进程树，最后才撤销 IPC、关闭 SQLite 并调用 `app.quit()`。
-_Avoid_: Electron 直接退出、逐 Run 累加超时、只杀顶层 Shell、在 `will-quit` 中吞掉清理错误
+一次由 Main 统一拥有、可失败并可重试的应用退出生命周期；它先关闭 Run-start gate，等待已经进入 `starting` 的 Run 完成或失败，再对账所有 Workspace 的活跃 Run，统一把停止原因改记为 `app-shutdown`，在一个共享期限内并行优雅中断，再强制并验证完整 Windows 进程树，最后才撤销 IPC、关闭 SQLite，并通过显式进程终止边界结束已完成清理的 Main 进程。Persistence 初始化失败发生在 SessionRuntime 成立前，因此在报告并清理部分数据库资源后直接跨越 fatal-startup 终止边界，不能进入普通退出协调器。
+_Avoid_: Electron 直接退出、清理前调用 `app.quit()` / `app.exit()`、逐 Run 累加超时、只杀顶层 Shell、在 `will-quit` 中吞掉清理错误
 
 **Interrupted Run**:
 应用启动时发现没有可靠终态、且当前版本无法重新附着的旧 Run；只说明上次生命周期记录不完整，不等同于正常退出、失败或 Agent Turn 完成。
@@ -47,6 +47,22 @@ _Avoid_: auto-resume、restart、从数据库 PID 猜测进程仍存活、静默
 **Unread Output**:
 Main 进程内按 Session 保存的布尔交互状态；只有输出发生时该 Session 不是同一已连接 Renderer 中已提交、已渲染且窗口可见聚焦的 Active Pane，才从 false 变为 true。它不持久化终端内容，也不表示 Agent Activity 或 Attention。
 _Avoid_: 未读行数、PTY 文本状态推断、应用重启后恢复 unread、Renderer 自行清除
+
+**Prompt Draft**:
+一个持久 Session 独占的可编辑用户输入；Main 将它保存在 SQLite migration 4 的 `prompt_drafts` 中，Renderer 在上下文切换前串行 flush。Session 可以在没有活跃 Run 时编辑 Draft，但只有精确可读的 Active Pane 和已验证 running Run 才能发送。
+_Avoid_: Renderer-only 草稿、Workspace 共享草稿、切换 Session 时复制文本、保存失败后继续切换
+
+**Prompt Submission**:
+Renderer 为一次发送生成的稳定 UUID，以及精确 `sessionId`、预期 `runId` 和原始 Prompt 内容。Main 验证目标后只执行一次 PTY write；换行仅为终端交付规范化。交付不确定时禁止自动重试，PTY 已写入但历史事务失败时必须明确报告 `delivery=delivered`。
+_Avoid_: 广播、自动路由、重写 Prompt、隐式重试、按当前 Run 猜目标
+
+**Prompt History**:
+成功交付后由 Main 在同一事务中追加的 Session/Run 相关记录；它保留原始 Prompt 内容和 Submission ID，并清除对应 Draft。它是用户主动输入的本地持久数据，不是终端 transcript，且内容不得进入结构化日志。
+_Avoid_: PTY 输出历史、无 Run 关联的文本列表、记录失败或不确定交付、日志中的完整 Prompt
+
+**Structured Agent Notification Intent**:
+由未来 First-class Agent Adapter 的可信结构化事件产生、携带来源事件 ID、Workspace、Session 和通知种类的 Main-only 通知意图。WP5 只建立验证、去重、OS 通知适配和精确点击路由基础，没有生产 producer。
+_Avoid_: Renderer 通知 IPC、PTY 输出/静默/退出触发通知、根据 exit code 推断 Agent 完成
 
 **Application Data Profile**:
 一个 Electron 运行通道独占的持久数据命名空间，包含 `userData`、`sessionData`、日志位置和 `wayterminal.sqlite`。打包 Preview、源码开发和显式验收目录互相隔离；同一 Profile 同时只允许一个 WayTerminal 主实例。
