@@ -21,6 +21,7 @@ import {
   PhFolderPlus,
   PhFolderOpen,
   PhMagnifyingGlass,
+  PhMoon,
   PhPlay,
   PhPlus,
   PhRobot,
@@ -30,12 +31,14 @@ import {
   PhSplitHorizontal,
   PhSplitVertical,
   PhStop,
+  PhSun,
   PhTerminalWindow,
   PhX
 } from '@phosphor-icons/vue';
 import '@xterm/xterm/css/xterm.css';
 
 import LayoutTreeView from './components/LayoutTreeView.vue';
+import { createAppTheme } from './composables/app-theme';
 import { LayoutRatioPersistence } from './composables/layout-ratio-persistence';
 import { SessionPaneRegistry } from './composables/session-pane-registry';
 import { SessionTerminalIo } from './composables/session-terminal-io';
@@ -243,6 +246,13 @@ const terminalIo = new SessionTerminalIo(
   bumpPanes
 );
 const globalError = ref<TerminalCommandError | null>(null);
+
+const { theme, toggleTheme } = createAppTheme(
+  window.wayterminal.ui,
+  (next) => {
+    paneRegistry.setTheme(next);
+  }
+);
 
 let unsubscribeData: (() => void) | null = null;
 let unsubscribeExit: (() => void) | null = null;
@@ -1809,6 +1819,19 @@ function iconForEntry(entry: ProjectEntry): Component {
               )
             "
           >
+            <!--
+              Customizable select markup: an explicit light-DOM button so the
+              closed state can be centered and styled with theme tokens. Vue's
+              compiler still validates native button and span children against
+              the classic select/option content models, so dynamic components
+              render the same elements without tripping the nesting checks.
+            -->
+            <component
+              :is="'button'"
+              class="workspace-picker-button"
+            >
+              <selectedcontent />
+            </component>
             <option
               v-if="workspaceCatalog.length === 0"
               value=""
@@ -1820,19 +1843,40 @@ function iconForEntry(entry: ProjectEntry): Component {
               :key="entry.workspace.id"
               :value="entry.workspace.id"
             >
-              {{ entry.workspace.name }}
-              ·
-              {{ entry.workspace.cwd }}
-              <template v-if="entry.activeRunCount > 0">
-                ({{ entry.activeRunCount }} run{{
-                  entry.activeRunCount === 1 ? '' : 's'
-                }})
-              </template>
-              <template v-if="entry.rootHealth.state === 'unavailable'">
-                · root unavailable
-              </template>
+              <!--
+                Customizable select explicitly allows rich option markup, but
+                Vue's compiler still validates option children against the
+                classic HTML content model and warns. Dynamic components
+                render the same spans without tripping the nesting check.
+              -->
+              <component
+                :is="'span'"
+                class="workspace-option-name"
+              >{{
+                entry.workspace.name
+              }}</component>
+              <component
+                :is="'span'"
+                class="workspace-option-meta"
+              >
+                · {{ entry.workspace.cwd }}
+                <template v-if="entry.activeRunCount > 0">
+                  ({{ entry.activeRunCount }} run{{
+                    entry.activeRunCount === 1 ? '' : 's'
+                  }})
+                </template>
+                <template v-if="entry.rootHealth.state === 'unavailable'">
+                  · root unavailable
+                </template>
+              </component>
             </option>
           </select>
+          <PhCaretDown
+            class="picker-caret"
+            :size="13"
+            weight="bold"
+            aria-hidden="true"
+          />
         </label>
         <button
           class="toolbar-button workspace-create-button"
@@ -1865,6 +1909,29 @@ function iconForEntry(entry: ProjectEntry): Component {
         class="window-actions"
         aria-label="Workspace panels"
       >
+        <button
+          class="icon-button"
+          type="button"
+          :title="
+            theme === 'dark'
+              ? 'Switch to light theme'
+              : 'Switch to dark theme'
+          "
+          :aria-pressed="theme === 'dark'"
+          @click="toggleTheme"
+        >
+          <PhSun
+            v-if="theme === 'dark'"
+            :size="17"
+            weight="regular"
+          />
+          <PhMoon
+            v-else
+            :size="17"
+            weight="regular"
+          />
+          <span class="sr-only">Toggle color theme</span>
+        </button>
         <button
           class="icon-button"
           :class="{ selected: showTabs }"
@@ -2133,6 +2200,12 @@ function iconForEntry(entry: ProjectEntry): Component {
                 :disabled="!canChangeShell"
                 aria-label="Shell profile"
               >
+                <component
+                  :is="'button'"
+                  class="shell-picker-button"
+                >
+                  <selectedcontent />
+                </component>
                 <option
                   v-for="profile in shellProfiles"
                   :key="profile.id"
@@ -2143,6 +2216,12 @@ function iconForEntry(entry: ProjectEntry): Component {
                   {{ profileOptionLabel(profile) }}
                 </option>
               </select>
+              <PhCaretDown
+                class="picker-caret"
+                :size="12"
+                weight="bold"
+                aria-hidden="true"
+              />
             </label>
             <span class="encoding">UTF-8 · xterm-256color</span>
           </div>

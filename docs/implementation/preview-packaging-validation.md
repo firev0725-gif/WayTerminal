@@ -95,7 +95,7 @@ Phosphor product icon.
 `win-unpacked\WayTerminal.exe` with a disposable explicit user-data
 directory and drives the production Renderer and Preload through local CDP.
 
-Checks — 13/13 pass:
+Checks — 14/14 pass:
 
 1. second process exits while the primary instance remains live
 2. fresh database creates no Workspace, Run, or PTY
@@ -103,13 +103,14 @@ Checks — 13/13 pass:
 4. reject an equivalent duplicate Root
 5. primary action affordances remain visible and clickable
 6. Ctrl+V and Shift+Insert each deliver clipboard text to the PTY exactly once
-7. new and restarted Session use the exact Workspace Root
-8. Session lists and layouts remain independent
-9. rename preserves owned state and live Run identity
-10. switching Workspaces preserves both exact Runs and PIDs
-11. Renderer reload reattaches both Workspaces' live Runs
-12. application restart restores metadata only
-13. unavailable Root remains visible and fails mutations explicitly
+7. theme toggle switches the shell, xterm, and native title bar and persists
+8. new and restarted Session use the exact Workspace Root
+9. Session lists and layouts remain independent
+10. rename preserves owned state and live Run identity
+11. switching Workspaces preserves both exact Runs and PIDs
+12. Renderer reload reattaches both Workspaces' live Runs
+13. application restart restores metadata only
+14. unavailable Root remains visible and fails mutations explicitly
 
 The clipboard regression writes unique Unicode text to the real system
 clipboard, focuses xterm's helper textarea, dispatches each supported paste
@@ -117,10 +118,17 @@ shortcut independently, and asserts that the owning Run's PTY echoes the text
 exactly once. It exercises the production Chromium, xterm, Preload, IPC, and
 PTY path rather than a source-text or shallow key-handler seam.
 
+The theme regression clicks the title bar theme toggle, asserts that the
+document theme, the persisted localStorage choice, and the live xterm
+background switch together, reloads the Renderer and asserts the choice
+survives, toggles back to the boot theme, and finally asserts from the Main
+structured logs that `ui.theme.applied` fired for both themes so the native
+Windows title bar overlay tracks the Renderer theme.
+
 Final report:
 
 ```text
-C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-package-validation-20260726120032\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-package-validation-20260726141320\report.json
 ```
 
 ## Disposable install and uninstall
@@ -129,41 +137,50 @@ C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-package-validation-2026072
 
 1. installs the NSIS artifact silently for the current user into a new
    directory under `%TEMP%`;
-2. runs the same 13-check packaged Electron matrix against the installed
+2. runs the same 14-check packaged Electron matrix against the installed
    `WayTerminal.exe`;
 3. verifies that no process at the exact installed executable path remains;
 4. silently uninstalls it and verifies the installed executable is removed.
 
 The refreshed installer validation passed all three outer checks against the
 refreshed artifact; the outer report records the matching SHA-256
-`cb75f4b4aa892a9d5fc75c77307beec8dd1b4b55128bbe8e75789877b3d765f0`. The
-installed application passed the same 13-check Electron matrix, including the
-exact-once Ctrl+V and Shift+Insert clipboard paste regression. The validation
-process sets the Windows clipboard directly instead of depending on a
-background Renderer receiving Clipboard API permission, and the final
-install/run/uninstall gate passed three consecutive times after this
-hardening:
+`5e3054be90fee4c8eb71537356f7e1b78dcbd503a69aa40dbb524fe979b19d17`. The
+installed application passed the same 14-check Electron matrix, including the
+exact-once Ctrl+V and Shift+Insert clipboard paste regression and the theme
+toggle regression:
 
 ```text
-C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installed-validation-20260726123712\report.json
-C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installer-validation-kWLQyg\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installed-validation-20260726141459\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installer-validation-GiZitE\report.json
 ```
 
-The earlier reports below belong to the pre-fix artifact and its 12-check
-matrix; they are retained only as historical paths and are not evidence for
-the refreshed installer:
+The validation process sets the Windows clipboard directly instead of
+depending on a background Renderer receiving Clipboard API permission.
+
+The earlier reports below belong to pre-theme and pre-picker artifacts and
+their 12-check and 13-check matrices; they are retained only as historical
+paths and are not evidence for the refreshed installer. The paste-fix
+artifact's gate passed three consecutive times after the clipboard hardening:
 
 ```text
 C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installed-validation-20260726112954\report.json
 C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installer-validation-zqXFSs\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installed-validation-20260726122246\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installer-validation-2OQ6pZ\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installed-validation-20260726123712\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installer-validation-kWLQyg\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installed-validation-20260726132853\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installer-validation-YSKpwL\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installed-validation-20260726135311\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installer-validation-upjapU\report.json
 ```
 
 ## Artifact
 
 ```text
 D:\Work\WayTerminal\release\preview\WayTerminal-0.1.0-preview.1-x64-setup.exe
-size: 116901269 bytes (111.49 MiB)
-SHA-256: CB75F4B4AA892A9D5FC75C77307BEEC8DD1B4B55128BBE8E75789877B3D765F0
+size: 116905801 bytes (111.49 MiB)
+SHA-256: 5E3054BE90FEE4C8EB71537356F7E1B78DCBD503A69AA40DBB524FE979B19D17
 Authenticode: NotSigned
 ```
 

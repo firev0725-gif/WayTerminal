@@ -28,7 +28,17 @@ export default defineConfig({
   },
   renderer: {
     root: resolve(__dirname, 'src-renderer'),
-    plugins: [vue()],
+    plugins: [
+      vue({
+        template: {
+          compilerOptions: {
+            // Native element from the customizable-select standard; it is not
+            // a Vue component.
+            isCustomElement: (tag) => tag === 'selectedcontent'
+          }
+        }
+      })
+    ],
     server: {
       host: '127.0.0.1'
     },

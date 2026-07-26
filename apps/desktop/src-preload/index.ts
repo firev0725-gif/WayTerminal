@@ -9,6 +9,7 @@ import {
   createTerminalApi,
   type IpcRendererBoundary
 } from './terminal-api';
+import { createUiApi } from './ui-api';
 
 const ipcRendererBoundary: IpcRendererBoundary = {
   invoke: async (channel, payload) =>
@@ -27,6 +28,7 @@ contextBridge.exposeInMainWorld(
     terminal: Object.freeze(createTerminalApi(ipcRendererBoundary)),
     workspace: Object.freeze(createWorkspaceApi(ipcRendererBoundary)),
     session: Object.freeze(createSessionApi(ipcRendererBoundary)),
-    layout: Object.freeze(createLayoutApi(ipcRendererBoundary))
+    layout: Object.freeze(createLayoutApi(ipcRendererBoundary)),
+    ui: Object.freeze(createUiApi(ipcRendererBoundary))
   })
 );

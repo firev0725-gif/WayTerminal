@@ -7,6 +7,7 @@ import {
 } from 'electron';
 
 import { registerTerminalIpcHandlers } from './ipc/terminal-ipc';
+import { registerUiIpcHandlers } from './ipc/ui-ipc';
 import { registerWorkspaceSessionIpcHandlers } from './ipc/workspace-session-ipc';
 import {
   configureApplicationProfile,
@@ -31,6 +32,7 @@ let mainWindow: BrowserWindow | null = null;
 let persistence: PersistenceGateway | null = null;
 let sessionRuntime: SessionRuntime | null = null;
 let unregisterTerminalIpc: (() => void) | null = null;
+let unregisterUiIpc: (() => void) | null = null;
 let unregisterWorkspaceSessionIpc: (() => void) | null = null;
 const shutdownCoordinator = new ShutdownCoordinator({
   getActiveRunCount: () => ptyManager.activeRunCount,
@@ -201,6 +203,10 @@ function installApplicationLifecycle(
           }
         }
       });
+    unregisterUiIpc = registerUiIpcHandlers({
+      ipcMain,
+      getWindow: () => mainWindow
+    });
     mainWindow = createMainWindow();
     installWindowCloseGuard(mainWindow);
   });
@@ -241,6 +247,8 @@ function installApplicationLifecycle(
   app.on('will-quit', () => {
     unregisterTerminalIpc?.();
     unregisterTerminalIpc = null;
+    unregisterUiIpc?.();
+    unregisterUiIpc = null;
     unregisterWorkspaceSessionIpc?.();
     unregisterWorkspaceSessionIpc = null;
     try {

@@ -6,6 +6,7 @@ import type {
   WorkspaceApi
 } from '../src-shared/persistence-contract';
 import type { TerminalApi } from '../src-shared/terminal-contract';
+import type { UiApi } from '../src-shared/ui-contract';
 
 declare global {
   interface Window {
@@ -14,6 +15,7 @@ declare global {
       readonly workspace: WorkspaceApi;
       readonly session: SessionApi;
       readonly layout: LayoutApi;
+      readonly ui: UiApi;
     };
   }
 }

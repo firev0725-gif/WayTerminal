@@ -1,5 +1,7 @@
 import { FitAddon } from '@xterm/addon-fit';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type ITheme } from '@xterm/xterm';
+
+import type { AppTheme } from '../../src-shared/ui-contract';
 
 import type {
   TerminalCommandError,
@@ -27,29 +29,58 @@ export interface SessionPane {
   inputBound: boolean;
 }
 
-const terminalTheme = {
-  background: '#fbfbf8',
-  foreground: '#303330',
-  cursor: '#267a57',
-  cursorAccent: '#fbfbf8',
-  selectionBackground: '#79c9e84d',
-  black: '#202321',
-  brightBlack: '#7f827d',
-  green: '#267a57',
-  brightGreen: '#35976f',
-  cyan: '#2195bd',
-  brightCyan: '#42b6d7',
-  blue: '#3e7fb2',
-  brightBlue: '#61a4cf',
-  red: '#b54c57',
-  brightRed: '#d36a74',
-  yellow: '#a96a22',
-  brightYellow: '#ca8737',
-  magenta: '#7b5fa6',
-  brightMagenta: '#987bc0',
-  white: '#d6d6d0',
-  brightWhite: '#ffffff'
-} as const;
+/**
+ * xterm palettes mirror the CSS surface tokens: the terminal background is
+ * always the theme's --paper so panes stay flush with their card.
+ */
+const terminalThemes: Record<AppTheme, ITheme> = {
+  light: {
+    background: '#fbfbf8',
+    foreground: '#303330',
+    cursor: '#267a57',
+    cursorAccent: '#fbfbf8',
+    selectionBackground: '#79c9e84d',
+    black: '#202321',
+    brightBlack: '#7f827d',
+    green: '#267a57',
+    brightGreen: '#35976f',
+    cyan: '#2195bd',
+    brightCyan: '#42b6d7',
+    blue: '#3e7fb2',
+    brightBlue: '#61a4cf',
+    red: '#b54c57',
+    brightRed: '#d36a74',
+    yellow: '#a96a22',
+    brightYellow: '#ca8737',
+    magenta: '#7b5fa6',
+    brightMagenta: '#987bc0',
+    white: '#d6d6d0',
+    brightWhite: '#ffffff'
+  },
+  dark: {
+    background: '#2d2f27',
+    foreground: '#dcded6',
+    cursor: '#45b87f',
+    cursorAccent: '#2d2f27',
+    selectionBackground: '#5cc4ea4d',
+    black: '#1e201c',
+    brightBlack: '#6f726a',
+    green: '#4cb585',
+    brightGreen: '#66c99c',
+    cyan: '#4fb3d3',
+    brightCyan: '#71c8e2',
+    blue: '#6fa8d6',
+    brightBlue: '#8cc0e4',
+    red: '#d9707a',
+    brightRed: '#e58a93',
+    yellow: '#d29a45',
+    brightYellow: '#e0b268',
+    magenta: '#a98fd0',
+    brightMagenta: '#bfa6de',
+    white: '#c9cbc2',
+    brightWhite: '#f2f3ee'
+  }
+};
 
 /** One xterm + lifecycle state per Session so multiple Runs can stay alive. */
 export class SessionPaneRegistry {
@@ -60,6 +91,7 @@ export class SessionPaneRegistry {
     { sessionId: string; exitCode: number }
   >();
   readonly #confirmedStops = new Map<string, string>();
+  #theme: AppTheme = 'light';
 
   ensure(sessionId: string): SessionPane {
     const existing = this.#panes.get(sessionId);
@@ -75,7 +107,7 @@ export class SessionPaneRegistry {
       fontSize: 14,
       lineHeight: 1.28,
       scrollback: 10_000,
-      theme: { ...terminalTheme }
+      theme: { ...terminalThemes[this.#theme] }
     });
     const fitAddon = new FitAddon();
     terminal.loadAddon(fitAddon);
@@ -98,6 +130,14 @@ export class SessionPaneRegistry {
 
   get(sessionId: string): SessionPane | undefined {
     return this.#panes.get(sessionId);
+  }
+
+  /** Hot-switches every open xterm and the palette future panes inherit. */
+  setTheme(theme: AppTheme): void {
+    this.#theme = theme;
+    for (const pane of this.#panes.values()) {
+      pane.terminal.options.theme = { ...terminalThemes[theme] };
+    }
   }
 
   /**

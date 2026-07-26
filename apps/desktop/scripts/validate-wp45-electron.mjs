@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { createWriteStream, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createWriteStream, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -1036,6 +1036,86 @@ try {
   record(
     'clipboard paste is delivered once',
     'Ctrl+V and Shift+Insert each reached the PTY exactly once'
+  );
+
+  const themeBefore = await cdp.evaluate(`
+    (() => ({
+      theme: document.documentElement.dataset['theme'] ?? null,
+      xtermBackground: getComputedStyle(
+        document.querySelector('.xterm-scrollable-element')
+      ).backgroundColor
+    }))()
+  `);
+  assert.match(
+    themeBefore.theme,
+    /^(light|dark)$/u,
+    'boot theme is missing'
+  );
+  const toggledTheme = themeBefore.theme === 'dark' ? 'light' : 'dark';
+  const themeToggleSelector = '.window-actions button[title$="theme"]';
+  await cdp.evaluate(`
+    document.querySelector(${JSON.stringify(themeToggleSelector)}).click()
+  `);
+  await waitFor(
+    async () =>
+      (await cdp.evaluate(`
+        document.documentElement.dataset['theme'] === ${JSON.stringify(toggledTheme)} &&
+        localStorage.getItem('wayterminal.theme') === ${JSON.stringify(toggledTheme)} &&
+        getComputedStyle(
+          document.querySelector('.xterm-scrollable-element')
+        ).backgroundColor !== ${JSON.stringify(themeBefore.xtermBackground)}
+      `)) === true,
+    'theme toggle propagation to document, storage, and xterm'
+  );
+  const toggledXtermBackground = await cdp.evaluate(`
+    getComputedStyle(
+      document.querySelector('.xterm-scrollable-element')
+    ).backgroundColor
+  `);
+  await reloadRenderer(cdp);
+  await waitFor(
+    async () =>
+      (await cdp.evaluate(`
+        document.documentElement.dataset['theme'] === ${JSON.stringify(toggledTheme)} &&
+        getComputedStyle(
+          document.querySelector('.xterm-scrollable-element')
+        ).backgroundColor === ${JSON.stringify(toggledXtermBackground)}
+      `)) === true,
+    'theme persistence across Renderer reload'
+  );
+  await cdp.evaluate(`
+    document.querySelector(${JSON.stringify(themeToggleSelector)}).click()
+  `);
+  await waitFor(
+    async () =>
+      (await cdp.evaluate(`
+        document.documentElement.dataset['theme'] === ${JSON.stringify(themeBefore.theme)} &&
+        getComputedStyle(
+          document.querySelector('.xterm-scrollable-element')
+        ).backgroundColor === ${JSON.stringify(themeBefore.xtermBackground)}
+      `)) === true,
+    'theme restore round trip'
+  );
+  await waitFor(
+    () => {
+      const appliedThemes = [
+        ...readFileSync(
+          path.join(validationDirectory, 'initial-stdout.log'),
+          'utf8'
+        ).matchAll(
+          /"event":"ui\.theme\.applied".*?"theme":"(light|dark)"/gu
+        )
+      ].map((match) => match[1]);
+      return appliedThemes.includes('light') &&
+        appliedThemes.includes('dark')
+        ? true
+        : null;
+    },
+    'native title bar overlay application in Main logs'
+  );
+  record(
+    'theme toggle is applied, persisted, and mirrored natively',
+    `${themeBefore.theme} → ${toggledTheme} → ${themeBefore.theme}; document, xterm, and localStorage switched together; the choice survived a Renderer reload; Main logged ui.theme.applied for both themes`
   );
   await stopSession(cdp, newSessionId);
   const firstRunId = live.run.id;
