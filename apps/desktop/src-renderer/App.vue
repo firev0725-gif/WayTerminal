@@ -275,6 +275,7 @@ const {
 let unsubscribeData: (() => void) | null = null;
 let unsubscribeExit: (() => void) | null = null;
 let unsubscribeInteraction: (() => void) | null = null;
+let unsubscribeInteractionFailure: (() => void) | null = null;
 let readabilityGeneration = 0;
 
 const selectedShellProfile = computed(
@@ -455,6 +456,13 @@ onMounted(async () => {
     window.wayterminal.interaction.onChanged((update) => {
       interactionStore.apply(update);
     });
+  unsubscribeInteractionFailure =
+    window.wayterminal.interaction.onFailure((failure) => {
+      failSession(failure.sessionId, {
+        code: failure.code,
+        message: failure.message
+      });
+    });
   unsubscribeData = window.wayterminal.terminal.onData((event) => {
     try {
       paneRegistry.writeOutput(
@@ -515,6 +523,7 @@ onBeforeUnmount(() => {
   unsubscribeData?.();
   unsubscribeExit?.();
   unsubscribeInteraction?.();
+  unsubscribeInteractionFailure?.();
   window.removeEventListener('focus', onRendererFocus);
   document.removeEventListener(
     'visibilitychange',

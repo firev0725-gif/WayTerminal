@@ -8,10 +8,20 @@ import {
   PROMPT_HISTORY_LIMIT,
   PROMPT_MAX_BYTES,
   type PromptComposerSnapshot,
-  type PromptHistoryEntry,
   type PromptSubmission,
   type SavePromptDraft
 } from '../../src-shared/prompt-contract';
+import { countTextLines } from '../../src-shared/text-metrics';
+
+type PromptPersistenceBoundary = Pick<
+  PersistenceGateway,
+  | 'findPromptHistoryEntry'
+  | 'getRun'
+  | 'getSession'
+  | 'readPromptComposer'
+  | 'recordPromptDelivery'
+  | 'savePromptDraft'
+>;
 
 export interface PromptTargetVerifier {
   assertWritableTarget(input: {
@@ -26,7 +36,7 @@ export interface PromptTerminalWriter {
 }
 
 interface PromptCoordinatorOptions {
-  persistence: PersistenceGateway;
+  persistence: PromptPersistenceBoundary;
   targetVerifier: PromptTargetVerifier;
   terminalWriter: PromptTerminalWriter;
   now?: () => string;
@@ -34,7 +44,7 @@ interface PromptCoordinatorOptions {
 }
 
 export class PromptCoordinator {
-  readonly #persistence: PersistenceGateway;
+  readonly #persistence: PromptPersistenceBoundary;
   readonly #targetVerifier: PromptTargetVerifier;
   readonly #terminalWriter: PromptTerminalWriter;
   readonly #now: () => string;
@@ -50,69 +60,19 @@ export class PromptCoordinator {
   }
 
   load(sessionId: string): PromptComposerSnapshot {
-    this.#persistence.getSession(sessionId);
-    const draft = this.#persistence.database
-      .prepare(
-        `SELECT content, updated_at
-         FROM prompt_drafts
-         WHERE session_id = ?`
-      )
-      .get(sessionId) as
-      | { content: string; updated_at: string }
-      | undefined;
-    const history = this.#persistence.database
-      .prepare(
-        `SELECT id, session_id, run_id, content, created_at
-         FROM prompt_history
-         WHERE session_id = ?
-         ORDER BY created_at DESC, id DESC
-         LIMIT ?`
-      )
-      .all(sessionId, PROMPT_HISTORY_LIMIT) as Array<{
-      id: string;
-      session_id: string;
-      run_id: string;
-      content: string;
-      created_at: string;
-    }>;
-
-    return {
+    return this.#persistence.readPromptComposer(
       sessionId,
-      draft:
-        draft === undefined
-          ? { content: '', updatedAt: null }
-          : {
-              content: draft.content,
-              updatedAt: draft.updated_at
-            },
-      history: history.map(mapHistoryEntry)
-    };
+      PROMPT_HISTORY_LIMIT
+    );
   }
 
   saveDraft(input: SavePromptDraft): PromptComposerSnapshot {
-    this.#persistence.getSession(input.sessionId);
     assertPromptSize(input.content);
-    const persist = this.#persistence.database.transaction(() => {
-      if (input.content.length === 0) {
-        this.#persistence.database
-          .prepare(
-            'DELETE FROM prompt_drafts WHERE session_id = ?'
-          )
-          .run(input.sessionId);
-        return;
-      }
-      this.#persistence.database
-        .prepare(
-          `INSERT INTO prompt_drafts (
-             session_id, content, updated_at
-           ) VALUES (?, ?, ?)
-           ON CONFLICT(session_id) DO UPDATE SET
-             content = excluded.content,
-             updated_at = excluded.updated_at`
-        )
-        .run(input.sessionId, input.content, this.#now());
+    this.#persistence.savePromptDraft({
+      sessionId: input.sessionId,
+      content: input.content,
+      updatedAt: this.#now()
     });
-    persist();
     this.#logSink.write({
       timestamp: new Date().toISOString(),
       level: 'info',
@@ -126,7 +86,7 @@ export class PromptCoordinator {
           input.content,
           'utf8'
         ),
-        lineCount: countLines(input.content),
+        lineCount: countTextLines(input.content),
         action:
           input.content.length === 0 ? 'delete' : 'upsert'
       },
@@ -155,25 +115,14 @@ export class PromptCoordinator {
       'started',
       startedAt
     );
-    const recorded = this.#persistence.database
-      .prepare(
-        `SELECT id, session_id, run_id, content, created_at
-         FROM prompt_history
-         WHERE id = ?`
-      )
-      .get(input.submissionId) as
-      | {
-          id: string;
-          session_id: string;
-          run_id: string;
-          content: string;
-          created_at: string;
-        }
-      | undefined;
-    if (recorded !== undefined) {
+    const recorded =
+      this.#persistence.findPromptHistoryEntry(
+        input.submissionId
+      );
+    if (recorded !== null) {
       if (
-        recorded.session_id !== input.sessionId ||
-        recorded.run_id !== input.runId ||
+        recorded.sessionId !== input.sessionId ||
+        recorded.runId !== input.runId ||
         recorded.content !== input.content
       ) {
         throw new PromptCoordinatorError(
@@ -252,28 +201,13 @@ export class PromptCoordinator {
     }
 
     try {
-      const persist =
-        this.#persistence.database.transaction(() => {
-          this.#persistence.database
-            .prepare(
-              `INSERT INTO prompt_history (
-                 id, session_id, run_id, content, created_at
-               ) VALUES (?, ?, ?, ?, ?)`
-            )
-            .run(
-              input.submissionId,
-              input.sessionId,
-              input.runId,
-              input.content,
-              this.#now()
-            );
-          this.#persistence.database
-            .prepare(
-              'DELETE FROM prompt_drafts WHERE session_id = ?'
-            )
-            .run(input.sessionId);
-        });
-      persist();
+      this.#persistence.recordPromptDelivery({
+        submissionId: input.submissionId,
+        sessionId: input.sessionId,
+        runId: input.runId,
+        content: input.content,
+        createdAt: this.#now()
+      });
       this.#logSubmissionPhase(
         input,
         'persistence',
@@ -325,7 +259,7 @@ export class PromptCoordinator {
           input.content,
           'utf8'
         ),
-        lineCount: countLines(input.content)
+        lineCount: countTextLines(input.content)
       },
       error:
         cause === undefined
@@ -337,22 +271,6 @@ export class PromptCoordinator {
             )
     });
   }
-}
-
-function mapHistoryEntry(row: {
-  id: string;
-  session_id: string;
-  run_id: string;
-  content: string;
-  created_at: string;
-}): PromptHistoryEntry {
-  return {
-    submissionId: row.id,
-    sessionId: row.session_id,
-    runId: row.run_id,
-    content: row.content,
-    createdAt: row.created_at
-  };
 }
 
 function assertPromptSize(content: string): void {
@@ -367,12 +285,6 @@ function assertPromptSize(content: string): void {
 
 function normalizeForTerminal(content: string): string {
   return `${content.replace(/\r\n|\r|\n/g, '\r')}\r`;
-}
-
-function countLines(content: string): number {
-  return content.length === 0
-    ? 0
-    : content.split(/\r\n|\r|\n/).length;
 }
 
 export class PromptCoordinatorError extends Error {

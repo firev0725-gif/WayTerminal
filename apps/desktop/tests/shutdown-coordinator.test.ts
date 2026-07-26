@@ -37,18 +37,20 @@ describe('ApplicationShutdownCoordinator', () => {
     );
   });
 
-  test('with no active Run, teardown completes before quit', async () => {
+  test('with no active Run, reconciliation and teardown complete before termination', async () => {
     const sequence: string[] = [];
     const coordinator = new ApplicationShutdownCoordinator({
       getActiveRunCount: () => 0,
       confirm: async () => false,
       closeRunStartGate: () => undefined,
-      shutdownAll: async () => undefined,
+      shutdownAll: async () => {
+        sequence.push('shutdown');
+      },
       teardown: async () => {
         sequence.push('teardown');
       },
       terminate: () => {
-        sequence.push('quit');
+        sequence.push('terminate');
       },
       reportFailure: vi.fn()
     });
@@ -57,7 +59,11 @@ describe('ApplicationShutdownCoordinator', () => {
       coordinator.request('window-close')
     ).resolves.toBe('completed');
 
-    expect(sequence).toEqual(['teardown', 'quit']);
+    expect(sequence).toEqual([
+      'shutdown',
+      'teardown',
+      'terminate'
+    ]);
   });
 
   test('loss of the last window escalates a pending cancelled dialog to cleanup', async () => {
@@ -66,14 +72,14 @@ describe('ApplicationShutdownCoordinator', () => {
     const shutdownAll = vi.fn(async () => {
       activeRunCount = 0;
     });
-    const quit = vi.fn();
+    const terminate = vi.fn();
     const coordinator = new ApplicationShutdownCoordinator({
       getActiveRunCount: () => activeRunCount,
       confirm: async () => await confirmation.promise,
       closeRunStartGate: () => undefined,
       shutdownAll,
       teardown: async () => undefined,
-      terminate: quit,
+      terminate,
       reportFailure: vi.fn()
     });
 
@@ -86,12 +92,12 @@ describe('ApplicationShutdownCoordinator', () => {
     expect(shutdownAll).toHaveBeenCalledExactlyOnceWith(
       'window-close'
     );
-    expect(quit).toHaveBeenCalledOnce();
+    expect(terminate).toHaveBeenCalledOnce();
   });
 
   test('cleanup failure aborts quit and is reported', async () => {
     const failure = new Error('process 42 is still alive');
-    const quit = vi.fn();
+    const terminate = vi.fn();
     const reportFailure = vi.fn();
     const coordinator = new ApplicationShutdownCoordinator({
       getActiveRunCount: () => 1,
@@ -101,7 +107,7 @@ describe('ApplicationShutdownCoordinator', () => {
         throw failure;
       },
       teardown: async () => undefined,
-      terminate: quit,
+      terminate,
       reportFailure
     });
 
@@ -109,17 +115,60 @@ describe('ApplicationShutdownCoordinator', () => {
       coordinator.request('window-close')
     ).resolves.toBe('failed');
 
-    expect(quit).not.toHaveBeenCalled();
+    expect(terminate).not.toHaveBeenCalled();
     expect(reportFailure).toHaveBeenCalledExactlyOnceWith(
       'window-close',
       failure
     );
   });
 
+  test('an active-Run count failure is reported without re-reading the failed boundary', async () => {
+    const failure = new Error('active Run query failed');
+    const getActiveRunCount = vi.fn(() => {
+      throw failure;
+    });
+    const reportFailure = vi.fn();
+    const logs: StructuredLogEntry[] = [];
+    const coordinator = new ApplicationShutdownCoordinator({
+      getActiveRunCount,
+      confirm: vi.fn(),
+      closeRunStartGate: vi.fn(),
+      shutdownAll: vi.fn(),
+      teardown: vi.fn(),
+      terminate: vi.fn(),
+      reportFailure,
+      logSink: {
+        write(entry) {
+          logs.push(entry);
+        }
+      }
+    });
+
+    await expect(
+      coordinator.request('window-close')
+    ).resolves.toBe('failed');
+
+    expect(getActiveRunCount).toHaveBeenCalledOnce();
+    expect(reportFailure).toHaveBeenCalledExactlyOnceWith(
+      'window-close',
+      failure
+    );
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        level: 'error',
+        event: 'app.shutdown.failed',
+        context: expect.objectContaining({
+          phase: 'coordination',
+          activeRunCount: 'unavailable'
+        })
+      })
+    );
+  });
+
   test('teardown failure enters blocked state and an explicit retry can complete', async () => {
     const failure = new Error('database close failed');
     let teardownShouldFail = true;
-    const quit = vi.fn();
+    const terminate = vi.fn();
     const reportFailure = vi.fn();
     const coordinator = new ApplicationShutdownCoordinator({
       getActiveRunCount: () => 0,
@@ -131,7 +180,7 @@ describe('ApplicationShutdownCoordinator', () => {
           throw failure;
         }
       },
-      terminate: quit,
+      terminate,
       reportFailure
     });
 
@@ -139,7 +188,7 @@ describe('ApplicationShutdownCoordinator', () => {
       coordinator.request('window-close')
     ).resolves.toBe('failed');
     expect(coordinator.state).toBe('blocked');
-    expect(quit).not.toHaveBeenCalled();
+    expect(terminate).not.toHaveBeenCalled();
     expect(reportFailure).toHaveBeenCalledExactlyOnceWith(
       'window-close',
       failure
@@ -150,7 +199,7 @@ describe('ApplicationShutdownCoordinator', () => {
       coordinator.request('retry')
     ).resolves.toBe('completed');
     expect(coordinator.state).toBe('complete');
-    expect(quit).toHaveBeenCalledOnce();
+    expect(terminate).toHaveBeenCalledOnce();
   });
 
   test('a repeated close retries the blocked shutdown phase after the root PTY exited', async () => {
@@ -166,14 +215,14 @@ describe('ApplicationShutdownCoordinator', () => {
       }
     });
     const teardown = vi.fn(async () => undefined);
-    const quit = vi.fn();
+    const terminate = vi.fn();
     const coordinator = new ApplicationShutdownCoordinator({
       getActiveRunCount: () => activeRunCount,
       confirm,
       closeRunStartGate: () => undefined,
       shutdownAll,
       teardown,
-      terminate: quit,
+      terminate,
       reportFailure: vi.fn()
     });
 
@@ -195,7 +244,7 @@ describe('ApplicationShutdownCoordinator', () => {
       'window-close'
     );
     expect(teardown).toHaveBeenCalledOnce();
-    expect(quit).toHaveBeenCalledOnce();
+    expect(terminate).toHaveBeenCalledOnce();
   });
 
   test('confirmation closes the Run-start gate before active Run shutdown', async () => {
@@ -218,7 +267,7 @@ describe('ApplicationShutdownCoordinator', () => {
         sequence.push('teardown');
       },
       terminate: () => {
-        sequence.push('quit');
+        sequence.push('terminate');
       },
       reportFailure: vi.fn()
     });
@@ -232,7 +281,7 @@ describe('ApplicationShutdownCoordinator', () => {
       'gate',
       'shutdown',
       'teardown',
-      'quit'
+      'terminate'
     ]);
   });
 });

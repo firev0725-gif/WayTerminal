@@ -254,6 +254,193 @@ describe('PtyManager', () => {
     });
   });
 
+  test('process-tree capture failures identify the exact Run and shutdown stage', async () => {
+    const logs: StructuredLogEntry[] = [];
+    const processes = new InMemoryPtyProcesses(false);
+    const processTrees = new InMemoryProcessTreeAdapter(processes);
+    const failure = new Error('CIM capture unavailable');
+    processTrees.captureFailure = failure;
+    const manager = new PtyManager(
+      {
+        write(entry) {
+          logs.push(entry);
+        }
+      },
+      {
+        spawnPty: () => processes.spawn(),
+        processTrees,
+        deadline: new ManualShutdownDeadline()
+      }
+    );
+    const run = manager.start({
+      id: 'run-capture-failure',
+      executable: 'in-memory',
+      args: [],
+      cwd: process.cwd(),
+      cols: 80,
+      rows: 24
+    });
+
+    await expect(
+      manager.shutdownAll({
+        reason: 'app-shutdown',
+        gracefulDeadlineMs: 1_250
+      })
+    ).rejects.toMatchObject({
+      code: 'PROCESS_TREE_KILL_FAILED',
+      shutdownStageFailures: [
+        {
+          runId: run.id,
+          rootPid: run.pid,
+          stage: 'initial-capture'
+        }
+      ]
+    });
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        level: 'error',
+        event: 'pty.shutdown.stage.failed',
+        runId: run.id,
+        context: expect.objectContaining({
+          rootPid: run.pid,
+          stage: 'initial-capture',
+          reason: 'app-shutdown'
+        })
+      })
+    );
+
+  });
+
+  test('grace-verification failure retains a child tree after the root PTY exits', async () => {
+    const processes = new InMemoryPtyProcesses();
+    const processTrees = new InMemoryProcessTreeAdapter(processes);
+    processTrees.findAliveFailure = new Error(
+      'process verification unavailable'
+    );
+    const manager = new PtyManager(undefined, {
+      spawnPty: () => processes.spawn(),
+      processTrees,
+      deadline: new ManualShutdownDeadline()
+    });
+    const run = manager.start({
+      id: 'run-grace-verification-failure',
+      executable: 'in-memory',
+      args: [],
+      cwd: process.cwd(),
+      cols: 80,
+      rows: 24
+    });
+    processTrees.addChild(run.pid, 8_101);
+
+    await expect(
+      manager.shutdownAll({
+        reason: 'app-shutdown',
+        gracefulDeadlineMs: 1_250
+      })
+    ).rejects.toMatchObject({
+      code: 'PROCESS_TREE_KILL_FAILED',
+      shutdownStageFailures: [
+        {
+          runId: run.id,
+          rootPid: run.pid,
+          stage: 'grace-verification'
+        }
+      ]
+    });
+    expect(manager.activeRunCount).toBe(0);
+
+    processTrees.findAliveFailure = undefined;
+    const retry = await manager.shutdownAll({
+      reason: 'app-shutdown-retry',
+      gracefulDeadlineMs: 1_250
+    });
+
+    expect(retry.runs).toEqual([
+      expect.objectContaining({
+        runId: run.id,
+        rootPid: run.pid,
+        outcome: 'forced',
+        survivingPids: []
+      })
+    ]);
+    expect(processTrees.forceTerminateCalls).toContain(8_101);
+  });
+
+  test('force-termination failures identify the exact Run and shutdown stage', async () => {
+    const logs: StructuredLogEntry[] = [];
+    const processes = new InMemoryPtyProcesses(false);
+    const processTrees = new InMemoryProcessTreeAdapter(processes);
+    const deadline = new ManualShutdownDeadline();
+    processTrees.forceTerminateFailure = new Error(
+      'taskkill unavailable'
+    );
+    const manager = new PtyManager(
+      {
+        write(entry) {
+          logs.push(entry);
+        }
+      },
+      {
+        spawnPty: () => processes.spawn(),
+        processTrees,
+        deadline
+      }
+    );
+    const run = manager.start({
+      id: 'run-force-failure',
+      executable: 'in-memory',
+      args: [],
+      cwd: process.cwd(),
+      cols: 80,
+      rows: 24
+    });
+    processTrees.addChild(run.pid, 8_101);
+
+    const shutdown = manager.shutdownAll({
+      reason: 'app-shutdown',
+      gracefulDeadlineMs: 1_250
+    });
+    await deadline.elapse();
+
+    await expect(shutdown).rejects.toMatchObject({
+      code: 'PROCESS_TREE_KILL_FAILED',
+      shutdownStageFailures: [
+        {
+          runId: run.id,
+          rootPid: run.pid,
+          stage: 'force-terminate'
+        }
+      ]
+    });
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        level: 'error',
+        event: 'pty.shutdown.stage.failed',
+        runId: run.id,
+        context: expect.objectContaining({
+          rootPid: run.pid,
+          stage: 'force-terminate'
+        })
+      })
+    );
+
+    processes.emitExitIfKnown(run.pid, 1);
+    processTrees.forceTerminateFailure = undefined;
+    const retry = await manager.shutdownAll({
+      reason: 'app-shutdown-retry',
+      gracefulDeadlineMs: 1_250
+    });
+
+    expect(retry.runs).toEqual([
+      expect.objectContaining({
+        runId: run.id,
+        outcome: 'forced',
+        survivingPids: []
+      })
+    ]);
+    expect(processTrees.forceTerminateCalls).toContain(8_101);
+  });
+
   test('retry preserves and cleans a failed process tree after its root PTY exited', async () => {
     const processes = new InMemoryPtyProcesses(false);
     const processTrees = new InMemoryProcessTreeAdapter(processes);
@@ -852,6 +1039,9 @@ class InMemoryProcessTreeAdapter {
   readonly #trees = new Map<number, number[]>();
   readonly #alive = new Set<number>();
   readonly #surviveForce = new Set<number>();
+  captureFailure: Error | undefined;
+  forceTerminateFailure: Error | undefined;
+  findAliveFailure: Error | undefined;
 
   constructor(
     private readonly processes: InMemoryPtyProcesses
@@ -879,11 +1069,17 @@ class InMemoryProcessTreeAdapter {
 
   async capture(rootPid: number): Promise<number[]> {
     this.captureCalls.push(rootPid);
+    if (this.captureFailure !== undefined) {
+      throw this.captureFailure;
+    }
     return [...(this.#trees.get(rootPid) ?? [rootPid])];
   }
 
   async forceTerminate(rootPid: number): Promise<void> {
     this.forceTerminateCalls.push(rootPid);
+    if (this.forceTerminateFailure !== undefined) {
+      throw this.forceTerminateFailure;
+    }
     for (const pid of this.#trees.get(rootPid) ?? [rootPid]) {
       if (!this.#surviveForce.has(pid)) {
         this.#alive.delete(pid);
@@ -894,6 +1090,9 @@ class InMemoryProcessTreeAdapter {
 
   async findAlive(pids: readonly number[]): Promise<number[]> {
     this.findAliveCalls.push([...pids]);
+    if (this.findAliveFailure !== undefined) {
+      throw this.findAliveFailure;
+    }
     return pids.filter((pid) => this.#alive.has(pid));
   }
 }

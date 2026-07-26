@@ -30,6 +30,10 @@ import type {
   WorkspaceSummaryDto
 } from '../../src-shared/persistence-contract';
 import type { ShellProfileId } from '../../src-shared/shell-profiles';
+import type {
+  PromptComposerSnapshot,
+  PromptHistoryEntry
+} from '../../src-shared/prompt-contract';
 
 import {
   openDatabase,
@@ -1113,12 +1117,138 @@ export class PersistenceGateway {
       stopReason: string;
     }>
   ): TerminalRunRecordDto[] {
-    const apply = this.#db.transaction(() =>
-      runs.map(({ runId, stopReason }) =>
-        this.markRunStopping(runId, stopReason)
-      )
-    );
+    const apply = this.#db.transaction(() => {
+      const statement = this.#db.prepare(
+        `UPDATE terminal_runs
+         SET status = 'stopping', stop_reason = ?
+         WHERE id = ?
+           AND status IN ('starting', 'running', 'stopping')`
+      );
+      return runs.map(({ runId, stopReason }) => {
+        const result = statement.run(stopReason, runId);
+        assertRunTransitionChanged(
+          result.changes,
+          runId,
+          'starting|running|stopping',
+          'stopping'
+        );
+        return this.requireRun(runId);
+      });
+    });
     return apply();
+  }
+
+  readPromptComposer(
+    sessionId: string,
+    historyLimit: number
+  ): PromptComposerSnapshot {
+    this.getSession(sessionId);
+    const draft = this.#db
+      .prepare(
+        `SELECT content, updated_at
+         FROM prompt_drafts
+         WHERE session_id = ?`
+      )
+      .get(sessionId) as
+      | { content: string; updated_at: string }
+      | undefined;
+    const history = this.#db
+      .prepare(
+        `SELECT id, session_id, run_id, content, created_at
+         FROM prompt_history
+         WHERE session_id = ?
+         ORDER BY created_at DESC, id DESC
+         LIMIT ?`
+      )
+      .all(sessionId, historyLimit) as PromptHistoryRow[];
+
+    return {
+      sessionId,
+      draft:
+        draft === undefined
+          ? { content: '', updatedAt: null }
+          : {
+              content: draft.content,
+              updatedAt: draft.updated_at
+            },
+      history: history.map(mapPromptHistoryRow)
+    };
+  }
+
+  savePromptDraft(input: {
+    sessionId: string;
+    content: string;
+    updatedAt: string;
+  }): void {
+    this.getSession(input.sessionId);
+    const persist = this.#db.transaction(() => {
+      if (input.content.length === 0) {
+        this.#db
+          .prepare(
+            'DELETE FROM prompt_drafts WHERE session_id = ?'
+          )
+          .run(input.sessionId);
+        return;
+      }
+      this.#db
+        .prepare(
+          `INSERT INTO prompt_drafts (
+             session_id, content, updated_at
+           ) VALUES (?, ?, ?)
+           ON CONFLICT(session_id) DO UPDATE SET
+             content = excluded.content,
+             updated_at = excluded.updated_at`
+        )
+        .run(
+          input.sessionId,
+          input.content,
+          input.updatedAt
+        );
+    });
+    persist();
+  }
+
+  findPromptHistoryEntry(
+    submissionId: string
+  ): PromptHistoryEntry | null {
+    const row = this.#db
+      .prepare(
+        `SELECT id, session_id, run_id, content, created_at
+         FROM prompt_history
+         WHERE id = ?`
+      )
+      .get(submissionId) as PromptHistoryRow | undefined;
+    return row === undefined ? null : mapPromptHistoryRow(row);
+  }
+
+  recordPromptDelivery(input: {
+    submissionId: string;
+    sessionId: string;
+    runId: string;
+    content: string;
+    createdAt: string;
+  }): void {
+    const persist = this.#db.transaction(() => {
+      this.#db
+        .prepare(
+          `INSERT INTO prompt_history (
+             id, session_id, run_id, content, created_at
+           ) VALUES (?, ?, ?, ?, ?)`
+        )
+        .run(
+          input.submissionId,
+          input.sessionId,
+          input.runId,
+          input.content,
+          input.createdAt
+        );
+      this.#db
+        .prepare(
+          'DELETE FROM prompt_drafts WHERE session_id = ?'
+        )
+        .run(input.sessionId);
+    });
+    persist();
   }
 
   markRunTerminal(
@@ -1180,6 +1310,26 @@ export class PersistenceGateway {
   isActiveStatus(status: RunStatus): boolean {
     return (ACTIVE_RUN_STATUSES as readonly string[]).includes(status);
   }
+}
+
+interface PromptHistoryRow {
+  id: string;
+  session_id: string;
+  run_id: string;
+  content: string;
+  created_at: string;
+}
+
+function mapPromptHistoryRow(
+  row: PromptHistoryRow
+): PromptHistoryEntry {
+  return {
+    submissionId: row.id,
+    sessionId: row.session_id,
+    runId: row.run_id,
+    content: row.content,
+    createdAt: row.created_at
+  };
 }
 
 interface WorkspaceRow {

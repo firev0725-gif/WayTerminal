@@ -21,6 +21,7 @@ import {
   WAYTERMINAL_APP_ID
 } from './lifecycle/application-profile';
 import { terminateApplication } from './lifecycle/application-termination';
+import { terminateFailedStartup } from './lifecycle/fatal-startup';
 import { reportPersistenceStartupFailure } from './lifecycle/persistence-startup-failure';
 import {
   ApplicationShutdownCoordinator,
@@ -57,7 +58,7 @@ let unregisterTerminalIpc: (() => void) | null = null;
 let unregisterUiIpc: (() => void) | null = null;
 let unregisterWorkspaceSessionIpc: (() => void) | null = null;
 const shutdownCoordinator = new ApplicationShutdownCoordinator({
-  getActiveRunCount: () => ptyManager.activeRunCount,
+  getActiveRunCount: getShutdownRunCount,
   confirm: showShutdownConfirmation,
   closeRunStartGate: () => {
     if (sessionRuntime === null) {
@@ -190,24 +191,14 @@ function installApplicationLifecycle(
       });
     } catch (cause) {
       reportPersistenceStartupFailure(cause, dialog);
-      if (persistence !== null) {
-        try {
-          persistence.close();
-          persistence = null;
-        } catch (closeCause) {
-          consoleStructuredLogSink.write({
-            timestamp: new Date().toISOString(),
-            level: 'error',
-            component: 'app-lifecycle',
-            event: 'app.persistence.startup_cleanup.failed',
-            runId: undefined,
-            durationMs: undefined,
-            context: {},
-            error: serializeError(closeCause)
-          });
-        }
-      }
-      app.quit();
+      const failedPersistence = persistence;
+      persistence = null;
+      terminateFailedStartup({
+        cleanup: () => {
+          failedPersistence?.close();
+        },
+        terminate: terminateApplication
+      });
       return;
     }
 
@@ -379,31 +370,45 @@ function installApplicationLifecycle(
 
 async function teardownApplication(): Promise<void> {
   const startedAt = performance.now();
+  let phase:
+    | 'terminal-ipc-unregister'
+    | 'interaction-ipc-unregister'
+    | 'prompt-ipc-unregister'
+    | 'ui-ipc-unregister'
+    | 'workspace-ipc-unregister'
+    | 'persistence-close'
+    | 'runtime-release' = 'terminal-ipc-unregister';
   try {
     if (unregisterTerminalIpc !== null) {
       unregisterTerminalIpc();
       unregisterTerminalIpc = null;
     }
+    phase = 'interaction-ipc-unregister';
     if (unregisterInteractionIpc !== null) {
       unregisterInteractionIpc();
       unregisterInteractionIpc = null;
     }
+    phase = 'prompt-ipc-unregister';
     if (unregisterPromptIpc !== null) {
       unregisterPromptIpc();
       unregisterPromptIpc = null;
     }
+    phase = 'ui-ipc-unregister';
     if (unregisterUiIpc !== null) {
       unregisterUiIpc();
       unregisterUiIpc = null;
     }
+    phase = 'workspace-ipc-unregister';
     if (unregisterWorkspaceSessionIpc !== null) {
       unregisterWorkspaceSessionIpc();
       unregisterWorkspaceSessionIpc = null;
     }
+    phase = 'persistence-close';
     if (persistence !== null) {
       persistence.close();
       persistence = null;
     }
+    phase = 'runtime-release';
     sessionRuntime = null;
     interactionModel = null;
     promptCoordinator = null;
@@ -425,7 +430,9 @@ async function teardownApplication(): Promise<void> {
       event: 'app.teardown.failed',
       runId: undefined,
       durationMs: performance.now() - startedAt,
-      context: {},
+      context: {
+        phase
+      },
       error: serializeError(cause)
     });
     throw cause;
@@ -483,7 +490,7 @@ function installInteractionWindowTracking(
 }
 
 async function showShutdownConfirmation(): Promise<boolean> {
-  const activeRunCount = ptyManager.activeRunCount;
+  const activeRunCount = getShutdownRunCount();
   const options = {
     type: 'warning' as const,
     title: 'Stop active terminals?',
@@ -505,6 +512,13 @@ async function showShutdownConfirmation(): Promise<boolean> {
       : await dialog.showMessageBox(parent, options);
 
   return result.response === 0;
+}
+
+function getShutdownRunCount(): number {
+  return (
+    sessionRuntime?.shutdownRunCount ??
+    ptyManager.activeRunCount
+  );
 }
 
 async function shutdownPtys(
@@ -553,6 +567,16 @@ function reportShutdownFailure(
     cause instanceof SessionRuntimeError
       ? cause.processTreeFailures
       : [];
+  const shutdownStageFailures =
+    cause instanceof SessionRuntimeError
+      ? cause.shutdownStageFailures
+      : [];
+  const failedRunIds = [
+    ...new Set([
+      ...processTreeFailures.map(({ runId }) => runId),
+      ...shutdownStageFailures.map(({ runId }) => runId)
+    ])
+  ];
   consoleStructuredLogSink.write({
     timestamp: new Date().toISOString(),
     level: 'error',
@@ -564,8 +588,12 @@ function reportShutdownFailure(
       reason,
       shutdownState: shutdownCoordinator.state,
       activeRunCount: ptyManager.activeRunCount,
-      failedRunIds: processTreeFailures
-        .map(({ runId }) => runId)
+      failedRunIds: failedRunIds.join(','),
+      failedShutdownStages: shutdownStageFailures
+        .map(
+          ({ runId, rootPid, stage }) =>
+            `${runId}:${rootPid}:${stage}`
+        )
         .join(','),
       survivingPids: processTreeFailures
         .flatMap(({ survivingPids }) => survivingPids)

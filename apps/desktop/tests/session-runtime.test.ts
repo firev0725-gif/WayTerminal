@@ -20,6 +20,7 @@ import {
 import { SessionInteractionModel } from '../src-main/interaction/session-interaction-model';
 import { terminalChannels } from '../src-shared/terminal-contract';
 import { interactionChannels } from '../src-shared/interaction-contract';
+import type { StructuredLogEntry } from '../src-main/observability/structured-logger';
 
 const gateways: PersistenceGateway[] = [];
 
@@ -217,6 +218,106 @@ describe('SessionRuntime', () => {
 
     expect(persistence.getLatestRun(sessionId)).toBeNull();
     expect(pty.activeRunCount).toBe(0);
+  });
+
+  test('shutdown counts and waits for a starting Run before reconciling ownership', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new FakePtyManager();
+    const runtime = createRuntime(persistence, pty);
+
+    const starting = runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(52)
+    });
+
+    expect(runtime.shutdownRunCount).toBe(1);
+    const shutdown = runtime.shutdownAll({
+      reason: 'app-shutdown',
+      gracefulDeadlineMs: 1_250
+    });
+    const [started, report] = await Promise.all([
+      starting,
+      shutdown
+    ]);
+
+    expect(report.runs).toEqual([
+      expect.objectContaining({
+        runId: started.runId,
+        sessionId,
+        survivingPids: []
+      })
+    ]);
+    expect(runtime.shutdownRunCount).toBe(0);
+    expect(persistence.getRun(started.runId)).toMatchObject({
+      status: 'exited',
+      stopReason: 'app-shutdown'
+    });
+  });
+
+  test('interaction transition failures are logged and propagated before PTY output delivery', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new FakePtyManager();
+    const sender = new FakeWebContents(53);
+    const failure = new Error('injected unread transition failure');
+    const logs: StructuredLogEntry[] = [];
+    const runtime = new SessionRuntime(
+      persistence,
+      pty as unknown as PtyManager,
+      new RunOwnershipRegistry(),
+      {
+        write(entry) {
+          logs.push(entry);
+        }
+      },
+      {
+        observe(event) {
+          if (event.type === 'pty-output') {
+            throw failure;
+          }
+          return null;
+        }
+      }
+    );
+    const started = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender
+    });
+    sender.messages.length = 0;
+
+    expect(() => pty.emitData('must not be delivered')).toThrow(
+      /injected unread transition failure/
+    );
+    expect(sender.messages).not.toContainEqual({
+      channel: terminalChannels.data,
+      payload: expect.anything()
+    });
+    expect(sender.messages).toContainEqual({
+      channel: interactionChannels.failure,
+      payload: {
+        code: 'INTERNAL_ERROR',
+        message: expect.stringContaining(
+          'injected unread transition failure'
+        ),
+        eventType: 'pty-output',
+        sessionId,
+        runId: started.runId
+      }
+    });
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        level: 'error',
+        event: 'session.interaction.observe.failed',
+        runId: started.runId,
+        context: expect.objectContaining({
+          eventType: 'pty-output',
+          sessionId
+        })
+      })
+    );
   });
 
   test('renderer stop reason survives the PTY exit transition', async () => {
@@ -584,6 +685,32 @@ describe('SessionRuntime', () => {
     });
   });
 
+  test('application shutdown replaces an existing stopping reason for every active Run', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new FakePtyManager();
+    const runtime = createRuntime(persistence, pty);
+    const started = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(54)
+    });
+    persistence.markRunStopping(
+      started.runId,
+      'renderer-request'
+    );
+
+    await runtime.shutdownAll({
+      reason: 'app-shutdown',
+      gracefulDeadlineMs: 1_250
+    });
+
+    expect(persistence.getRun(started.runId)).toMatchObject({
+      status: 'exited',
+      stopReason: 'app-shutdown'
+    });
+  });
+
   test('application shutdown marks every Run stopping before one bounded PTY batch', async () => {
     const { persistence, sessionId } = createPersistence();
     const workspaceId =
@@ -939,7 +1066,7 @@ describe('SessionRuntime', () => {
     });
   });
 
-  test('shutdown retries an already-stopping Run without rewriting its reason', async () => {
+  test('shutdown retries an already-stopping Run with the application lifecycle reason', async () => {
     const { persistence, sessionId } = createPersistence();
     const pty = new FakePtyManager();
     const runtime = createRuntime(persistence, pty);
@@ -965,7 +1092,7 @@ describe('SessionRuntime', () => {
 
     expect(persistence.getLatestRun(sessionId)).toMatchObject({
       status: 'exited',
-      stopReason: 'renderer-request'
+      stopReason: 'app-shutdown'
     });
   });
 });

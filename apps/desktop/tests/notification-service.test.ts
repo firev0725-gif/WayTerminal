@@ -4,6 +4,7 @@ import {
   NotificationService,
   type StructuredAgentNotificationIntent
 } from '../src-main/notifications/notification-service';
+import type { StructuredLogEntry } from '../src-main/observability/structured-logger';
 
 describe('NotificationService', () => {
   test('accepts trusted structured events once and routes clicks to the exact target', () => {
@@ -85,4 +86,74 @@ describe('NotificationService', () => {
     });
     expect(show).not.toHaveBeenCalled();
   });
+
+  test.each([
+    {
+      expectedEvent: 'notification.validation_failed',
+      failure: new Error('validator unavailable'),
+      sourceValidator: {
+        isTrusted(): boolean {
+          throw new Error('validator unavailable');
+        }
+      },
+      adapter: { show: vi.fn() }
+    },
+    {
+      expectedEvent: 'notification.show_failed',
+      failure: new Error('OS notification unavailable'),
+      sourceValidator: {
+        isTrusted(): boolean {
+          return true;
+        }
+      },
+      adapter: {
+        show(): void {
+          throw new Error('OS notification unavailable');
+        }
+      }
+    }
+  ])(
+    'logs structured target context when $expectedEvent escapes',
+    ({ expectedEvent, failure, sourceValidator, adapter }) => {
+      const logs: StructuredLogEntry[] = [];
+      const intent: StructuredAgentNotificationIntent = {
+        source: {
+          type: 'structured-agent-event',
+          adapterId: 'grok',
+          eventId: 'event-failure'
+        },
+        kind: 'attention-required',
+        workspaceId: crypto.randomUUID(),
+        sessionId: crypto.randomUUID(),
+        title: 'Needs attention',
+        body: 'Open the target.'
+      };
+      const service = new NotificationService({
+        sourceValidator,
+        adapter,
+        targetRouter: { route: vi.fn() },
+        logSink: {
+          write(entry) {
+            logs.push(entry);
+          }
+        }
+      });
+
+      expect(() => service.publish(intent)).toThrow(
+        failure.message
+      );
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          level: 'error',
+          event: expectedEvent,
+          context: expect.objectContaining({
+            adapterId: 'grok',
+            sourceEventId: 'event-failure',
+            workspaceId: intent.workspaceId,
+            sessionId: intent.sessionId
+          })
+        })
+      );
+    }
+  );
 });

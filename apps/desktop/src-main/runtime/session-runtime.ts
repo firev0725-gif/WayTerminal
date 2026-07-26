@@ -4,7 +4,8 @@ import type {
   PtyManager,
   PtyRun,
   PtyRunShutdownReport,
-  PtyShutdownReport
+  PtyShutdownReport,
+  PtyShutdownStageFailure
 } from '../pty/pty-manager';
 import { PtyManagerError } from '../pty/pty-manager';
 import type { PersistenceGateway } from '../persistence/persistence-gateway';
@@ -90,12 +91,14 @@ export interface RunShutdownReport {
 
 export class SessionRuntimeError extends Error {
   readonly processTreeFailures: ProcessTreeFailure[];
+  readonly shutdownStageFailures: PtyShutdownStageFailure[];
 
   constructor(
     readonly code: string,
     message: string,
     options: ErrorOptions & {
       processTreeFailures?: readonly ProcessTreeFailure[];
+      shutdownStageFailures?: readonly PtyShutdownStageFailure[];
     } = {}
   ) {
     super(message, options);
@@ -104,6 +107,10 @@ export class SessionRuntimeError extends Error {
       options.processTreeFailures?.map((failure) => ({
         ...failure,
         survivingPids: [...failure.survivingPids]
+      })) ?? [];
+    this.shutdownStageFailures =
+      options.shutdownStageFailures?.map((failure) => ({
+        ...failure
       })) ?? [];
   }
 }
@@ -120,6 +127,10 @@ export class SessionRuntime {
   readonly #pendingTerminalReports = new Map<
     string,
     PtyRunShutdownReport
+  >();
+  readonly #inFlightRunStarts = new Map<
+    string,
+    Promise<void>
   >();
   #acceptingRunStarts = true;
 
@@ -190,6 +201,11 @@ export class SessionRuntime {
       throw startError;
     }
     const run = this.persistence.beginRun(session.id);
+    const startCompletion = createCompletion();
+    this.#inFlightRunStarts.set(
+      run.id,
+      startCompletion.promise
+    );
     let pty: PtyRun | undefined;
     let rollingBack = false;
 
@@ -268,14 +284,37 @@ export class SessionRuntime {
           });
         }
         if (terminalPersisted) {
-          this.#publishInteraction(
+          let interactionCause: unknown;
+          try {
+            this.#publishInteraction(
+              {
+                type: 'run-transition',
+                sessionId: session.id,
+                runId: run.id
+              },
+              owner?.sender ?? input.sender
+            );
+          } catch (cause) {
+            interactionCause = cause;
+          }
+          sendEvent(
+            owner?.sender ?? input.sender,
+            terminalChannels.exit,
             {
-              type: 'run-transition',
               sessionId: session.id,
-              runId: run.id
+              runId: run.id,
+              exitCode,
+              signal
             },
-            owner?.sender ?? input.sender
+            run.id,
+            session.id,
+            this.logSink
           );
+          this.#releaseOwnership(run.id);
+          if (interactionCause !== undefined) {
+            throw interactionCause;
+          }
+          return;
         }
 
         sendEvent(
@@ -466,6 +505,9 @@ export class SessionRuntime {
         error: serializeError(startError)
       });
       throw startError;
+    } finally {
+      this.#inFlightRunStarts.delete(run.id);
+      startCompletion.resolve();
     }
   }
 
@@ -811,6 +853,7 @@ export class SessionRuntime {
     request: SessionShutdownRequest
   ): Promise<RunShutdownReport> {
     this.closeRunStartGate();
+    await this.#waitForInFlightRunStarts();
     const recoveredPtyRuns =
       this.#recoverPendingTerminalTransitions();
     this.#assertActiveRunOwnershipReconciled();
@@ -818,7 +861,6 @@ export class SessionRuntime {
     const sessionIdsByRunId = new Map(
       this.#pendingShutdownSessionIds
     );
-    const stopReasonsByRunId = new Map<string, string>();
     const stoppingTransitions: Array<{
       runId: string;
       stopReason: string;
@@ -833,27 +875,15 @@ export class SessionRuntime {
           `Shutdown snapshot Run ${runId} could not be reconciled for Session ${owner.sessionId}`
         );
       }
-      const { run } = activeState;
-      if (run.status === 'stopping') {
-        if (run.stopReason === null) {
-          throw new SessionRuntimeError(
-            'INTERNAL_ERROR',
-            `Run ${runId} is stopping without a stop reason`
-          );
-        }
-        stopReasonsByRunId.set(runId, run.stopReason);
-      } else {
-        stoppingTransitions.push({
-          runId,
-          stopReason: request.reason
-        });
-        stopReasonsByRunId.set(runId, request.reason);
-      }
+      stoppingTransitions.push({
+        runId,
+        stopReason: request.reason
+      });
       sessionIdsByRunId.set(runId, owner.sessionId);
     }
     this.persistence.markRunsStopping(stoppingTransitions);
     for (const [runId, owner] of ownedRuns) {
-      owner.stopReason = stopReasonsByRunId.get(runId) ?? null;
+      owner.stopReason = request.reason;
       this.#pendingShutdownSessionIds.set(
         runId,
         owner.sessionId
@@ -985,6 +1015,21 @@ export class SessionRuntime {
     });
   }
 
+  get shutdownRunCount(): number {
+    const runIds = new Set(
+      this.persistence
+        .listAllActiveRuns()
+        .map(({ id }) => id)
+    );
+    for (const runId of this.ptyManager.listActiveRunIds()) {
+      runIds.add(runId);
+    }
+    for (const runId of this.#inFlightRunStarts.keys()) {
+      runIds.add(runId);
+    }
+    return runIds.size;
+  }
+
   isVerifiedActiveRun(input: {
     runId: string;
     sessionId: string;
@@ -1094,6 +1139,42 @@ export class SessionRuntime {
         );
       }
     }
+  }
+
+  async #waitForInFlightRunStarts(): Promise<void> {
+    const pending = [...this.#inFlightRunStarts.entries()];
+    if (pending.length === 0) {
+      return;
+    }
+    this.logSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'info',
+      component: 'session-runtime',
+      event: 'session.run.start_drain.started',
+      runId: undefined,
+      durationMs: undefined,
+      context: {
+        runCount: pending.length,
+        runIds: pending.map(([runId]) => runId).join(',')
+      },
+      error: undefined
+    });
+    await Promise.all(
+      pending.map(([, completion]) => completion)
+    );
+    this.logSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'info',
+      component: 'session-runtime',
+      event: 'session.run.start_drain.succeeded',
+      runId: undefined,
+      durationMs: undefined,
+      context: {
+        runCount: pending.length,
+        runIds: pending.map(([runId]) => runId).join(',')
+      },
+      error: undefined
+    });
   }
 
   #recoverPendingTerminalTransitions(): PtyRunShutdownReport[] {
@@ -1244,8 +1325,46 @@ export class SessionRuntime {
         },
         error: serializeError(cause)
       });
+      const error = toSessionRuntimeError(
+        cause,
+        'Session interaction transition'
+      );
+      if (
+        event.type === 'run-transition' ||
+        event.type === 'pty-output'
+      ) {
+        sendEvent(
+          sender,
+          interactionChannels.failure,
+          {
+            code: 'INTERNAL_ERROR',
+            message: error.message,
+            eventType: event.type,
+            sessionId: event.sessionId,
+            runId: event.runId
+          },
+          event.runId,
+          event.sessionId,
+          this.logSink
+        );
+      }
+      throw error;
     }
   }
+}
+
+function createCompletion(): {
+  promise: Promise<void>;
+  resolve(): void;
+} {
+  let resolvePromise: () => void = () => undefined;
+  const promise = new Promise<void>((resolve) => {
+    resolvePromise = resolve;
+  });
+  return {
+    promise,
+    resolve: resolvePromise
+  };
 }
 
 function sendEvent(
@@ -1309,7 +1428,8 @@ function toSessionRuntimeError(
   if (cause instanceof PtyManagerError) {
     return new SessionRuntimeError(cause.code, cause.message, {
       cause,
-      processTreeFailures: cause.processTreeFailures
+      processTreeFailures: cause.processTreeFailures,
+      shutdownStageFailures: cause.shutdownStageFailures
     });
   }
   return new SessionRuntimeError(

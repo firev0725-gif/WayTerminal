@@ -12,7 +12,8 @@ import {
 
 export const interactionChannels = {
   markRead: 'interaction:markRead',
-  changed: 'interaction:changed'
+  changed: 'interaction:changed',
+  failure: 'interaction:failure'
 } as const;
 
 export const sessionInteractionStateSchema = z
@@ -41,6 +42,20 @@ export type InteractionSnapshot = z.infer<
 >;
 
 export type SessionInteractionUpdate = SessionInteractionState;
+
+export const interactionFailureEventSchema = z
+  .object({
+    code: z.literal('INTERNAL_ERROR'),
+    message: z.string().min(1),
+    eventType: z.enum(['run-transition', 'pty-output']),
+    sessionId: z.uuid(),
+    runId: z.uuid()
+  })
+  .strict();
+
+export type InteractionFailureEvent = z.infer<
+  typeof interactionFailureEventSchema
+>;
 
 export const interactionWorkspaceCatalogSnapshotSchema =
   workspaceCatalogSnapshotSchema.safeExtend({
@@ -152,5 +167,8 @@ export interface InteractionApi {
   ): Promise<InteractionMarkReadResult>;
   onChanged(
     listener: (update: SessionInteractionUpdate) => void
+  ): () => void;
+  onFailure(
+    listener: (failure: InteractionFailureEvent) => void
   ): () => void;
 }

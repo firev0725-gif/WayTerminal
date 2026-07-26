@@ -64,8 +64,7 @@ export class ApplicationShutdownCoordinator {
   request(reason: ShutdownTrigger): Promise<ShutdownOutcome> {
     this.#log('app.shutdown.requested', {
       trigger: reason,
-      state: this.#state,
-      activeRunCount: this.#options.getActiveRunCount()
+      state: this.#state
     });
     if (
       reason === 'window-all-closed' ||
@@ -94,46 +93,55 @@ export class ApplicationShutdownCoordinator {
   }
 
   async #run(reason: ShutdownTrigger): Promise<ShutdownOutcome> {
+    let observedActiveRunCount: number | 'unavailable' =
+      'unavailable';
     try {
       const retryingBlockedShutdown =
         this.#state === 'blocked' &&
         this.#blockedPhase === 'shutdown';
-      if (
-        this.#options.getActiveRunCount() === 0 &&
-        !retryingBlockedShutdown
-      ) {
-        this.#closeRunStartGate();
+      const retryingBlockedTeardown =
+        this.#state === 'blocked' &&
+        this.#blockedPhase === 'teardown';
+      if (retryingBlockedTeardown) {
         await this.#teardownAndComplete();
         return 'completed';
       }
 
-      this.#state = 'confirming';
-      let confirmed: boolean;
-      if (retryingBlockedShutdown || this.#forceRequested) {
-        confirmed = true;
-        this.#log('app.shutdown.confirmation.bypassed', {
-          trigger: reason,
-          retryingBlockedShutdown,
-          forceRequested: this.#forceRequested
-        });
-      } else {
-        this.#log('app.shutdown.confirmation.started', {
-          trigger: reason,
-          activeRunCount: this.#options.getActiveRunCount()
-        });
-        confirmed = await this.#options.confirm(reason);
-      }
-      if (!confirmed && !this.#forceRequested) {
-        this.#state = 'idle';
-        this.#log('app.shutdown.confirmation.cancelled', {
-          trigger: reason
-        });
-        return 'cancelled';
-      }
-      if (!retryingBlockedShutdown && !this.#forceRequested) {
-        this.#log('app.shutdown.confirmation.confirmed', {
-          trigger: reason
-        });
+      const activeRunCount =
+        this.#options.getActiveRunCount();
+      observedActiveRunCount = activeRunCount;
+      if (activeRunCount !== 0) {
+        this.#state = 'confirming';
+        let confirmed: boolean;
+        if (retryingBlockedShutdown || this.#forceRequested) {
+          confirmed = true;
+          this.#log('app.shutdown.confirmation.bypassed', {
+            trigger: reason,
+            retryingBlockedShutdown,
+            forceRequested: this.#forceRequested
+          });
+        } else {
+          this.#log('app.shutdown.confirmation.started', {
+            trigger: reason,
+            activeRunCount
+          });
+          confirmed = await this.#options.confirm(reason);
+        }
+        if (!confirmed && !this.#forceRequested) {
+          this.#state = 'idle';
+          this.#log('app.shutdown.confirmation.cancelled', {
+            trigger: reason
+          });
+          return 'cancelled';
+        }
+        if (
+          !retryingBlockedShutdown &&
+          !this.#forceRequested
+        ) {
+          this.#log('app.shutdown.confirmation.confirmed', {
+            trigger: reason
+          });
+        }
       }
 
       this.#state = 'shutting-down';
@@ -145,6 +153,7 @@ export class ApplicationShutdownCoordinator {
       });
       await this.#options.shutdownAll(reason);
       const remaining = this.#options.getActiveRunCount();
+      observedActiveRunCount = remaining;
       if (remaining !== 0) {
         throw new Error(
           `Shutdown returned with ${remaining} active PTY run(s)`
@@ -165,7 +174,7 @@ export class ApplicationShutdownCoordinator {
         {
           trigger: reason,
           phase: this.#blockedPhase ?? 'coordination',
-          activeRunCount: this.#options.getActiveRunCount()
+          activeRunCount: observedActiveRunCount
         },
         'error',
         cause

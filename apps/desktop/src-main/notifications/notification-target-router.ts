@@ -8,6 +8,7 @@ import {
   type PersistenceGateway
 } from '../persistence/persistence-gateway';
 import type { WebContentsBoundary } from '../runtime/run-ownership';
+import { countActiveRunsByWorkspace } from '../runtime/live-run-counts';
 import type { LiveRunHydrationDto } from '../../src-shared/persistence-contract';
 import { layoutContainsSession } from '../../src-shared/layout-tree';
 
@@ -140,17 +141,4 @@ export class MainNotificationTargetRouter {
       throw cause;
     }
   }
-}
-
-function countActiveRunsByWorkspace(
-  liveRuns: readonly LiveRunHydrationDto[]
-): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const live of liveRuns) {
-    counts.set(
-      live.workspaceId,
-      (counts.get(live.workspaceId) ?? 0) + 1
-    );
-  }
-  return counts;
 }

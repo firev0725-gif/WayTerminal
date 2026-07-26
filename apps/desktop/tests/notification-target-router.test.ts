@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import path from 'node:path';
 
 import { MainNotificationTargetRouter } from '../src-main/notifications/notification-target-router';
+import {
+  NotificationService,
+  type StructuredAgentNotificationIntent
+} from '../src-main/notifications/notification-service';
 import { PersistenceGateway } from '../src-main/persistence/persistence-gateway';
 
 const gateways: PersistenceGateway[] = [];
@@ -83,6 +88,74 @@ describe('MainNotificationTargetRouter', () => {
       })
     );
     expect(focusWindow).not.toHaveBeenCalled();
+  });
+
+  test('a notification click routes through the real router to another exact Workspace and Session', () => {
+    const persistence = createPersistence();
+    const originalWorkspaceId =
+      persistence.bootstrap().activeWorkspace!.workspace.id;
+    const targetCatalog = persistence.createWorkspace({
+      name: 'Notification Workspace',
+      rootPath: path.join(process.cwd(), 'apps')
+    });
+    const targetWorkspace =
+      targetCatalog.activeWorkspace!.workspace;
+    const targetSession =
+      targetCatalog.activeWorkspace!.sessions[0]!.session;
+    persistence.openWorkspace(originalWorkspaceId);
+    let click: (() => void) | undefined;
+    const sender = {
+      id: 103,
+      isDestroyed: () => false,
+      send: vi.fn()
+    };
+    const focusWindow = vi.fn();
+    const reloadRenderer = vi.fn();
+    const router = new MainNotificationTargetRouter({
+      persistence,
+      sessionRuntime: {
+        reconcileAndAttachAll: () => []
+      },
+      getRenderer: () => sender,
+      focusWindow,
+      reloadRenderer
+    });
+    const service = new NotificationService({
+      sourceValidator: {
+        isTrusted: () => true
+      },
+      adapter: {
+        show(input) {
+          click = input.onClick;
+        }
+      },
+      targetRouter: router
+    });
+    const intent: StructuredAgentNotificationIntent = {
+      source: {
+        type: 'structured-agent-event',
+        adapterId: 'grok',
+        eventId: 'cross-workspace-event'
+      },
+      kind: 'attention-required',
+      workspaceId: targetWorkspace.id,
+      sessionId: targetSession.id,
+      title: 'Target ready',
+      body: 'Open exact target.'
+    };
+
+    service.publish(intent);
+    click?.();
+
+    const active = persistence.bootstrap().activeWorkspace!;
+    expect(active.workspace.id).toBe(
+      targetWorkspace.id
+    );
+    expect(active.layout?.activeSessionId).toBe(
+      targetSession.id
+    );
+    expect(focusWindow).toHaveBeenCalledOnce();
+    expect(reloadRenderer).toHaveBeenCalledOnce();
   });
 });
 

@@ -23,6 +23,7 @@ import {
   type PromptErrorCode,
   type PromptSendResult
 } from '../../src-shared/prompt-contract';
+import { countTextLines } from '../../src-shared/text-metrics';
 
 export interface PromptInvokeEvent {
   readonly sender: WebContentsBoundary;
@@ -78,7 +79,7 @@ export function registerPromptIpcHandlers({
             request.content,
             'utf8'
           ),
-          lineCount: countLines(request.content)
+          lineCount: countTextLines(request.content)
         })
       )
   );
@@ -130,7 +131,7 @@ function handlePromptSend(
           request.content,
           'utf8'
         ),
-        lineCount: countLines(request.content),
+        lineCount: countTextLines(request.content),
         delivery: value.delivery
       },
       error: undefined
@@ -310,10 +311,4 @@ function readStringField(
   }
   const value = (payload as Record<string, unknown>)[field];
   return typeof value === 'string' ? value : null;
-}
-
-function countLines(content: string): number {
-  return content.length === 0
-    ? 0
-    : content.split(/\r\n|\r|\n/).length;
 }

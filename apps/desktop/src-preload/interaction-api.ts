@@ -1,5 +1,6 @@
 import {
   interactionChannels,
+  interactionFailureEventSchema,
   interactionMarkReadRequestSchema,
   interactionMarkReadResultSchema,
   sessionInteractionStateSchema,
@@ -36,6 +37,22 @@ export function createInteractionApi(
       return () => {
         ipcRenderer.removeListener(
           interactionChannels.changed,
+          ipcListener
+        );
+      };
+    },
+
+    onFailure(listener) {
+      const ipcListener: IpcRendererListener = (
+        _event,
+        payload
+      ) => {
+        listener(interactionFailureEventSchema.parse(payload));
+      };
+      ipcRenderer.on(interactionChannels.failure, ipcListener);
+      return () => {
+        ipcRenderer.removeListener(
+          interactionChannels.failure,
           ipcListener
         );
       };

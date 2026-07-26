@@ -17,6 +17,7 @@ import { DatabaseError } from '../persistence/database';
 import type { SessionRuntime } from '../runtime/session-runtime';
 import { SessionRuntimeError } from '../runtime/session-runtime';
 import type { WebContentsBoundary } from '../runtime/run-ownership';
+import { countActiveRunsByWorkspace } from '../runtime/live-run-counts';
 import {
   layoutAssignPaneRequestSchema,
   layoutChannels,
@@ -786,19 +787,6 @@ function attachInteraction(
     ...snapshot,
     interaction: interactionModel.connectRenderer(sender)
   };
-}
-
-function countActiveRunsByWorkspace(
-  liveRuns: readonly LiveRunHydrationDto[]
-): Map<string, number> {
-  const activeRunCounts = new Map<string, number>();
-  for (const live of liveRuns) {
-    activeRunCounts.set(
-      live.workspaceId,
-      (activeRunCounts.get(live.workspaceId) ?? 0) + 1
-    );
-  }
-  return activeRunCounts;
 }
 
 function overlayLiveRuns(

@@ -127,12 +127,31 @@ export interface ProcessTreeFailure {
   survivingPids: number[];
 }
 
+export type PtyShutdownStage =
+  | 'initial-capture'
+  | 'grace-verification'
+  | 'force-recapture'
+  | 'force-terminate'
+  | 'exit-wait'
+  | 'final-verification'
+  | 'retry-recapture'
+  | 'retry-force-terminate'
+  | 'retry-verification';
+
+export interface PtyShutdownStageFailure {
+  runId: string;
+  rootPid: number;
+  stage: PtyShutdownStage;
+}
+
 interface PtyManagerErrorOptions extends ErrorOptions {
   processTreeFailures?: readonly ProcessTreeFailure[];
+  shutdownStageFailures?: readonly PtyShutdownStageFailure[];
 }
 
 export class PtyManagerError extends Error {
   readonly processTreeFailures: ProcessTreeFailure[];
+  readonly shutdownStageFailures: PtyShutdownStageFailure[];
 
   constructor(
     readonly code: PtyManagerErrorCode,
@@ -145,6 +164,10 @@ export class PtyManagerError extends Error {
       options.processTreeFailures?.map((failure) => ({
         ...failure,
         survivingPids: [...failure.survivingPids]
+      })) ?? [];
+    this.shutdownStageFailures =
+      options.shutdownStageFailures?.map((failure) => ({
+        ...failure
       })) ?? [];
   }
 }
@@ -499,7 +522,14 @@ export class PtyManager {
         knownPidsByRunId.set(runId, [
           ...new Set([
             rootPid,
-            ...(await this.#processTrees.capture(rootPid))
+            ...(await this.#runShutdownStage(
+              request,
+              runId,
+              rootPid,
+              'initial-capture',
+              async () =>
+                await this.#processTrees.capture(rootPid)
+            ))
           ])
         ]);
       })
@@ -552,110 +582,160 @@ export class PtyManager {
     }
 
     const aliveAfterGraceByRunId = new Map<string, number[]>();
-    await Promise.all(
-      runs.map(async ({ runId }) => {
-        const knownPids = knownPidsByRunId.get(runId);
-        if (knownPids === undefined) {
-          throw new PtyManagerError(
-            'PROCESS_TREE_KILL_FAILED',
-            `Run ${runId} has no process-tree snapshot`
-          );
-        }
-        aliveAfterGraceByRunId.set(
-          runId,
-          await this.#processTrees.findAlive(knownPids)
-        );
-      })
-    );
-    const forcedRuns = runs.filter(
-      ({ runId }) =>
-        (aliveAfterGraceByRunId.get(runId)?.length ?? 0) !== 0
-    );
-    const forcedRunIds = new Set(
-      forcedRuns.map(({ runId }) => runId)
-    );
-    if (forcedRuns.length !== 0) {
+    let forcedRuns: typeof runs;
+    const forcedRunIds = new Set<string>();
+    const survivingPidsByRunId = new Map<string, number[]>();
+    try {
       await Promise.all(
-        forcedRuns.map(async ({ runId, rootPid }) => {
-          const alivePids =
-            aliveAfterGraceByRunId.get(runId) ?? [];
-          const forceTargets = alivePids.includes(rootPid)
-            ? [rootPid]
-            : alivePids;
-          const recaptured = (
-            await Promise.all(
-              forceTargets.map(async (pid) =>
-                await this.#processTrees.capture(pid)
-              )
-            )
-          ).flat();
-          const knownPids = [
-            ...new Set([
-              ...(knownPidsByRunId.get(runId) ?? [rootPid]),
-              ...alivePids,
-              ...recaptured
-            ])
-          ];
-          knownPidsByRunId.set(runId, knownPids);
-          this.logSink.write({
-            timestamp: new Date().toISOString(),
-            level: 'info',
-            component: 'pty-manager',
-            event: 'pty.shutdown.force_tree.started',
+        runs.map(async ({ runId, rootPid }) => {
+          const knownPids = knownPidsByRunId.get(runId);
+          if (knownPids === undefined) {
+            throw new PtyManagerError(
+              'PROCESS_TREE_KILL_FAILED',
+              `Run ${runId} has no process-tree snapshot`
+            );
+          }
+          aliveAfterGraceByRunId.set(
             runId,
-            durationMs: undefined,
-            context: {
-              reason: request.reason,
+            await this.#runShutdownStage(
+              request,
+              runId,
               rootPid,
-              targetPids: forceTargets.join(','),
-              knownPids: knownPids.join(',')
-            },
-            error: undefined
-          });
-          await Promise.all(
-            forceTargets.map(async (pid) =>
-              await this.#processTrees.forceTerminate(pid)
+              'grace-verification',
+              async () =>
+                await this.#processTrees.findAlive(knownPids)
             )
           );
         })
       );
-    }
-
-    const rootsAwaitingExit = runs.filter(
-      ({ activePty }) => !activePty.exited
-    );
-    if (rootsAwaitingExit.length !== 0) {
-      await withTimeout(
-        Promise.all(
-          rootsAwaitingExit.map(
-            ({ activePty }) => activePty.exitPromise
-          )
-        ),
-        PROCESS_EXIT_TIMEOUT_MS,
-        () =>
-          new PtyManagerError(
-            'PROCESS_EXIT_TIMEOUT',
-            `${rootsAwaitingExit.length} PTY run(s) did not report exit within ${PROCESS_EXIT_TIMEOUT_MS}ms after batch shutdown`
-          )
+      forcedRuns = runs.filter(
+        ({ runId }) =>
+          (aliveAfterGraceByRunId.get(runId)?.length ?? 0) !==
+          0
       );
-    }
+      for (const { runId } of forcedRuns) {
+        forcedRunIds.add(runId);
+      }
 
-    const survivingPidsByRunId = new Map<string, number[]>();
-    await Promise.all(
-      forcedRuns.map(async ({ runId }) => {
-        const knownPids = knownPidsByRunId.get(runId);
-        if (knownPids === undefined) {
-          throw new PtyManagerError(
-            'PROCESS_TREE_KILL_FAILED',
-            `Run ${runId} has no captured process tree after forced shutdown`
-          );
-        }
-        survivingPidsByRunId.set(
-          runId,
-          await this.#processTrees.findAlive(knownPids)
+      if (forcedRuns.length !== 0) {
+        await Promise.all(
+          forcedRuns.map(async ({ runId, rootPid }) => {
+            const alivePids =
+              aliveAfterGraceByRunId.get(runId) ?? [];
+            const forceTargets = alivePids.includes(rootPid)
+              ? [rootPid]
+              : alivePids;
+            const recaptured = await this.#runShutdownStage(
+              request,
+              runId,
+              rootPid,
+              'force-recapture',
+              async () =>
+                (
+                  await Promise.all(
+                    forceTargets.map(async (pid) =>
+                      await this.#processTrees.capture(pid)
+                    )
+                  )
+                ).flat()
+            );
+            const knownPids = [
+              ...new Set([
+                ...(knownPidsByRunId.get(runId) ?? [rootPid]),
+                ...alivePids,
+                ...recaptured
+              ])
+            ];
+            knownPidsByRunId.set(runId, knownPids);
+            this.logSink.write({
+              timestamp: new Date().toISOString(),
+              level: 'info',
+              component: 'pty-manager',
+              event: 'pty.shutdown.force_tree.started',
+              runId,
+              durationMs: undefined,
+              context: {
+                reason: request.reason,
+                rootPid,
+                targetPids: forceTargets.join(','),
+                knownPids: knownPids.join(',')
+              },
+              error: undefined
+            });
+            await this.#runShutdownStage(
+              request,
+              runId,
+              rootPid,
+              'force-terminate',
+              async () => {
+                await Promise.all(
+                  forceTargets.map(async (pid) =>
+                    await this.#processTrees.forceTerminate(pid)
+                  )
+                );
+              }
+            );
+          })
         );
-      })
-    );
+      }
+
+      const rootsAwaitingExit = runs.filter(
+        ({ activePty }) => !activePty.exited
+      );
+      if (rootsAwaitingExit.length !== 0) {
+        await Promise.all(
+          rootsAwaitingExit.map(
+            async ({ runId, rootPid, activePty }) =>
+              await this.#runShutdownStage(
+                request,
+                runId,
+                rootPid,
+                'exit-wait',
+                async () =>
+                  await withTimeout(
+                    activePty.exitPromise,
+                    PROCESS_EXIT_TIMEOUT_MS,
+                    () =>
+                      new PtyManagerError(
+                        'PROCESS_EXIT_TIMEOUT',
+                        `PTY Run ${runId} did not report exit within ${PROCESS_EXIT_TIMEOUT_MS}ms after batch shutdown`
+                      )
+                  )
+              )
+          )
+        );
+      }
+
+      await Promise.all(
+        forcedRuns.map(async ({ runId, rootPid }) => {
+          const knownPids = knownPidsByRunId.get(runId);
+          if (knownPids === undefined) {
+            throw new PtyManagerError(
+              'PROCESS_TREE_KILL_FAILED',
+              `Run ${runId} has no captured process tree after forced shutdown`
+            );
+          }
+          survivingPidsByRunId.set(
+            runId,
+            await this.#runShutdownStage(
+              request,
+              runId,
+              rootPid,
+              'final-verification',
+              async () =>
+                await this.#processTrees.findAlive(knownPids)
+            )
+          );
+        })
+      );
+    } catch (cause) {
+      await this.#retainFailedShutdownTrees(
+        request,
+        runs,
+        knownPidsByRunId
+      );
+      throw cause;
+    }
 
     const processTreeFailures = forcedRuns.flatMap(
       ({ runId, rootPid }) => {
@@ -728,13 +808,20 @@ export class PtyManager {
 
     await Promise.all(
       pending.map(async (cleanup) => {
-        const recaptured = (
-          await Promise.all(
-            cleanup.survivingPids.map(async (pid) =>
-              await this.#processTrees.capture(pid)
-            )
-          )
-        ).flat();
+        const recaptured = await this.#runShutdownStage(
+          request,
+          cleanup.runId,
+          cleanup.rootPid,
+          'retry-recapture',
+          async () =>
+            (
+              await Promise.all(
+                cleanup.survivingPids.map(async (pid) =>
+                  await this.#processTrees.capture(pid)
+                )
+              )
+            ).flat()
+        );
         cleanup.knownPids = [
           ...new Set([
             ...cleanup.knownPids,
@@ -757,13 +844,29 @@ export class PtyManager {
           },
           error: undefined
         });
-        await Promise.all(
-          cleanup.survivingPids.map(async (pid) =>
-            await this.#processTrees.forceTerminate(pid)
-          )
+        await this.#runShutdownStage(
+          request,
+          cleanup.runId,
+          cleanup.rootPid,
+          'retry-force-terminate',
+          async () => {
+            await Promise.all(
+              cleanup.survivingPids.map(async (pid) =>
+                await this.#processTrees.forceTerminate(pid)
+              )
+            );
+          }
         );
-        cleanup.survivingPids =
-          await this.#processTrees.findAlive(cleanup.knownPids);
+        cleanup.survivingPids = await this.#runShutdownStage(
+          request,
+          cleanup.runId,
+          cleanup.rootPid,
+          'retry-verification',
+          async () =>
+            await this.#processTrees.findAlive(
+              cleanup.knownPids
+            )
+        );
       })
     );
 
@@ -891,6 +994,122 @@ export class PtyManager {
           'PROCESS_EXIT_TIMEOUT',
           `PTY run ${runId} did not exit within ${PROCESS_EXIT_TIMEOUT_MS}ms after ${reason}`
         )
+    );
+  }
+
+  async #runShutdownStage<T>(
+    request: PtyShutdownRequest,
+    runId: string,
+    rootPid: number,
+    stage: PtyShutdownStage,
+    operation: () => Promise<T>
+  ): Promise<T> {
+    const startedAt = performance.now();
+    try {
+      return await operation();
+    } catch (cause) {
+      const prior =
+        cause instanceof PtyManagerError
+          ? cause.shutdownStageFailures
+          : [];
+      const error = new PtyManagerError(
+        cause instanceof PtyManagerError
+          ? cause.code
+          : 'PROCESS_TREE_KILL_FAILED',
+        `PTY shutdown stage ${stage} failed for Run ${runId} / root PID ${rootPid}: ${describeError(cause)}`,
+        {
+          cause,
+          processTreeFailures:
+            cause instanceof PtyManagerError
+              ? cause.processTreeFailures
+              : [],
+          shutdownStageFailures: [
+            ...prior,
+            { runId, rootPid, stage }
+          ]
+        }
+      );
+      this.#logFailure(
+        'pty.shutdown.stage.failed',
+        runId,
+        startedAt,
+        {
+          reason: request.reason,
+          rootPid,
+          stage
+        },
+        error
+      );
+      throw error;
+    }
+  }
+
+  async #retainFailedShutdownTrees(
+    request: PtyShutdownRequest,
+    forcedRuns: ReadonlyArray<{
+      runId: string;
+      rootPid: number;
+      activePty: ActivePty;
+    }>,
+    knownPidsByRunId: ReadonlyMap<string, number[]>
+  ): Promise<void> {
+    await Promise.all(
+      forcedRuns.map(async ({ runId, rootPid, activePty }) => {
+        const knownPids = [
+          ...new Set(
+            knownPidsByRunId.get(runId) ?? [rootPid]
+          )
+        ];
+        let survivingPids: number[];
+        try {
+          survivingPids =
+            await this.#processTrees.findAlive(knownPids);
+        } catch (cause) {
+          survivingPids = knownPids;
+          this.#logFailure(
+            'pty.shutdown.retry_state_verification.failed',
+            runId,
+            performance.now(),
+            {
+              reason: request.reason,
+              rootPid,
+              stage: 'retry-state-verification'
+            },
+            cause
+          );
+        }
+        if (
+          !activePty.exited &&
+          !survivingPids.includes(rootPid)
+        ) {
+          survivingPids.push(rootPid);
+        }
+        if (survivingPids.length === 0) {
+          return;
+        }
+        this.#pendingProcessTrees.set(runId, {
+          runId,
+          rootPid,
+          knownPids,
+          survivingPids: [...new Set(survivingPids)],
+          activePty
+        });
+        this.logSink.write({
+          timestamp: new Date().toISOString(),
+          level: 'warn',
+          component: 'pty-manager',
+          event: 'pty.shutdown.retry_state.retained',
+          runId,
+          durationMs: undefined,
+          context: {
+            reason: request.reason,
+            rootPid,
+            knownPids: knownPids.join(','),
+            survivingPids: survivingPids.join(',')
+          },
+          error: undefined
+        });
+      })
     );
   }
 

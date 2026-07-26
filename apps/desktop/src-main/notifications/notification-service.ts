@@ -78,7 +78,20 @@ export class NotificationService {
   ): NotificationResult {
     const startedAt = performance.now();
     const sourceEventId = intent.source.eventId;
-    if (!this.#sourceValidator.isTrusted(intent)) {
+    let trusted: boolean;
+    try {
+      trusted = this.#sourceValidator.isTrusted(intent);
+    } catch (cause) {
+      this.#logDecision(
+        'notification.validation_failed',
+        intent,
+        startedAt,
+        {},
+        cause
+      );
+      throw cause;
+    }
+    if (!trusted) {
       this.#logDecision(
         'notification.suppressed',
         intent,
@@ -105,32 +118,43 @@ export class NotificationService {
       };
     }
 
-    this.#adapter.show({
-      title: intent.title,
-      body: intent.body,
-      onClick: () => {
-        try {
-          this.#targetRouter.route({
-            workspaceId: intent.workspaceId,
-            sessionId: intent.sessionId
-          });
-          this.#logDecision(
-            'notification.clicked',
-            intent,
-            startedAt
-          );
-        } catch (cause) {
-          this.#logDecision(
-            'notification.click_failed',
-            intent,
-            startedAt,
-            {},
-            cause
-          );
-          throw cause;
+    try {
+      this.#adapter.show({
+        title: intent.title,
+        body: intent.body,
+        onClick: () => {
+          try {
+            this.#targetRouter.route({
+              workspaceId: intent.workspaceId,
+              sessionId: intent.sessionId
+            });
+            this.#logDecision(
+              'notification.clicked',
+              intent,
+              startedAt
+            );
+          } catch (cause) {
+            this.#logDecision(
+              'notification.click_failed',
+              intent,
+              startedAt,
+              {},
+              cause
+            );
+            throw cause;
+          }
         }
-      }
-    });
+      });
+    } catch (cause) {
+      this.#logDecision(
+        'notification.show_failed',
+        intent,
+        startedAt,
+        {},
+        cause
+      );
+      throw cause;
+    }
     this.#seenSourceEventIds.add(sourceEventId);
     this.#logDecision(
       'notification.shown',
