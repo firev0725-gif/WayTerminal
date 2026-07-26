@@ -4,7 +4,7 @@
 >
 > 执行模型从 [`docs/implementation/execution-roadmap.md`](docs/implementation/execution-roadmap.md) 开始；本文保存完整设计依据。
 
-实施状态（2026-07-25）：WP0–WP4 已完成并验证；`main` 含 WP1 + OTTY 初版基线、WP2 Shell Profiles、WP3 Workspace / Session / Run 持久化，以及 WP4 Split Tree。下一硬门禁改为 WP4.5 Multi-Workspace，设计见 [`2026-07-25-wp45-multi-workspace-design.md`](docs/design/2026-07-25-wp45-multi-workspace-design.md)，通过后才进入 WP5。IDEA 风格 Git 工作台是可选后续，不阻塞 V1。
+实施状态（2026-07-26）：WP0–WP4.5 已完成并验证；`main` 含 WP1 + OTTY 初版基线、WP2 Shell Profiles、WP3 Workspace / Session / Run 持久化，以及 WP4 Split Tree；WP4.5 Multi-Workspace 位于 `feat/wp45-multi-workspace`，验收证据见 [`wp45-validation.md`](docs/implementation/wp45-validation.md)。WP5 是下一 Work Package，但尚未开始。IDEA 风格 Git 工作台是可选后续，不阻塞 V1。
 
 ---
 

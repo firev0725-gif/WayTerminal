@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 import { z, ZodError, type ZodType } from 'zod';
 
 import {
@@ -5,7 +7,10 @@ import {
   serializeError,
   type StructuredLogSink
 } from '../observability/structured-logger';
-import type { PersistenceGateway } from '../persistence/persistence-gateway';
+import type {
+  CatalogSnapshot,
+  PersistenceGateway
+} from '../persistence/persistence-gateway';
 import { PersistenceError } from '../persistence/persistence-gateway';
 import { DatabaseError } from '../persistence/database';
 import type { SessionRuntime } from '../runtime/session-runtime';
@@ -32,12 +37,19 @@ import {
   sessionStopRequestSchema,
   sessionUpdateShellProfileRequestSchema,
   workspaceChannels,
+  workspaceCreateRequestSchema,
+  workspaceOpenRequestSchema,
+  workspaceRenameRequestSchema,
+  type LiveRunHydrationDto,
   type SessionCloseResult,
   type SessionCreateResult,
   type SessionStartResult,
   type SessionStopResult,
+  type SessionSummaryDto,
   type SessionUpdateShellProfileResult,
-  type WorkspaceBootstrapResult
+  type WorkspaceCatalogResult,
+  type WorkspaceCatalogSnapshot,
+  type WorkspaceSelectRootResult
 } from '../../src-shared/persistence-contract';
 
 const emptyObjectSchema = z.object({}).strict();
@@ -56,10 +68,15 @@ export interface IpcMainBoundary {
   removeHandler(channel: string): void;
 }
 
+export interface DirectoryPicker {
+  pickDirectory(): Promise<string | null>;
+}
+
 interface RegisterWorkspaceSessionIpcOptions {
   ipcMain: IpcMainBoundary;
   persistence: PersistenceGateway;
   sessionRuntime: SessionRuntime;
+  directoryPicker?: DirectoryPicker;
   logSink?: StructuredLogSink;
 }
 
@@ -67,10 +84,15 @@ export function registerWorkspaceSessionIpcHandlers({
   ipcMain,
   persistence,
   sessionRuntime,
+  directoryPicker,
   logSink = consoleStructuredLogSink
 }: RegisterWorkspaceSessionIpcOptions): () => void {
   const channels = [
     workspaceChannels.bootstrap,
+    workspaceChannels.create,
+    workspaceChannels.rename,
+    workspaceChannels.open,
+    workspaceChannels.selectRoot,
     sessionChannels.create,
     sessionChannels.start,
     sessionChannels.stop,
@@ -85,42 +107,318 @@ export function registerWorkspaceSessionIpcHandlers({
     layoutChannels.reportRendererInvariant
   ];
 
+  /**
+   * Reconcile live Runs first (mutates Renderer ownership only), then read the
+   * persistence catalog. Does not change Active Workspace.
+   */
+  const materializeCatalog = (
+    sender: WebContentsBoundary,
+    operation: string
+  ): WorkspaceCatalogSnapshot => {
+    const liveRuns = sessionRuntime.reconcileAndAttachAll(sender);
+    return composeCatalogSnapshot(
+      persistence,
+      liveRuns,
+      logSink,
+      operation
+    );
+  };
+
   ipcMain.handle(
     workspaceChannels.bootstrap,
-    async (event, payload): Promise<WorkspaceBootstrapResult> =>
+    async (event, payload): Promise<WorkspaceCatalogResult> =>
       await handleRequest(
         workspaceChannels.bootstrap,
         event,
-        payload ?? {},
+        payload,
         emptyObjectSchema,
         logSink,
-        () => {
-          const snapshot = persistence.bootstrap();
-          const sessions = snapshot.sessions.map((summary) => {
-            const liveRun = sessionRuntime.attachRenderer(
-              summary.session.id,
+        () => ({
+          ok: true as const,
+          value: materializeCatalog(
+            event.sender,
+            'workspace.bootstrap'
+          )
+        })
+      )
+  );
+
+  ipcMain.handle(
+    workspaceChannels.create,
+    async (event, payload): Promise<WorkspaceCatalogResult> =>
+      await handleRequest(
+        workspaceChannels.create,
+        event,
+        payload,
+        workspaceCreateRequestSchema,
+        logSink,
+        (request) => {
+          const startedAt = performance.now();
+          logSink.write({
+            timestamp: new Date().toISOString(),
+            level: 'info',
+            component: 'workspace-session-ipc',
+            event: 'workspace.create.started',
+            runId: undefined,
+            durationMs: undefined,
+            context: {
+              channel: workspaceChannels.create,
+              name: request.name,
+              rootPath: request.rootPath
+            },
+            error: undefined
+          });
+          try {
+            const liveRuns = sessionRuntime.reconcileAndAttachAll(
               event.sender
             );
-            if (liveRun === null) {
-              return summary;
-            }
-            if (summary.latestRun?.id !== liveRun.id) {
-              throw new SessionRuntimeError(
-                'INTERNAL_ERROR',
-                `Session ${summary.session.id} latest Run ${summary.latestRun?.id ?? 'is missing'}, but Main owns active Run ${liveRun.id}`
-              );
-            }
-            return {
-              ...summary,
-              latestRun: liveRun,
-              hasActiveRun: true
-            };
+            const activeRunCounts =
+              countActiveRunsByWorkspace(liveRuns);
+            const created = persistence.createWorkspace(
+              request,
+              activeRunCounts
+            );
+            const catalog = overlayLiveRuns(
+              created,
+              liveRuns,
+              logSink,
+              'workspace.create'
+            );
+            logSink.write({
+              timestamp: new Date().toISOString(),
+              level: 'info',
+              component: 'workspace-session-ipc',
+              event: 'workspace.create.succeeded',
+              runId: undefined,
+              durationMs: performance.now() - startedAt,
+              context: {
+                channel: workspaceChannels.create,
+                workspaceId:
+                  created.activeWorkspace?.workspace.id ?? null,
+                name: request.name,
+                rootPath: request.rootPath
+              },
+              error: undefined
+            });
+            return { ok: true as const, value: catalog };
+          } catch (cause) {
+            logRootUnavailableFailure(cause, logSink, {
+              operation: 'workspace.create',
+              channel: workspaceChannels.create,
+              workspaceId: null,
+              sessionId: null,
+              rootPath: request.rootPath
+            });
+            logSink.write({
+              timestamp: new Date().toISOString(),
+              level: 'error',
+              component: 'workspace-session-ipc',
+              event: 'workspace.create.failed',
+              runId: undefined,
+              durationMs: performance.now() - startedAt,
+              context: {
+                channel: workspaceChannels.create,
+                name: request.name,
+                rootPath: request.rootPath
+              },
+              error: serializeError(
+                cause instanceof Error ? cause : new Error(String(cause))
+              )
+            });
+            throw cause;
+          }
+        }
+      )
+  );
+
+  ipcMain.handle(
+    workspaceChannels.rename,
+    async (event, payload): Promise<WorkspaceCatalogResult> =>
+      await handleRequest(
+        workspaceChannels.rename,
+        event,
+        payload,
+        workspaceRenameRequestSchema,
+        logSink,
+        (request) => {
+          const startedAt = performance.now();
+          logSink.write({
+            timestamp: new Date().toISOString(),
+            level: 'info',
+            component: 'workspace-session-ipc',
+            event: 'workspace.rename.started',
+            runId: undefined,
+            durationMs: undefined,
+            context: {
+              channel: workspaceChannels.rename,
+              workspaceId: request.workspaceId,
+              name: request.name
+            },
+            error: undefined
           });
+          try {
+            const liveRuns = sessionRuntime.reconcileAndAttachAll(
+              event.sender
+            );
+            const renamed = persistence.renameWorkspace(
+              request,
+              countActiveRunsByWorkspace(liveRuns)
+            );
+            const catalog = overlayLiveRuns(
+              renamed,
+              liveRuns,
+              logSink,
+              'workspace.rename'
+            );
+            logSink.write({
+              timestamp: new Date().toISOString(),
+              level: 'info',
+              component: 'workspace-session-ipc',
+              event: 'workspace.rename.succeeded',
+              runId: undefined,
+              durationMs: performance.now() - startedAt,
+              context: {
+                channel: workspaceChannels.rename,
+                workspaceId: request.workspaceId,
+                name: request.name
+              },
+              error: undefined
+            });
+            return { ok: true as const, value: catalog };
+          } catch (cause) {
+            logSink.write({
+              timestamp: new Date().toISOString(),
+              level: 'error',
+              component: 'workspace-session-ipc',
+              event: 'workspace.rename.failed',
+              runId: undefined,
+              durationMs: performance.now() - startedAt,
+              context: {
+                channel: workspaceChannels.rename,
+                workspaceId: request.workspaceId,
+                name: request.name
+              },
+              error: serializeError(
+                cause instanceof Error ? cause : new Error(String(cause))
+              )
+            });
+            throw cause;
+          }
+        }
+      )
+  );
+
+  ipcMain.handle(
+    workspaceChannels.open,
+    async (event, payload): Promise<WorkspaceCatalogResult> =>
+      await handleRequest(
+        workspaceChannels.open,
+        event,
+        payload,
+        workspaceOpenRequestSchema,
+        logSink,
+        (request) => {
+          const startedAt = performance.now();
+          logSink.write({
+            timestamp: new Date().toISOString(),
+            level: 'info',
+            component: 'workspace-session-ipc',
+            event: 'workspace.open.started',
+            runId: undefined,
+            durationMs: undefined,
+            context: {
+              channel: workspaceChannels.open,
+              workspaceId: request.workspaceId
+            },
+            error: undefined
+          });
+          try {
+            // 1) Validate target without mutating Active Workspace.
+            persistence.assertWorkspaceOpenable(request.workspaceId);
+            // 2) Reconcile every Main-owned live Run across all Workspaces.
+            const liveRuns = sessionRuntime.reconcileAndAttachAll(
+              event.sender
+            );
+            // 3) Persist Active Workspace and materialize the authoritative
+            // snapshot in one transaction after reconciliation succeeds.
+            const opened = persistence.openWorkspace(
+              request.workspaceId,
+              countActiveRunsByWorkspace(liveRuns)
+            );
+            const catalog = overlayLiveRuns(
+              opened,
+              liveRuns,
+              logSink,
+              'workspace.open'
+            );
+            logSink.write({
+              timestamp: new Date().toISOString(),
+              level: 'info',
+              component: 'workspace-session-ipc',
+              event: 'workspace.open.succeeded',
+              runId: undefined,
+              durationMs: performance.now() - startedAt,
+              context: {
+                channel: workspaceChannels.open,
+                workspaceId: request.workspaceId,
+                liveRunCount: liveRuns.length
+              },
+              error: undefined
+            });
+            return { ok: true as const, value: catalog };
+          } catch (cause) {
+            logSink.write({
+              timestamp: new Date().toISOString(),
+              level: 'error',
+              component: 'workspace-session-ipc',
+              event: 'workspace.open.failed',
+              runId: undefined,
+              durationMs: performance.now() - startedAt,
+              context: {
+                channel: workspaceChannels.open,
+                workspaceId: request.workspaceId
+              },
+              error: serializeError(
+                cause instanceof Error ? cause : new Error(String(cause))
+              )
+            });
+            throw cause;
+          }
+        }
+      )
+  );
+
+  ipcMain.handle(
+    workspaceChannels.selectRoot,
+    async (event, payload): Promise<WorkspaceSelectRootResult> =>
+      await handleRequest(
+        workspaceChannels.selectRoot,
+        event,
+        payload,
+        emptyObjectSchema,
+        logSink,
+        async () => {
+          if (directoryPicker === undefined) {
+            throw new WorkspaceSessionIpcError(
+              'INTERNAL_ERROR',
+              'Directory picker is not available in this environment'
+            );
+          }
+          const selected = await directoryPicker.pickDirectory();
+          if (selected === null) {
+            return {
+              ok: true as const,
+              value: { cancelled: true as const }
+            };
+          }
+          const suggestedName =
+            path.basename(selected).trim() || 'Workspace';
           return {
             ok: true as const,
             value: {
-              ...snapshot,
-              sessions
+              cancelled: false as const,
+              path: selected,
+              suggestedName
             }
           };
         }
@@ -137,28 +435,39 @@ export function registerWorkspaceSessionIpcHandlers({
         sessionCreateRequestSchema,
         logSink,
         (request) => {
-          const workspace = persistence.getPrimaryWorkspace();
-          const session = persistence.createSession({
-            workspaceId: workspace.id,
-            title: request.title,
-            cwd: request.cwd ?? workspace.cwd,
-            shellProfileId: request.shellProfileId
-          });
-          const sessions = persistence.listSessionSummaries(workspace.id);
-          const layout = persistence.resolveWorkspaceLayout(
-            workspace.id,
-            sessions.map((item) => item.session.id)
-          );
-          if (layout === null) {
-            throw new PersistenceError(
-              'INVALID_LAYOUT',
-              `Session ${session.id} was created but workspace ${workspace.id} still has no layout`
+          const workspace = persistence.getWorkspace(request.workspaceId);
+          try {
+            const session = persistence.createSession({
+              workspaceId: workspace.id,
+              title: request.title,
+              cwd: request.cwd ?? workspace.cwd,
+              shellProfileId: request.shellProfileId
+            });
+            const sessions = persistence.listSessionSummaries(workspace.id);
+            const layout = persistence.resolveWorkspaceLayout(
+              workspace.id,
+              sessions.map((item) => item.session.id)
             );
+            if (layout === null) {
+              throw new PersistenceError(
+                'INVALID_LAYOUT',
+                `Session ${session.id} was created but workspace ${workspace.id} still has no layout`
+              );
+            }
+            return {
+              ok: true as const,
+              value: { session, layout }
+            };
+          } catch (cause) {
+            logRootUnavailableFailure(cause, logSink, {
+              operation: 'session.create',
+              channel: sessionChannels.create,
+              workspaceId: workspace.id,
+              sessionId: null,
+              rootPath: workspace.cwd
+            });
+            throw cause;
           }
-          return {
-            ok: true as const,
-            value: { session, layout }
-          };
         }
       )
   );
@@ -261,17 +570,29 @@ export function registerWorkspaceSessionIpcHandlers({
         layoutSplitCreateRequestSchema,
         logSink,
         (request) => {
-          const workspace = persistence.getPrimaryWorkspace();
-          const created = persistence.createSessionAndSplit({
-            title: request.title,
-            cwd: request.cwd ?? workspace.cwd,
-            shellProfileId: request.shellProfileId,
-            targetSessionId: request.targetSessionId,
-            direction: request.direction,
-            placeNew: request.placeNew,
-            ratio: request.ratio
-          });
-          return { ok: true as const, value: created };
+          const target = persistence.getSession(request.targetSessionId);
+          const workspace = persistence.getWorkspace(target.workspaceId);
+          try {
+            const created = persistence.createSessionAndSplit({
+              title: request.title,
+              cwd: request.cwd,
+              shellProfileId: request.shellProfileId,
+              targetSessionId: request.targetSessionId,
+              direction: request.direction,
+              placeNew: request.placeNew,
+              ratio: request.ratio
+            });
+            return { ok: true as const, value: created };
+          } catch (cause) {
+            logRootUnavailableFailure(cause, logSink, {
+              operation: 'layout.splitCreate',
+              channel: layoutChannels.splitCreate,
+              workspaceId: workspace.id,
+              sessionId: target.id,
+              rootPath: workspace.cwd
+            });
+            throw cause;
+          }
         }
       )
   );
@@ -319,6 +640,7 @@ export function registerWorkspaceSessionIpcHandlers({
         logSink,
         (request) => {
           const layout = persistence.setLayoutSplitRatio(
+            request.workspaceId,
             request.path,
             request.ratio
           );
@@ -383,6 +705,140 @@ export function registerWorkspaceSessionIpcHandlers({
     for (const channel of channels) {
       ipcMain.removeHandler(channel);
     }
+  };
+}
+
+function composeCatalogSnapshot(
+  persistence: PersistenceGateway,
+  liveRuns: LiveRunHydrationDto[],
+  logSink: StructuredLogSink,
+  operation: string
+): WorkspaceCatalogSnapshot {
+  return overlayLiveRuns(
+    persistence.readCatalogSnapshot(
+      countActiveRunsByWorkspace(liveRuns)
+    ),
+    liveRuns,
+    logSink,
+    operation
+  );
+}
+
+function countActiveRunsByWorkspace(
+  liveRuns: readonly LiveRunHydrationDto[]
+): Map<string, number> {
+  const activeRunCounts = new Map<string, number>();
+  for (const live of liveRuns) {
+    activeRunCounts.set(
+      live.workspaceId,
+      (activeRunCounts.get(live.workspaceId) ?? 0) + 1
+    );
+  }
+  return activeRunCounts;
+}
+
+function overlayLiveRuns(
+  snapshot: CatalogSnapshot,
+  liveRuns: LiveRunHydrationDto[],
+  logSink: StructuredLogSink,
+  operation: string
+): WorkspaceCatalogSnapshot {
+  const liveBySession = new Map(
+    liveRuns.map((item) => [item.sessionId, item] as const)
+  );
+  const activeWorkspace =
+    snapshot.activeWorkspace === null
+      ? null
+      : {
+          ...snapshot.activeWorkspace,
+          sessions: snapshot.activeWorkspace.sessions.map((summary) =>
+            overlayLiveSession(summary, liveBySession)
+          )
+        };
+
+  const catalog = {
+    workspaces: snapshot.workspaces,
+    activeWorkspace,
+    liveRuns,
+    interruptedRunCount: snapshot.interruptedRunCount
+  };
+  logUnavailableCatalogRoots(catalog, logSink, operation);
+  return catalog;
+}
+
+function logUnavailableCatalogRoots(
+  snapshot: WorkspaceCatalogSnapshot,
+  logSink: StructuredLogSink,
+  operation: string
+): void {
+  for (const summary of snapshot.workspaces) {
+    if (summary.rootHealth.state !== 'unavailable') {
+      continue;
+    }
+    logSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'warn',
+      component: 'workspace-session-ipc',
+      event: 'workspace.root.unavailable',
+      runId: undefined,
+      durationMs: undefined,
+      context: {
+        operation,
+        workspaceId: summary.workspace.id,
+        sessionId: null,
+        channel:
+          operation === 'workspace.bootstrap'
+            ? workspaceChannels.bootstrap
+            : operation,
+        rootPath: summary.workspace.cwd,
+        detail: summary.rootHealth.detail
+      },
+      error: undefined
+    });
+  }
+}
+
+function logRootUnavailableFailure(
+  cause: unknown,
+  logSink: StructuredLogSink,
+  context: {
+    operation: string;
+    channel: string;
+    workspaceId: string | null;
+    sessionId: string | null;
+    rootPath: string | null;
+  }
+): void {
+  if (
+    !(cause instanceof PersistenceError) ||
+    cause.code !== 'INVALID_WORKSPACE_ROOT'
+  ) {
+    return;
+  }
+  logSink.write({
+    timestamp: new Date().toISOString(),
+    level: 'warn',
+    component: 'workspace-session-ipc',
+    event: 'workspace.root.unavailable',
+    runId: undefined,
+    durationMs: undefined,
+    context,
+    error: serializeError(cause)
+  });
+}
+
+function overlayLiveSession(
+  summary: SessionSummaryDto,
+  liveBySession: ReadonlyMap<string, LiveRunHydrationDto>
+): SessionSummaryDto {
+  const live = liveBySession.get(summary.session.id);
+  if (live === undefined) {
+    return summary;
+  }
+  return {
+    ...summary,
+    latestRun: live.run,
+    hasActiveRun: true
   };
 }
 

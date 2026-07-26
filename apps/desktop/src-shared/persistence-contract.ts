@@ -4,7 +4,11 @@ import { workspaceLayoutSchema } from './layout-tree';
 import { DEFAULT_SHELL_PROFILE_ID, shellProfileIds } from './shell-profiles';
 
 export const workspaceChannels = {
-  bootstrap: 'workspace:bootstrap'
+  bootstrap: 'workspace:bootstrap',
+  create: 'workspace:create',
+  rename: 'workspace:rename',
+  open: 'workspace:open',
+  selectRoot: 'workspace:selectRoot'
 } as const;
 
 export const sessionChannels = {
@@ -39,6 +43,12 @@ export type AgentType = z.infer<typeof agentTypeSchema>;
 
 export const persistenceErrorCodes = [
   'UNKNOWN_SESSION',
+  'UNKNOWN_WORKSPACE',
+  'INVALID_WORKSPACE_NAME',
+  'INVALID_WORKSPACE_ROOT',
+  'WORKSPACE_PATH_EXISTS',
+  'INVALID_ACTIVE_WORKSPACE',
+  'WORKSPACE_SCOPE_MISMATCH',
   'ACTIVE_RUN_EXISTS',
   'NO_ACTIVE_RUN',
   'INVALID_CWD',
@@ -59,6 +69,7 @@ export const workspaceSchema = z
   .object({
     id: z.uuid(),
     name: z.string().min(1),
+    /** User-facing absolute Workspace Root path (immutable after create). */
     cwd: z.string().min(1),
     defaultShellProfileId: z.enum(shellProfileIds).nullable(),
     defaultAgentType: agentTypeSchema.nullable(),
@@ -68,6 +79,22 @@ export const workspaceSchema = z
   .strict();
 
 export type WorkspaceDto = z.infer<typeof workspaceSchema>;
+
+export const rootHealthSchema = z.discriminatedUnion('state', [
+  z
+    .object({
+      state: z.literal('available')
+    })
+    .strict(),
+  z
+    .object({
+      state: z.literal('unavailable'),
+      detail: z.string().min(1)
+    })
+    .strict()
+]);
+
+export type RootHealth = z.infer<typeof rootHealthSchema>;
 
 export const sessionSchema = z
   .object({
@@ -118,19 +145,249 @@ export const sessionSummarySchema = z
 
 export type SessionSummaryDto = z.infer<typeof sessionSummarySchema>;
 
-export const workspaceBootstrapResultSchema = z.discriminatedUnion('ok', [
+export const workspaceSnapshotSchema = z
+  .object({
+    workspace: workspaceSchema,
+    sessions: z.array(sessionSummarySchema),
+    /** Null only when the workspace has zero Sessions. */
+    layout: workspaceLayoutSchema.nullable()
+  })
+  .strict();
+
+export type WorkspaceSnapshotDto = z.infer<typeof workspaceSnapshotSchema>;
+
+export const workspaceSummarySchema = z
+  .object({
+    workspace: workspaceSchema,
+    rootHealth: rootHealthSchema,
+    activeRunCount: z.number().int().nonnegative()
+  })
+  .strict();
+
+export type WorkspaceSummaryDto = z.infer<typeof workspaceSummarySchema>;
+
+export const liveRunHydrationSchema = z
+  .object({
+    sessionId: z.uuid(),
+    workspaceId: z.uuid(),
+    run: terminalRunRecordSchema
+  })
+  .strict();
+
+export type LiveRunHydrationDto = z.infer<typeof liveRunHydrationSchema>;
+
+export const workspaceCatalogSnapshotSchema = z
+  .object({
+    workspaces: z.array(workspaceSummarySchema),
+    activeWorkspace: workspaceSnapshotSchema.nullable(),
+    liveRuns: z.array(liveRunHydrationSchema),
+    interruptedRunCount: z.number().int().nonnegative()
+  })
+  .strict()
+  .superRefine((snapshot, context) => {
+    const workspaceIds = new Set<string>();
+    for (const [index, summary] of snapshot.workspaces.entries()) {
+      if (workspaceIds.has(summary.workspace.id)) {
+        context.addIssue({
+          code: 'custom',
+          path: ['workspaces', index, 'workspace', 'id'],
+          message: `Workspace ${summary.workspace.id} appears more than once in the catalog`
+        });
+      }
+      workspaceIds.add(summary.workspace.id);
+    }
+
+    if (
+      snapshot.workspaces.length === 0 &&
+      snapshot.activeWorkspace !== null
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['activeWorkspace'],
+        message: 'An empty Workspace catalog cannot have an Active Workspace'
+      });
+    }
+    if (
+      snapshot.workspaces.length > 0 &&
+      snapshot.activeWorkspace === null
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['activeWorkspace'],
+        message: 'A non-empty Workspace catalog must have an Active Workspace'
+      });
+    }
+    if (
+      snapshot.activeWorkspace !== null &&
+      !workspaceIds.has(snapshot.activeWorkspace.workspace.id)
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['activeWorkspace', 'workspace', 'id'],
+        message: `Active Workspace ${snapshot.activeWorkspace.workspace.id} is absent from the catalog`
+      });
+    }
+    if (snapshot.activeWorkspace !== null) {
+      for (const [index, summary] of snapshot.activeWorkspace.sessions.entries()) {
+        if (
+          summary.session.workspaceId !==
+          snapshot.activeWorkspace.workspace.id
+        ) {
+          context.addIssue({
+            code: 'custom',
+            path: [
+              'activeWorkspace',
+              'sessions',
+              index,
+              'session',
+              'workspaceId'
+            ],
+            message: `Session ${summary.session.id} belongs to Workspace ${summary.session.workspaceId}, not Active Workspace ${snapshot.activeWorkspace.workspace.id}`
+          });
+        }
+      }
+    }
+
+    const liveRunCounts = new Map<string, number>();
+    const liveRunIds = new Set<string>();
+    for (const [index, live] of snapshot.liveRuns.entries()) {
+      if (!workspaceIds.has(live.workspaceId)) {
+        context.addIssue({
+          code: 'custom',
+          path: ['liveRuns', index, 'workspaceId'],
+          message: `Live Run ${live.run.id} references unknown Workspace ${live.workspaceId}`
+        });
+      }
+      if (live.run.sessionId !== live.sessionId) {
+        context.addIssue({
+          code: 'custom',
+          path: ['liveRuns', index, 'run', 'sessionId'],
+          message: `Live Run ${live.run.id} Session correlation does not match ${live.sessionId}`
+        });
+      }
+      if (liveRunIds.has(live.run.id)) {
+        context.addIssue({
+          code: 'custom',
+          path: ['liveRuns', index, 'run', 'id'],
+          message: `Live Run ${live.run.id} appears more than once in the catalog`
+        });
+      }
+      liveRunIds.add(live.run.id);
+      liveRunCounts.set(
+        live.workspaceId,
+        (liveRunCounts.get(live.workspaceId) ?? 0) + 1
+      );
+    }
+    for (const [index, summary] of snapshot.workspaces.entries()) {
+      const expected = liveRunCounts.get(summary.workspace.id) ?? 0;
+      if (summary.activeRunCount !== expected) {
+        context.addIssue({
+          code: 'custom',
+          path: ['workspaces', index, 'activeRunCount'],
+          message: `Workspace ${summary.workspace.id} activeRunCount ${summary.activeRunCount} does not match ${expected} live Run(s)`
+        });
+      }
+    }
+  });
+
+export type WorkspaceCatalogSnapshot = z.infer<
+  typeof workspaceCatalogSnapshotSchema
+>;
+
+/**
+ * Catalog/bootstrap/create/open/rename may surface persistence, migration,
+ * layout, and SessionRuntime failure codes. Preload must accept every code
+ * Main can put on the wire — never subset-filter and re-parse-fail.
+ */
+const workspaceCatalogErrorCodeSchema = z.enum([
+  ...persistenceErrorCodes,
+  'MIGRATION_FAILED',
+  'DATABASE_OPEN_FAILED',
+  'INVALID_REQUEST'
+]);
+
+const workspaceCatalogFailureSchema = z
+  .object({
+    ok: z.literal(false),
+    error: z
+      .object({
+        code: workspaceCatalogErrorCodeSchema,
+        message: z.string().min(1)
+      })
+      .strict()
+  })
+  .strict();
+
+const workspaceCatalogSuccessSchema = z
+  .object({
+    ok: z.literal(true),
+    value: workspaceCatalogSnapshotSchema
+  })
+  .strict();
+
+export const workspaceCatalogResultSchema = z.discriminatedUnion('ok', [
+  workspaceCatalogSuccessSchema,
+  workspaceCatalogFailureSchema
+]);
+
+export type WorkspaceCatalogResult = z.infer<
+  typeof workspaceCatalogResultSchema
+>;
+
+/** @deprecated Use WorkspaceCatalogResult; kept alias during WP4.5 transition. */
+export type WorkspaceBootstrapResult = WorkspaceCatalogResult;
+export const workspaceBootstrapResultSchema = workspaceCatalogResultSchema;
+
+export const workspaceCreateRequestSchema = z
+  .object({
+    name: z.string().min(1).max(200),
+    rootPath: z.string().min(1).max(4_096)
+  })
+  .strict();
+
+export type WorkspaceCreateRequest = z.infer<
+  typeof workspaceCreateRequestSchema
+>;
+
+export const workspaceRenameRequestSchema = z
+  .object({
+    workspaceId: z.uuid(),
+    name: z.string().min(1).max(200)
+  })
+  .strict();
+
+export type WorkspaceRenameRequest = z.infer<
+  typeof workspaceRenameRequestSchema
+>;
+
+export const workspaceOpenRequestSchema = z
+  .object({
+    workspaceId: z.uuid()
+  })
+  .strict();
+
+export type WorkspaceOpenRequest = z.infer<typeof workspaceOpenRequestSchema>;
+
+const workspaceSelectRootValueSchema = z.discriminatedUnion('cancelled', [
+  z
+    .object({
+      cancelled: z.literal(true)
+    })
+    .strict(),
+  z
+    .object({
+      cancelled: z.literal(false),
+      path: z.string().min(1),
+      suggestedName: z.string().min(1)
+    })
+    .strict()
+]);
+
+export const workspaceSelectRootResultSchema = z.discriminatedUnion('ok', [
   z
     .object({
       ok: z.literal(true),
-      value: z
-        .object({
-          workspace: workspaceSchema,
-          sessions: z.array(sessionSummarySchema),
-          /** Null only when the workspace has zero Sessions. */
-          layout: workspaceLayoutSchema.nullable(),
-          interruptedRunCount: z.number().int().nonnegative()
-        })
-        .strict()
+      value: workspaceSelectRootValueSchema
     })
     .strict(),
   z
@@ -138,12 +395,7 @@ export const workspaceBootstrapResultSchema = z.discriminatedUnion('ok', [
       ok: z.literal(false),
       error: z
         .object({
-          code: z.enum([
-            'MIGRATION_FAILED',
-            'DATABASE_OPEN_FAILED',
-            'INVALID_LAYOUT',
-            'INTERNAL_ERROR'
-          ]),
+          code: z.enum(['INVALID_REQUEST', 'INTERNAL_ERROR']),
           message: z.string().min(1)
         })
         .strict()
@@ -151,14 +403,16 @@ export const workspaceBootstrapResultSchema = z.discriminatedUnion('ok', [
     .strict()
 ]);
 
-export type WorkspaceBootstrapResult = z.infer<
-  typeof workspaceBootstrapResultSchema
+export type WorkspaceSelectRootResult = z.infer<
+  typeof workspaceSelectRootResultSchema
 >;
 
 export const sessionCreateRequestSchema = z
   .object({
+    workspaceId: z.uuid(),
     title: z.string().min(1).max(200),
     shellProfileId: z.enum(shellProfileIds).default(DEFAULT_SHELL_PROFILE_ID),
+    /** Optional override; defaults to the owning Workspace Root. */
     cwd: z.string().min(1).max(4_096).optional()
   })
   .strict();
@@ -188,8 +442,14 @@ export const sessionCreateResultSchema = z.discriminatedUnion('ok', [
         .object({
           code: z.enum([
             'INVALID_REQUEST',
+            'UNKNOWN_WORKSPACE',
             'INVALID_CWD',
+            'INVALID_WORKSPACE_ROOT',
             'INVALID_LAYOUT',
+            'UNKNOWN_SESSION',
+            'DUPLICATE_SESSION',
+            'SESSION_NOT_IN_LAYOUT',
+            'INVALID_RATIO',
             'INTERNAL_ERROR'
           ]),
           message: z.string().min(1)
@@ -234,6 +494,7 @@ export const sessionStartResultSchema = z.discriminatedUnion('ok', [
             'UNKNOWN_SESSION',
             'ACTIVE_RUN_EXISTS',
             'INVALID_CWD',
+            'INVALID_WORKSPACE_ROOT',
             'UNKNOWN_SHELL_PROFILE',
             'SHELL_NOT_FOUND',
             'SHELL_LOOKUP_FAILED',
@@ -316,6 +577,12 @@ export const sessionCloseResultSchema = z.discriminatedUnion('ok', [
             'UNKNOWN_SESSION',
             'ACTIVE_RUN_EXISTS',
             'INVALID_LAYOUT',
+            'UNKNOWN_PANE',
+            'DUPLICATE_SESSION',
+            'SESSION_NOT_IN_LAYOUT',
+            'SESSION_ALREADY_IN_LAYOUT',
+            'LAST_PANE',
+            'INVALID_RATIO',
             'INTERNAL_ERROR'
           ]),
           message: z.string().min(1)
@@ -371,7 +638,11 @@ export type SessionUpdateShellProfileResult = z.infer<
 >;
 
 export interface WorkspaceApi {
-  bootstrap(): Promise<WorkspaceBootstrapResult>;
+  bootstrap(): Promise<WorkspaceCatalogResult>;
+  create(request: WorkspaceCreateRequest): Promise<WorkspaceCatalogResult>;
+  rename(request: WorkspaceRenameRequest): Promise<WorkspaceCatalogResult>;
+  open(request: WorkspaceOpenRequest): Promise<WorkspaceCatalogResult>;
+  selectRoot(): Promise<WorkspaceSelectRootResult>;
 }
 
 export interface SessionApi {

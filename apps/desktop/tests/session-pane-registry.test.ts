@@ -55,6 +55,70 @@ describe('SessionPaneRegistry', () => {
     registry.disposeAll();
   });
 
+  test('openIfNeeded evicts the previous Session terminal when a host is reused', () => {
+    const registry = new SessionPaneRegistry();
+    const firstSessionId = crypto.randomUUID();
+    const secondSessionId = crypto.randomUUID();
+    const firstPane = registry.ensure(firstSessionId);
+    const secondPane = registry.ensure(secondSessionId);
+    const host = {
+      children: [] as unknown[],
+      appendChild(node: unknown) {
+        const currentParent = (
+          node as { parentElement: typeof host | null }
+        ).parentElement;
+        if (currentParent !== null && currentParent !== host) {
+          currentParent.removeChild(node);
+        }
+        if (!host.children.includes(node)) {
+          host.children.push(node);
+        }
+        (node as { parentElement: unknown }).parentElement = host;
+        return node;
+      },
+      removeChild(node: unknown) {
+        host.children = host.children.filter((child) => child !== node);
+        (node as { parentElement: unknown }).parentElement = null;
+        return node;
+      }
+    };
+    const firstElement = {
+      parentElement: null as typeof host | null
+    };
+    const secondElement = {
+      parentElement: null as typeof host | null
+    };
+
+    Object.defineProperty(firstPane.terminal, 'element', {
+      configurable: true,
+      get: () => firstElement
+    });
+    Object.defineProperty(secondPane.terminal, 'element', {
+      configurable: true,
+      get: () => secondElement
+    });
+    vi.spyOn(firstPane.terminal, 'open').mockImplementation((target) => {
+      target.appendChild(firstElement as unknown as Node);
+    });
+    vi.spyOn(secondPane.terminal, 'open').mockImplementation((target) => {
+      target.appendChild(secondElement as unknown as Node);
+    });
+
+    registry.openIfNeeded(
+      firstSessionId,
+      host as unknown as HTMLElement
+    );
+    registry.openIfNeeded(
+      secondSessionId,
+      host as unknown as HTMLElement
+    );
+
+    expect(host.children).toEqual([secondElement]);
+    expect(firstElement.parentElement).toBeNull();
+    expect(secondElement.parentElement).toBe(host);
+    registry.disposeAll();
+  });
+
   test('output is routed by explicit Session correlation before the start response', () => {
     const registry = new SessionPaneRegistry();
     const sessionId = crypto.randomUUID();

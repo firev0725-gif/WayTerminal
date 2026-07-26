@@ -21,10 +21,13 @@ import type {
   AgentType,
   RunStatus,
   PersistenceErrorCode,
+  RootHealth,
   SessionDto,
   SessionSummaryDto,
   TerminalRunRecordDto,
-  WorkspaceDto
+  WorkspaceDto,
+  WorkspaceSnapshotDto,
+  WorkspaceSummaryDto
 } from '../../src-shared/persistence-contract';
 import type { ShellProfileId } from '../../src-shared/shell-profiles';
 
@@ -33,6 +36,7 @@ import {
   openMemoryDatabase,
   type SqliteDatabase
 } from './database';
+import { normalizeRootPathKey } from './path-normalization';
 
 const ACTIVE_RUN_STATUSES: readonly RunStatus[] = [
   'starting',
@@ -51,18 +55,20 @@ export class PersistenceError extends Error {
   }
 }
 
-export interface BootstrapSnapshot {
-  workspace: WorkspaceDto;
-  sessions: SessionSummaryDto[];
-  /** Null only when the workspace has zero Sessions. */
-  layout: WorkspaceLayout | null;
+/** Persistence-side catalog without live PTY hydration (IPC overlays that). */
+export interface CatalogSnapshot {
+  workspaces: WorkspaceSummaryDto[];
+  activeWorkspace: WorkspaceSnapshotDto | null;
   interruptedRunCount: number;
 }
 
 export interface PersistenceGatewayOptions {
   databasePath?: string;
-  defaultWorkspaceCwd: string;
-  defaultWorkspaceName?: string;
+  /**
+   * Used only as a fallback directory for the SQLite file when `databasePath`
+   * is omitted. Never used as a Workspace Root or Session launch directory.
+   */
+  defaultWorkspaceCwd?: string;
   memory?: boolean;
 }
 
@@ -71,12 +77,15 @@ export class PersistenceGateway {
   #initialized = false;
   #startupInterruptedRunCount = 0;
 
-  constructor(private readonly options: PersistenceGatewayOptions) {
+  constructor(options: PersistenceGatewayOptions) {
     this.#db = options.memory
       ? openMemoryDatabase()
       : openDatabase(
           options.databasePath ??
-            path.join(options.defaultWorkspaceCwd, 'wayterminal.sqlite')
+            path.join(
+              options.defaultWorkspaceCwd ?? process.cwd(),
+              'wayterminal.sqlite'
+            )
         );
   }
 
@@ -88,43 +97,56 @@ export class PersistenceGateway {
     this.#db.close();
   }
 
-  initialize(): BootstrapSnapshot {
+  /**
+   * One-time process startup: interrupt unclean Runs only.
+   * Does **not** create a Workspace, Session, PTY, or Run (ADR-0008 + WP4.5).
+   */
+  initialize(): CatalogSnapshot {
     if (!this.#initialized) {
       let interruptedRunCount = 0;
       const initialize = this.#db.transaction(() => {
         interruptedRunCount = this.#interruptUncleanRuns();
-        this.ensureDefaultWorkspace();
+        this.#assertAppStateRow();
       });
       initialize();
       this.#startupInterruptedRunCount = interruptedRunCount;
       this.#initialized = true;
     }
-    return this.#readBootstrapSnapshot();
+    return this.readCatalogSnapshot();
   }
 
-  bootstrap(): BootstrapSnapshot {
+  bootstrap(): CatalogSnapshot {
     if (!this.#initialized) {
       throw new PersistenceError(
         'INTERNAL_ERROR',
         'PersistenceGateway must be initialized before bootstrap'
       );
     }
-    return this.#readBootstrapSnapshot();
+    return this.readCatalogSnapshot();
   }
 
-  #readBootstrapSnapshot(): BootstrapSnapshot {
-    const workspace = this.getPrimaryWorkspace();
-    const sessions = this.listSessionSummaries(workspace.id);
-    const layout = this.resolveWorkspaceLayout(
-      workspace.id,
-      sessions.map((item) => item.session.id)
-    );
+  readCatalogSnapshot(
+    activeRunCounts: ReadonlyMap<string, number> = new Map()
+  ): CatalogSnapshot {
+    const workspaces = this.listWorkspaceSummaries(activeRunCounts);
+    const activeWorkspace = this.#readActiveWorkspaceSnapshot();
     return {
-      workspace,
-      sessions,
-      layout,
+      workspaces,
+      activeWorkspace,
       interruptedRunCount: this.#startupInterruptedRunCount
     };
+  }
+
+  #assertAppStateRow(): void {
+    const row = this.#db
+      .prepare('SELECT id FROM app_state WHERE id = 1')
+      .get() as { id: number } | undefined;
+    if (row === undefined) {
+      throw new PersistenceError(
+        'INVALID_ACTIVE_WORKSPACE',
+        'Migration-owned app_state row is missing; refusing silent repair'
+      );
+    }
   }
 
   #interruptUncleanRuns(): number {
@@ -143,72 +165,254 @@ export class PersistenceGateway {
     return result.changes;
   }
 
-  getPrimaryWorkspace(): WorkspaceDto {
-    const existing = this.#db
+  listWorkspaces(): WorkspaceDto[] {
+    const rows = this.#db
       .prepare(
-        'SELECT * FROM workspaces ORDER BY created_at ASC LIMIT 1'
+        'SELECT * FROM workspaces ORDER BY created_at ASC, id ASC'
       )
-      .get() as WorkspaceRow | undefined;
-    if (existing === undefined) {
-      throw new PersistenceError(
-        'INTERNAL_ERROR',
-        'No workspace exists; call bootstrap first'
-      );
-    }
-    return mapWorkspace(existing);
+      .all() as WorkspaceRow[];
+    return rows.map(mapWorkspace);
   }
 
-  ensureDefaultWorkspace(): WorkspaceDto {
-    const existing = this.#db
-      .prepare(
-        'SELECT * FROM workspaces ORDER BY created_at ASC LIMIT 1'
-      )
-      .get() as WorkspaceRow | undefined;
+  listWorkspaceSummaries(
+    activeRunCounts: ReadonlyMap<string, number> = new Map()
+  ): WorkspaceSummaryDto[] {
+    return this.listWorkspaces().map((workspace) => ({
+      workspace,
+      rootHealth: probeRootHealth(workspace.cwd),
+      activeRunCount: activeRunCounts.get(workspace.id) ?? 0
+    }));
+  }
 
-    if (existing !== undefined) {
-      return mapWorkspace(existing);
+  getWorkspace(workspaceId: string): WorkspaceDto {
+    const row = this.#db
+      .prepare('SELECT * FROM workspaces WHERE id = ?')
+      .get(workspaceId) as WorkspaceRow | undefined;
+    if (row === undefined) {
+      throw new PersistenceError(
+        'UNKNOWN_WORKSPACE',
+        `Unknown workspace: ${workspaceId}`
+      );
+    }
+    return mapWorkspace(row);
+  }
+
+  getActiveWorkspaceId(): string | null {
+    const row = this.#db
+      .prepare('SELECT active_workspace_id FROM app_state WHERE id = 1')
+      .get() as { active_workspace_id: string | null } | undefined;
+    if (row === undefined) {
+      throw new PersistenceError(
+        'INVALID_ACTIVE_WORKSPACE',
+        'app_state row is missing; database is corrupt'
+      );
+    }
+    return row.active_workspace_id;
+  }
+
+  #readActiveWorkspaceSnapshot(): WorkspaceSnapshotDto | null {
+    const activeId = this.getActiveWorkspaceId();
+    const catalog = this.listWorkspaces();
+
+    if (catalog.length === 0) {
+      if (activeId !== null) {
+        throw new PersistenceError(
+          'INVALID_ACTIVE_WORKSPACE',
+          `Active workspace ${activeId} is set but the catalog is empty`
+        );
+      }
+      return null;
     }
 
-    const cwd = path.resolve(this.options.defaultWorkspaceCwd);
-    assertDirectory(cwd);
-    const timestamp = nowIso();
-    const workspace: WorkspaceDto = {
-      id: randomUUID(),
-      name:
-        this.options.defaultWorkspaceName ??
-        (path.basename(cwd) || 'Workspace'),
-      cwd,
-      defaultShellProfileId: DEFAULT_SHELL_PROFILE_ID,
-      defaultAgentType: 'none',
-      createdAt: timestamp,
-      updatedAt: timestamp
-    };
-
-    this.#db
-      .prepare(
-        `INSERT INTO workspaces (
-          id, name, cwd, default_shell_profile_id, default_agent_type, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        workspace.id,
-        workspace.name,
-        workspace.cwd,
-        workspace.defaultShellProfileId,
-        workspace.defaultAgentType,
-        workspace.createdAt,
-        workspace.updatedAt
+    if (activeId === null) {
+      throw new PersistenceError(
+        'INVALID_ACTIVE_WORKSPACE',
+        'Workspace catalog is non-empty but active_workspace_id is null'
       );
+    }
 
-    this.createSession({
-      workspaceId: workspace.id,
-      title: 'Shell',
-      cwd: workspace.cwd,
-      shellProfileId: DEFAULT_SHELL_PROFILE_ID,
-      agentType: 'none'
+    let workspace: WorkspaceDto;
+    try {
+      workspace = this.getWorkspace(activeId);
+    } catch (cause) {
+      if (
+        cause instanceof PersistenceError &&
+        cause.code === 'UNKNOWN_WORKSPACE'
+      ) {
+        throw new PersistenceError(
+          'INVALID_ACTIVE_WORKSPACE',
+          `Active workspace ${activeId} does not exist`,
+          { cause }
+        );
+      }
+      throw cause;
+    }
+
+    const sessions = this.listSessionSummaries(workspace.id);
+    const layout = this.resolveWorkspaceLayout(
+      workspace.id,
+      sessions.map((item) => item.session.id)
+    );
+    return { workspace, sessions, layout };
+  }
+
+  #setActiveWorkspace(workspaceId: string): void {
+    this.getWorkspace(workspaceId);
+    const result = this.#db
+      .prepare(
+        `UPDATE app_state SET active_workspace_id = ? WHERE id = 1`
+      )
+      .run(workspaceId);
+    if (result.changes === 0) {
+      throw new PersistenceError(
+        'INVALID_ACTIVE_WORKSPACE',
+        'Failed to persist active workspace; app_state row missing'
+      );
+    }
+  }
+
+  /**
+   * Atomically create Workspace + idle Shell Session + single-pane layout +
+   * Active Workspace preference. Never creates a PTY or Run.
+   */
+  createWorkspace(input: {
+    name: string;
+    rootPath: string;
+  }, activeRunCounts: ReadonlyMap<string, number> = new Map()): CatalogSnapshot {
+    const name = normalizeWorkspaceName(input.name);
+    const resolvedRoot = resolveAndAssertWorkspaceRoot(input.rootPath);
+    const rootPathKey = normalizeRootPathKey(resolvedRoot);
+
+    const apply = this.#db.transaction(() => {
+      // A catalog mutation must never double as a hidden repair of corrupt
+      // Active Workspace state.
+      this.readCatalogSnapshot(activeRunCounts);
+      const existing = this.#db
+        .prepare('SELECT id FROM workspaces WHERE root_path_key = ?')
+        .get(rootPathKey) as { id: string } | undefined;
+      if (existing !== undefined) {
+        throw new PersistenceError(
+          'WORKSPACE_PATH_EXISTS',
+          `A Workspace already exists for root path key ${rootPathKey}`
+        );
+      }
+
+      const timestamp = nowIso();
+      const workspace: WorkspaceDto = {
+        id: randomUUID(),
+        name,
+        cwd: resolvedRoot,
+        defaultShellProfileId: DEFAULT_SHELL_PROFILE_ID,
+        defaultAgentType: 'none',
+        createdAt: timestamp,
+        updatedAt: timestamp
+      };
+
+      this.#db
+        .prepare(
+          `INSERT INTO workspaces (
+            id, name, cwd, root_path_key, default_shell_profile_id, default_agent_type,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          workspace.id,
+          workspace.name,
+          workspace.cwd,
+          rootPathKey,
+          workspace.defaultShellProfileId,
+          workspace.defaultAgentType,
+          workspace.createdAt,
+          workspace.updatedAt
+        );
+
+      const session = this.#insertSession({
+        workspaceId: workspace.id,
+        title: 'Shell',
+        cwd: workspace.cwd,
+        shellProfileId: DEFAULT_SHELL_PROFILE_ID,
+        agentType: 'none'
+      });
+      this.saveLayout(workspace.id, createDefaultLayout(session.id));
+      this.#setActiveWorkspace(workspace.id);
+      return this.readCatalogSnapshot(activeRunCounts);
     });
+    return apply();
+  }
 
-    return workspace;
+  renameWorkspace(
+    input: {
+      workspaceId: string;
+      name: string;
+    },
+    activeRunCounts: ReadonlyMap<string, number> = new Map()
+  ): CatalogSnapshot {
+    const name = normalizeWorkspaceName(input.name);
+    const apply = this.#db.transaction(() => {
+      this.readCatalogSnapshot(activeRunCounts);
+      this.getWorkspace(input.workspaceId);
+      const updatedAt = nowIso();
+      const result = this.#db
+        .prepare(
+          `UPDATE workspaces SET name = ?, updated_at = ? WHERE id = ?`
+        )
+        .run(name, updatedAt, input.workspaceId);
+      if (result.changes === 0) {
+        throw new PersistenceError(
+          'UNKNOWN_WORKSPACE',
+          `Unknown workspace: ${input.workspaceId}`
+        );
+      }
+      return this.readCatalogSnapshot(activeRunCounts);
+    });
+    return apply();
+  }
+
+  /**
+   * Validate that a Workspace can become Active (exists + layout integrity).
+   * Does **not** persist the Active Workspace preference — callers must
+   * reconcile live Runs first, then call `openWorkspace`.
+   */
+  assertWorkspaceOpenable(workspaceId: string): void {
+    const workspace = this.getWorkspace(workspaceId);
+    const sessions = this.listSessionSummaries(workspace.id);
+    this.resolveWorkspaceLayout(
+      workspace.id,
+      sessions.map((item) => item.session.id)
+    );
+  }
+
+  /**
+   * Fail-fast when the owning Workspace Root is unavailable.
+   * Session launch cwd is orthogonal; Root health still gates create/start.
+   */
+  assertWorkspaceRootAvailableForSession(sessionId: string): void {
+    const session = this.getSession(sessionId);
+    this.assertWorkspaceRootAvailable(session.workspaceId);
+  }
+
+  assertWorkspaceRootAvailable(workspaceId: string): void {
+    const workspace = this.getWorkspace(workspaceId);
+    const health = probeRootHealth(workspace.cwd);
+    if (health.state === 'unavailable') {
+      throw new PersistenceError(
+        'INVALID_WORKSPACE_ROOT',
+        health.detail
+      );
+    }
+  }
+
+  openWorkspace(
+    workspaceId: string,
+    activeRunCounts: ReadonlyMap<string, number> = new Map()
+  ): CatalogSnapshot {
+    const apply = this.#db.transaction(() => {
+      this.readCatalogSnapshot(activeRunCounts);
+      this.assertWorkspaceOpenable(workspaceId);
+      this.#setActiveWorkspace(workspaceId);
+      return this.readCatalogSnapshot(activeRunCounts);
+    });
+    return apply();
   }
 
   /**
@@ -282,6 +486,7 @@ export class PersistenceGateway {
   }
 
   saveLayout(workspaceId: string, layout: WorkspaceLayout): WorkspaceLayout {
+    this.getWorkspace(workspaceId);
     const sessions = this.listSessionSummaries(workspaceId);
     const known = new Set(sessions.map((item) => item.session.id));
     try {
@@ -303,6 +508,23 @@ export class PersistenceGateway {
     return layout;
   }
 
+  /**
+   * Derive Workspace ownership from a Session and reject cross-Workspace refs.
+   */
+  requireSessionInWorkspace(
+    sessionId: string,
+    workspaceId: string
+  ): SessionDto {
+    const session = this.getSession(sessionId);
+    if (session.workspaceId !== workspaceId) {
+      throw new PersistenceError(
+        'WORKSPACE_SCOPE_MISMATCH',
+        `Session ${sessionId} belongs to workspace ${session.workspaceId}, not ${workspaceId}`
+      );
+    }
+    return session;
+  }
+
   splitLayout(input: {
     targetSessionId: string;
     newSessionId: string;
@@ -310,20 +532,25 @@ export class PersistenceGateway {
     placeNew?: 'first' | 'second';
     ratio?: number;
   }): WorkspaceLayout {
-    const workspace = this.getPrimaryWorkspace();
-    const sessions = this.listSessionSummaries(workspace.id);
+    const target = this.getSession(input.targetSessionId);
+    const created = this.getSession(input.newSessionId);
+    if (target.workspaceId !== created.workspaceId) {
+      throw new PersistenceError(
+        'WORKSPACE_SCOPE_MISMATCH',
+        `Sessions ${input.targetSessionId} and ${input.newSessionId} belong to different Workspaces`
+      );
+    }
+    const workspaceId = target.workspaceId;
+    const sessions = this.listSessionSummaries(workspaceId);
     const known = new Set(sessions.map((item) => item.session.id));
-    this.getSession(input.targetSessionId);
-    this.getSession(input.newSessionId);
-
     const current = this.#requireLayout(
-      workspace.id,
+      workspaceId,
       sessions.map((item) => item.session.id)
     );
 
     try {
       const next = splitPane(current, input, known);
-      return this.saveLayout(workspace.id, next);
+      return this.saveLayout(workspaceId, next);
     } catch (cause) {
       throw toPersistenceLayoutError(cause);
     }
@@ -332,30 +559,35 @@ export class PersistenceGateway {
   /**
    * Atomically create a Session and split it into the layout.
    * Failure rolls back both the Session row and any layout write.
+   * New Session inherits the owning Workspace Root as launch directory.
    */
   createSessionAndSplit(input: {
     title: string;
-    cwd: string;
     shellProfileId: ShellProfileId;
     targetSessionId: string;
     direction: SplitDirection;
     placeNew?: 'first' | 'second';
     ratio?: number;
     agentType?: AgentType;
+    /** Optional override; defaults to the owning Workspace Root. */
+    cwd?: string;
   }): { session: SessionDto; layout: WorkspaceLayout } {
-    const workspace = this.getPrimaryWorkspace();
+    const target = this.getSession(input.targetSessionId);
+    const workspace = this.getWorkspace(target.workspaceId);
+    this.assertWorkspaceRootAvailable(workspace.id);
+    const cwd = input.cwd ?? workspace.cwd;
+
     const apply = this.#db.transaction(() => {
       const before = this.listSessionSummaries(workspace.id);
       this.#requireLayout(
         workspace.id,
         before.map((item) => item.session.id)
       );
-      this.getSession(input.targetSessionId);
 
       const session = this.createSession({
         workspaceId: workspace.id,
         title: input.title,
-        cwd: input.cwd,
+        cwd,
         shellProfileId: input.shellProfileId,
         agentType: input.agentType
       });
@@ -391,52 +623,57 @@ export class PersistenceGateway {
   }
 
   closeLayoutPane(sessionId: string): WorkspaceLayout {
-    const workspace = this.getPrimaryWorkspace();
-    const sessions = this.listSessionSummaries(workspace.id);
+    const session = this.getSession(sessionId);
+    const workspaceId = session.workspaceId;
+    const sessions = this.listSessionSummaries(workspaceId);
     const known = new Set(sessions.map((item) => item.session.id));
     const current = this.#requireLayout(
-      workspace.id,
+      workspaceId,
       sessions.map((item) => item.session.id)
     );
 
     try {
       const next = closePane(current, sessionId, known);
-      return this.saveLayout(workspace.id, next);
+      return this.saveLayout(workspaceId, next);
     } catch (cause) {
       throw toPersistenceLayoutError(cause);
     }
   }
 
   setActiveLayoutSession(sessionId: string): WorkspaceLayout {
-    const workspace = this.getPrimaryWorkspace();
-    const sessions = this.listSessionSummaries(workspace.id);
+    const session = this.getSession(sessionId);
+    const workspaceId = session.workspaceId;
+    const sessions = this.listSessionSummaries(workspaceId);
     const known = new Set(sessions.map((item) => item.session.id));
-    this.getSession(sessionId);
     const current = this.#requireLayout(
-      workspace.id,
+      workspaceId,
       sessions.map((item) => item.session.id)
     );
 
     try {
       const next = setActiveSession(current, sessionId, known);
-      return this.saveLayout(workspace.id, next);
+      return this.saveLayout(workspaceId, next);
     } catch (cause) {
       throw toPersistenceLayoutError(cause);
     }
   }
 
-  setLayoutSplitRatio(path: SplitPath, ratio: number): WorkspaceLayout {
-    const workspace = this.getPrimaryWorkspace();
-    const sessions = this.listSessionSummaries(workspace.id);
+  setLayoutSplitRatio(
+    workspaceId: string,
+    path: SplitPath,
+    ratio: number
+  ): WorkspaceLayout {
+    this.getWorkspace(workspaceId);
+    const sessions = this.listSessionSummaries(workspaceId);
     const known = new Set(sessions.map((item) => item.session.id));
     const current = this.#requireLayout(
-      workspace.id,
+      workspaceId,
       sessions.map((item) => item.session.id)
     );
 
     try {
       const next = setSplitRatioAtPath(current, path, ratio, known);
-      return this.saveLayout(workspace.id, next);
+      return this.saveLayout(workspaceId, next);
     } catch (cause) {
       throw toPersistenceLayoutError(cause);
     }
@@ -446,19 +683,25 @@ export class PersistenceGateway {
     targetSessionId: string;
     sessionId: string;
   }): WorkspaceLayout {
-    const workspace = this.getPrimaryWorkspace();
-    const sessions = this.listSessionSummaries(workspace.id);
+    const target = this.getSession(input.targetSessionId);
+    const assigned = this.getSession(input.sessionId);
+    if (target.workspaceId !== assigned.workspaceId) {
+      throw new PersistenceError(
+        'WORKSPACE_SCOPE_MISMATCH',
+        `Sessions ${input.targetSessionId} and ${input.sessionId} belong to different Workspaces`
+      );
+    }
+    const workspaceId = target.workspaceId;
+    const sessions = this.listSessionSummaries(workspaceId);
     const known = new Set(sessions.map((item) => item.session.id));
-    this.getSession(input.targetSessionId);
-    this.getSession(input.sessionId);
     const current = this.#requireLayout(
-      workspace.id,
+      workspaceId,
       sessions.map((item) => item.session.id)
     );
 
     try {
       const next = assignPaneSession(current, input, known);
-      return this.saveLayout(workspace.id, next);
+      return this.saveLayout(workspaceId, next);
     } catch (cause) {
       throw toPersistenceLayoutError(cause);
     }
@@ -515,6 +758,25 @@ export class PersistenceGateway {
     });
   }
 
+  /**
+   * List every Session across all Workspaces (for all-Workspace Run reconcile).
+   */
+  listAllSessionSummaries(): SessionSummaryDto[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT * FROM sessions ORDER BY created_at ASC`
+      )
+      .all() as SessionRow[];
+    return rows.map((row) => {
+      const session = mapSession(row);
+      return {
+        session,
+        latestRun: this.getLatestRun(session.id),
+        hasActiveRun: false
+      };
+    });
+  }
+
   getSession(sessionId: string): SessionDto {
     const row = this.#db
       .prepare('SELECT * FROM sessions WHERE id = ?')
@@ -537,6 +799,7 @@ export class PersistenceGateway {
     command?: string | null;
     args?: string[] | null;
   }): SessionDto {
+    this.assertWorkspaceRootAvailable(input.workspaceId);
     return this.#withTransaction(() => {
       const before = this.listSessionSummaries(input.workspaceId);
       const existingLayout = this.resolveWorkspaceLayout(
@@ -567,8 +830,7 @@ export class PersistenceGateway {
     command?: string | null;
     args?: string[] | null;
   }): SessionDto {
-    const cwd = path.resolve(input.cwd);
-    assertDirectory(cwd);
+    const cwd = resolveAndAssertSessionCwd(input.cwd);
     const timestamp = nowIso();
     const session: SessionDto = {
       id: randomUUID(),
@@ -742,6 +1004,17 @@ export class PersistenceGateway {
     return row === undefined ? null : mapRun(row);
   }
 
+  listAllActiveRuns(): TerminalRunRecordDto[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT * FROM terminal_runs
+         WHERE status IN ('starting', 'running', 'stopping')
+         ORDER BY created_at ASC, id ASC`
+      )
+      .all() as RunRow[];
+    return rows.map(mapRun);
+  }
+
   getLatestRun(sessionId: string): TerminalRunRecordDto | null {
     const row = this.#db
       .prepare(
@@ -899,6 +1172,7 @@ interface WorkspaceRow {
   id: string;
   name: string;
   cwd: string;
+  root_path_key: string;
   default_shell_profile_id: string | null;
   default_agent_type: string | null;
   created_at: string;
@@ -977,38 +1251,96 @@ function mapRun(row: RunRow): TerminalRunRecordDto {
   };
 }
 
-function assertDirectory(cwd: string): void {
+function normalizeWorkspaceName(name: string): string {
+  const trimmed = name.trim();
+  if (trimmed.length === 0) {
+    throw new PersistenceError(
+      'INVALID_WORKSPACE_NAME',
+      'Workspace name must not be empty'
+    );
+  }
+  return trimmed;
+}
+
+function resolveAndAssertWorkspaceRoot(rootPath: string): string {
+  const trimmed = rootPath.trim();
+  if (trimmed.length === 0) {
+    throw new PersistenceError(
+      'INVALID_WORKSPACE_ROOT',
+      'Workspace root path must not be empty'
+    );
+  }
+  if (!path.isAbsolute(trimmed)) {
+    throw new PersistenceError(
+      'INVALID_WORKSPACE_ROOT',
+      `Workspace root path must be absolute: ${trimmed}`
+    );
+  }
+  const resolved = path.resolve(trimmed);
   try {
-    const info = fs.statSync(cwd);
+    const info = fs.statSync(resolved);
+    if (!info.isDirectory()) {
+      throw new PersistenceError(
+        'INVALID_WORKSPACE_ROOT',
+        `Workspace root is not a directory: ${resolved}`
+      );
+    }
+    fs.accessSync(resolved, fs.constants.R_OK);
+  } catch (cause) {
+    if (cause instanceof PersistenceError) {
+      throw cause;
+    }
+    throw new PersistenceError(
+      'INVALID_WORKSPACE_ROOT',
+      `Workspace root is missing or inaccessible: ${resolved}`,
+      { cause }
+    );
+  }
+  return resolved;
+}
+
+function resolveAndAssertSessionCwd(cwd: string): string {
+  const resolved = path.resolve(cwd);
+  try {
+    const info = fs.statSync(resolved);
     if (!info.isDirectory()) {
       throw new PersistenceError(
         'INVALID_CWD',
-        `Working directory is not a directory: ${cwd}`
+        `Working directory is not a directory: ${resolved}`
       );
     }
+    fs.accessSync(resolved, fs.constants.R_OK);
   } catch (cause) {
     if (cause instanceof PersistenceError) {
       throw cause;
     }
     throw new PersistenceError(
       'INVALID_CWD',
-      `Working directory is missing or inaccessible: ${cwd}`,
+      `Working directory is missing or inaccessible: ${resolved}`,
       { cause }
     );
   }
+  return resolved;
 }
 
-function assertRunTransitionChanged(
-  changes: number,
-  runId: string,
-  expectedStatus: string,
-  nextStatus: RunStatus
-): void {
-  if (changes !== 1) {
-    throw new PersistenceError(
-      'INTERNAL_ERROR',
-      `Cannot transition run ${runId} from ${expectedStatus} to ${nextStatus}`
-    );
+export function probeRootHealth(cwd: string): RootHealth {
+  try {
+    const info = fs.statSync(cwd);
+    if (!info.isDirectory()) {
+      return {
+        state: 'unavailable',
+        detail: `Workspace root is not a directory: ${cwd}`
+      };
+    }
+    fs.accessSync(cwd, fs.constants.R_OK);
+    return { state: 'available' };
+  } catch (cause) {
+    return {
+      state: 'unavailable',
+      detail: `Workspace root is missing or inaccessible: ${cwd}${
+        cause instanceof Error ? ` (${cause.message})` : ''
+      }`
+    };
   }
 }
 
@@ -1016,23 +1348,30 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function toPersistenceLayoutError(
-  cause: unknown,
-  workspaceId?: string
-): PersistenceError {
+function assertRunTransitionChanged(
+  changes: number,
+  runId: string,
+  from: string,
+  to: string
+): void {
+  if (changes === 0) {
+    throw new PersistenceError(
+      'INTERNAL_ERROR',
+      `Cannot transition run ${runId} from ${from} to ${to}`
+    );
+  }
+}
+
+function toPersistenceLayoutError(cause: unknown): PersistenceError {
   if (cause instanceof PersistenceError) {
     return cause;
   }
   if (cause instanceof LayoutTreeError) {
     return new PersistenceError(cause.code, cause.message, { cause });
   }
-  const suffix =
-    workspaceId === undefined ? '' : ` for workspace ${workspaceId}`;
   return new PersistenceError(
     'INVALID_LAYOUT',
-    `Invalid workspace layout${suffix}: ${
-      cause instanceof Error ? cause.message : String(cause)
-    }`,
+    cause instanceof Error ? cause.message : String(cause),
     { cause }
   );
 }
@@ -1041,15 +1380,19 @@ function toPersistedLayoutError(
   cause: unknown,
   workspaceId: string
 ): PersistenceError {
-  if (
-    cause instanceof PersistenceError &&
-    cause.code === 'INVALID_LAYOUT'
-  ) {
+  if (cause instanceof PersistenceError) {
     return cause;
+  }
+  if (cause instanceof LayoutTreeError) {
+    return new PersistenceError(
+      cause.code,
+      `Workspace ${workspaceId} layout is invalid: ${cause.message}`,
+      { cause }
+    );
   }
   return new PersistenceError(
     'INVALID_LAYOUT',
-    `Invalid persisted workspace layout for workspace ${workspaceId}: ${
+    `Workspace ${workspaceId} layout is invalid: ${
       cause instanceof Error ? cause.message : String(cause)
     }`,
     { cause }

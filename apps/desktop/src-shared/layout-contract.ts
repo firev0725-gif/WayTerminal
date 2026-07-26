@@ -31,12 +31,16 @@ export const layoutMutationErrorCodes = [
   'INVALID_REQUEST',
   'INVALID_LAYOUT',
   'UNKNOWN_SESSION',
+  'UNKNOWN_WORKSPACE',
+  'WORKSPACE_SCOPE_MISMATCH',
   'UNKNOWN_PANE',
   'DUPLICATE_SESSION',
   'SESSION_NOT_IN_LAYOUT',
   'SESSION_ALREADY_IN_LAYOUT',
   'LAST_PANE',
   'INVALID_RATIO',
+  'INVALID_CWD',
+  'INVALID_WORKSPACE_ROOT',
   'INTERNAL_ERROR'
 ] as const;
 
@@ -45,8 +49,7 @@ const layoutErrorCodeSchema = z.enum(layoutMutationErrorCodes);
 export type LayoutErrorCode = z.infer<typeof layoutErrorCodeSchema>;
 
 export const layoutSplitCreateErrorCodes = [
-  ...layoutMutationErrorCodes,
-  'INVALID_CWD'
+  ...layoutMutationErrorCodes
 ] as const;
 
 const layoutSplitCreateErrorCodeSchema = z.enum(
@@ -160,6 +163,7 @@ export type LayoutSetActiveRequest = z.infer<
 
 export const layoutSetRatioRequestSchema = z
   .object({
+    workspaceId: z.uuid(),
     /** Path from the layout root to the split node (empty = root split). */
     path: z.array(z.enum(['first', 'second'])),
     ratio: z.number().finite()

@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /** Applied only when schema_migrations has no version 1 row. */
 export const MIGRATION_1_SQL = `
@@ -76,5 +76,31 @@ WHERE s.id = (
 )
 AND NOT EXISTS (
   SELECT 1 FROM layouts l WHERE l.workspace_id = s.workspace_id
+);
+`;
+
+/**
+ * WP4.5: rebuild workspaces with non-null unique root_path_key + app_state.
+ * Applied in TypeScript (table rebuild + path key backfill) so collisions fail
+ * the migration transaction instead of silently merging Workspaces.
+ */
+export const MIGRATION_3_WORKSPACES_REBUILD_SQL = `
+CREATE TABLE workspaces_v3 (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  cwd TEXT NOT NULL,
+  root_path_key TEXT NOT NULL UNIQUE,
+  default_shell_profile_id TEXT,
+  default_agent_type TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+`;
+
+export const MIGRATION_3_APP_STATE_SQL = `
+CREATE TABLE app_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  active_workspace_id TEXT,
+  FOREIGN KEY (active_workspace_id) REFERENCES workspaces(id)
 );
 `;

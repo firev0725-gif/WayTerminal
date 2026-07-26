@@ -12,7 +12,8 @@
     "lint": "eslint .",
     "typecheck": "pnpm --filter @wayterminal/desktop typecheck",
     "test": "vitest run --config vitest.config.ts",
-    "test:watch": "vitest --config vitest.config.ts"
+    "test:watch": "vitest --config vitest.config.ts",
+    "validate:wp45:electron": "pnpm build && node apps/desktop/scripts/validate-wp45-electron.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

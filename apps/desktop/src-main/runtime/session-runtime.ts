@@ -16,7 +16,12 @@ import {
   type StructuredLogSink
 } from '../observability/structured-logger';
 import { terminalChannels } from '../../src-shared/terminal-contract';
-import type { TerminalRunRecordDto } from '../../src-shared/persistence-contract';
+import type {
+  LiveRunHydrationDto,
+  SessionDto,
+  WorkspaceDto,
+  TerminalRunRecordDto
+} from '../../src-shared/persistence-contract';
 
 import type {
   OwnedRun,
@@ -26,10 +31,14 @@ import type {
 
 type SessionPersistenceBoundary = Pick<
   PersistenceGateway,
+  | 'assertWorkspaceRootAvailableForSession'
   | 'beginRun'
   | 'findActiveRun'
   | 'getRun'
   | 'getSession'
+  | 'getWorkspace'
+  | 'listAllActiveRuns'
+  | 'listAllSessionSummaries'
   | 'markRunRunning'
   | 'markRunStopping'
   | 'markRunTerminal'
@@ -37,7 +46,7 @@ type SessionPersistenceBoundary = Pick<
 
 type SessionPtyBoundary = Pick<
   PtyManager,
-  'activeRunCount' | 'hasActiveRun' | 'start' | 'stop'
+  'activeRunCount' | 'hasActiveRun' | 'listActiveRunIds' | 'start' | 'stop'
 >;
 
 export class SessionRuntimeError extends Error {
@@ -71,7 +80,37 @@ export class SessionRuntime {
     sender: WebContentsBoundary;
   }): Promise<{ runId: string; pid: number; sessionId: string }> {
     const startedAt = performance.now();
-    const session = this.persistence.getSession(input.sessionId);
+    let session: SessionDto | undefined;
+    let workspace: WorkspaceDto | undefined;
+    try {
+      session = this.persistence.getSession(input.sessionId);
+      workspace = this.persistence.getWorkspace(session.workspaceId);
+      // Workspace Root health is independent of Session launch cwd: a missing
+      // root must fail start even when the Session still points elsewhere.
+      this.persistence.assertWorkspaceRootAvailableForSession(session.id);
+    } catch (cause) {
+      const startError = toSessionRuntimeError(
+        cause,
+        'Session start preflight'
+      );
+      this.logSink.write({
+        timestamp: new Date().toISOString(),
+        level: 'error',
+        component: 'session-runtime',
+        event: 'session.run.start.failed',
+        runId: undefined,
+        durationMs: performance.now() - startedAt,
+        context: {
+          workspaceId: workspace?.id ?? session?.workspaceId ?? null,
+          sessionId: input.sessionId,
+          rootPath: workspace?.cwd ?? null,
+          sessionCwd: session?.cwd ?? null,
+          phase: 'preflight'
+        },
+        error: serializeError(startError)
+      });
+      throw startError;
+    }
     const run = this.persistence.beginRun(session.id);
     let pty: PtyRun | undefined;
     let rollingBack = false;
@@ -206,8 +245,10 @@ export class SessionRuntime {
         runId: pty.id,
         durationMs: performance.now() - startedAt,
         context: {
+          workspaceId: workspace.id,
           sessionId: session.id,
           shellProfileId: session.shellProfileId,
+          rootPath: workspace.cwd,
           cwd: launch.cwd,
           pid: pty.pid,
           activeAtStartReturn
@@ -288,6 +329,7 @@ export class SessionRuntime {
           runId: run.id,
           durationMs: performance.now() - startedAt,
           context: {
+            workspaceId: workspace.id,
             sessionId: session.id
           },
           error: serializeError(persistenceError)
@@ -303,6 +345,7 @@ export class SessionRuntime {
         runId: run.id,
         durationMs: performance.now() - startedAt,
         context: {
+          workspaceId: workspace.id,
           sessionId: session.id
         },
         error: serializeError(startError)
@@ -320,6 +363,7 @@ export class SessionRuntime {
       return null;
     }
     const { run, owner } = activeState;
+    const session = this.persistence.getSession(sessionId);
     if (
       run.status !== 'running' &&
       run.status !== 'stopping'
@@ -346,6 +390,7 @@ export class SessionRuntime {
       runId: run.id,
       durationMs: undefined,
       context: {
+        workspaceId: session.workspaceId,
         sessionId,
         previousSenderId,
         senderId: sender.id,
@@ -355,6 +400,220 @@ export class SessionRuntime {
       error: undefined
     });
     return run;
+  }
+
+  /**
+   * Reconcile every Main-owned live Run across all Workspaces, then attach
+   * the Renderer. Fail-fast on any persistence / ownership / PtyManager
+   * mismatch, orphan ownership, orphan PTY, or count drift. Does not mutate
+   * Active Workspace selection.
+   */
+  reconcileAndAttachAll(
+    sender: WebContentsBoundary
+  ): LiveRunHydrationDto[] {
+    const startedAt = performance.now();
+    const sessions = this.persistence.listAllSessionSummaries();
+    const knownSessionIds = new Set(
+      sessions.map((item) => item.session.id)
+    );
+    const activeRuns = this.persistence.listAllActiveRuns();
+    const activeByRunId = new Map(
+      activeRuns.map((run) => [run.id, run] as const)
+    );
+    const activeBySessionId = new Map<string, TerminalRunRecordDto>();
+    const ownershipEntries = this.ownership.entries();
+    const ownershipByRunId = new Map(ownershipEntries);
+    const ptyRunIds = this.ptyManager.listActiveRunIds();
+    const ptyRunIdSet = new Set(ptyRunIds);
+
+    if (activeByRunId.size !== activeRuns.length) {
+      throw new SessionRuntimeError(
+        'INTERNAL_ERROR',
+        'Persistence returned duplicate active Run IDs during reconciliation'
+      );
+    }
+    if (ptyRunIdSet.size !== ptyRunIds.length) {
+      throw new SessionRuntimeError(
+        'INTERNAL_ERROR',
+        'PtyManager returned duplicate active Run IDs during reconciliation'
+      );
+    }
+
+    for (const run of activeRuns) {
+      if (activeBySessionId.has(run.sessionId)) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Session ${run.sessionId} has more than one persisted active Run`
+        );
+      }
+      activeBySessionId.set(run.sessionId, run);
+      if (!knownSessionIds.has(run.sessionId)) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Persisted active Run ${run.id} references unknown Session ${run.sessionId}`
+        );
+      }
+      if (run.status !== 'running' && run.status !== 'stopping') {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Persisted active Run ${run.id} cannot attach while status is ${run.status}`
+        );
+      }
+      if (run.processId === null) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Persisted active Run ${run.id} has no process id`
+        );
+      }
+      const owner = ownershipByRunId.get(run.id);
+      if (owner === undefined) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Session ${run.sessionId} has persisted active Run ${run.id} but no owned PTY`
+        );
+      }
+      if (owner.sessionId !== run.sessionId) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Ownership Run ${run.id} references Session ${owner.sessionId}, but persistence references ${run.sessionId}`
+        );
+      }
+      if (this.ownership.getRunIdForSession(run.sessionId) !== run.id) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Session ${run.sessionId} ownership index does not reference active Run ${run.id}`
+        );
+      }
+      if (!ptyRunIdSet.has(run.id)) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Session ${run.sessionId} owns Run ${run.id}, but PtyManager reports no active Run`
+        );
+      }
+    }
+
+    for (const [runId, owner] of ownershipEntries) {
+      const active = activeByRunId.get(runId);
+      if (active === undefined) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Ownership has orphan Run ${runId} for Session ${owner.sessionId} with no persisted active Run`
+        );
+      }
+      if (!knownSessionIds.has(owner.sessionId)) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Ownership Run ${runId} references unknown Session ${owner.sessionId}`
+        );
+      }
+    }
+
+    for (const runId of ptyRunIds) {
+      if (!activeByRunId.has(runId) || !ownershipByRunId.has(runId)) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `PtyManager has orphan active Run ${runId} with no ownership/persistence reconciliation`
+        );
+      }
+    }
+
+    if (
+      activeRuns.length !== ownershipEntries.length ||
+      activeRuns.length !== ptyRunIds.length ||
+      activeRuns.length !== this.ptyManager.activeRunCount
+    ) {
+      throw new SessionRuntimeError(
+        'INTERNAL_ERROR',
+        `Active Run count mismatch: persistence=${activeRuns.length}, ownership=${ownershipEntries.length}, PtyManager IDs=${ptyRunIds.length}, PtyManager count=${this.ptyManager.activeRunCount}`
+      );
+    }
+
+    const validatedRuns: Array<{
+      hydration: LiveRunHydrationDto;
+      owner: OwnedRun;
+    }> = [];
+    for (const summary of sessions) {
+      const liveRun = activeBySessionId.get(summary.session.id);
+      if (liveRun === undefined) {
+        continue;
+      }
+      if (summary.latestRun?.id !== liveRun.id) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Session ${summary.session.id} latest Run ${summary.latestRun?.id ?? 'is missing'}, but Main owns active Run ${liveRun.id}`
+        );
+      }
+      const owner = ownershipByRunId.get(liveRun.id);
+      if (owner === undefined) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Validated active Run ${liveRun.id} lost its ownership entry`
+        );
+      }
+      validatedRuns.push({
+        hydration: {
+          sessionId: summary.session.id,
+          workspaceId: summary.session.workspaceId,
+          run: liveRun
+        },
+        owner
+      });
+    }
+
+    // No sender may change until every per-Session latest-Run check above has
+    // also passed. Reattachment is an all-or-nothing global operation.
+    for (const { hydration, owner } of validatedRuns) {
+      this.#attachValidatedRenderer(
+        hydration.run,
+        hydration.workspaceId,
+        owner,
+        sender
+      );
+    }
+    const liveRuns = validatedRuns.map(({ hydration }) => hydration);
+
+    this.logSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'info',
+      component: 'session-runtime',
+      event: 'session.run.reconcile_all.succeeded',
+      runId: undefined,
+      durationMs: performance.now() - startedAt,
+      context: {
+        senderId: sender.id,
+        liveRunCount: liveRuns.length,
+        sessionCount: sessions.length
+      },
+      error: undefined
+    });
+    return liveRuns;
+  }
+
+  #attachValidatedRenderer(
+    run: TerminalRunRecordDto,
+    workspaceId: string,
+    owner: OwnedRun,
+    sender: WebContentsBoundary
+  ): void {
+    const previousSenderId = owner.sender.id;
+    owner.sender = sender;
+    this.logSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'info',
+      component: 'session-runtime',
+      event: 'session.run.renderer_attached',
+      runId: run.id,
+      durationMs: undefined,
+      context: {
+        workspaceId,
+        sessionId: run.sessionId,
+        previousSenderId,
+        senderId: sender.id,
+        status: run.status,
+        pid: run.processId
+      },
+      error: undefined
+    });
   }
 
   async stopSession(

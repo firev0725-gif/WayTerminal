@@ -79,11 +79,104 @@ p {
   background: var(--chrome);
 }
 
-.window-bar {
-  position: relative;
+.workspace-selector {
+  grid-column: 3;
+  grid-row: 1;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.workspace-picker {
+  display: block;
+  min-width: 0;
+}
+
+.workspace-picker select {
+  width: clamp(190px, 24vw, 320px);
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--text);
+}
+
+.workspace-empty {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  place-content: center;
+  gap: 12px;
+  padding: 32px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.workspace-empty h2 {
+  color: var(--text);
+  font-size: 1.1rem;
+}
+
+.workspace-dialog {
+  position: absolute;
+  z-index: 20;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: grid;
+  gap: 10px;
+  width: min(420px, calc(100% - 32px));
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 12%);
+}
+
+.workspace-dialog label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.workspace-dialog input {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--text);
+}
+
+.workspace-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.toolbar-button.primary {
+  background: var(--cyan);
+  color: #fff;
+  border-color: transparent;
+}
+
+.root-warning {
+  color: var(--danger);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.window-bar {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(24px, 1fr) auto auto;
+  align-items: center;
+  column-gap: 8px;
   min-width: 0;
   padding: 0 140px 0 12px;
   border-bottom: 1px solid var(--border);
@@ -92,12 +185,17 @@ p {
 }
 
 .window-title {
-  position: absolute;
-  left: 50%;
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   color: #777974;
   font-size: 13px;
   font-weight: 600;
-  transform: translateX(-50%);
+  text-overflow: ellipsis;
+  white-space: nowrap;
   pointer-events: none;
 }
 
@@ -107,7 +205,8 @@ p {
 .text-button,
 .session-row,
 .folder-row,
-.error-panel button {
+.error-panel button,
+.workspace-selector {
   -webkit-app-region: no-drag;
 }
 
@@ -124,6 +223,8 @@ p {
 }
 
 .brand-button {
+  grid-column: 1;
+  grid-row: 1;
   gap: 7px;
   height: 30px;
   padding: 0 8px;
@@ -138,9 +239,8 @@ p {
 }
 
 .window-actions {
-  position: absolute;
-  top: 7px;
-  right: 140px;
+  grid-column: 4;
+  grid-row: 1;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -159,6 +259,33 @@ p {
   padding: 0 9px;
   font-size: 12px;
   font-weight: 600;
+}
+
+.workspace-create-button {
+  flex: 0 0 auto;
+  min-width: max-content;
+  padding: 0 11px;
+  border: 1px solid #b9d9e5;
+  background: #e6f5fa;
+  box-shadow: 0 1px 1px rgb(50 83 94 / 8%);
+  color: #286d84;
+  white-space: nowrap;
+}
+
+.workspace-create-button:hover:not(:disabled) {
+  border-color: #9fcbd9;
+  background: #d9f0f7;
+  color: #205d72;
+}
+
+.workspace-create-button:active:not(:disabled) {
+  box-shadow: none;
+  transform: translateY(1px);
+}
+
+.workspace-rename-button {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .icon-button:hover,
@@ -233,6 +360,47 @@ p {
 
 .session-list {
   padding: 0 8px 16px;
+}
+
+.new-session-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 7px;
+  width: 100%;
+  min-height: 32px;
+  margin-top: 6px;
+  padding: 0 10px;
+  border: 1px solid #d8d6ce;
+  border-radius: 7px;
+  background: #fbfbf8;
+  box-shadow: 0 1px 1px rgb(52 55 52 / 6%);
+  color: #626660;
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.new-session-button svg {
+  color: #3a8967;
+}
+
+.new-session-button:hover:not(:disabled) {
+  border-color: #bdd5c9;
+  background: #f2f8f4;
+  color: #2f6f54;
+}
+
+.new-session-button:active:not(:disabled) {
+  box-shadow: none;
+  transform: translateY(1px);
+}
+
+.new-session-button:disabled,
+.toolbar-button:disabled,
+.text-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .session-row {
@@ -406,6 +574,7 @@ p {
 }
 
 .terminal-pane {
+  position: relative;
   display: grid;
   grid-template-rows: 50px minmax(0, 1fr) 34px;
   min-width: 0;

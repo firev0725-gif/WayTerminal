@@ -42,9 +42,7 @@ const shutdownCoordinator = new ShutdownCoordinator({
 void app.whenReady().then(() => {
   try {
     persistence = new PersistenceGateway({
-      databasePath: path.join(app.getPath('userData'), 'wayterminal.sqlite'),
-      defaultWorkspaceCwd: process.cwd(),
-      defaultWorkspaceName: path.basename(process.cwd()) || 'Workspace'
+      databasePath: path.join(app.getPath('userData'), 'wayterminal.sqlite')
     });
     const snapshot = persistence.initialize();
     consoleStructuredLogSink.write({
@@ -55,8 +53,9 @@ void app.whenReady().then(() => {
       runId: undefined,
       durationMs: undefined,
       context: {
-        workspaceId: snapshot.workspace.id,
-        sessionCount: snapshot.sessions.length,
+        workspaceCount: snapshot.workspaces.length,
+        activeWorkspaceId: snapshot.activeWorkspace?.workspace.id ?? null,
+        sessionCount: snapshot.activeWorkspace?.sessions.length ?? 0,
         interruptedRunCount: snapshot.interruptedRunCount
       },
       error: undefined
@@ -82,7 +81,23 @@ void app.whenReady().then(() => {
   unregisterWorkspaceSessionIpc = registerWorkspaceSessionIpcHandlers({
     ipcMain,
     persistence,
-    sessionRuntime
+    sessionRuntime,
+    directoryPicker: {
+      async pickDirectory() {
+        const options = {
+          properties: ['openDirectory' as const],
+          title: 'Select Workspace Root'
+        };
+        const result =
+          mainWindow === null
+            ? await dialog.showOpenDialog(options)
+            : await dialog.showOpenDialog(mainWindow, options);
+        if (result.canceled || result.filePaths[0] === undefined) {
+          return null;
+        }
+        return result.filePaths[0];
+      }
+    }
   });
   mainWindow = createMainWindow();
   installWindowCloseGuard(mainWindow);

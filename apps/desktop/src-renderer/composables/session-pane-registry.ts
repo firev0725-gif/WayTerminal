@@ -107,6 +107,7 @@ export class SessionPaneRegistry {
    */
   openIfNeeded(sessionId: string, host: HTMLElement): SessionPane {
     const pane = this.ensure(sessionId);
+    this.#evictForeignTerminals(sessionId, host);
     if (!pane.opened) {
       pane.terminal.open(host);
       pane.opened = true;
@@ -123,6 +124,29 @@ export class SessionPaneRegistry {
       host.appendChild(element);
     }
     return pane;
+  }
+
+  #evictForeignTerminals(
+    sessionId: string,
+    host: HTMLElement
+  ): void {
+    for (const [candidateSessionId, candidatePane] of this.#panes) {
+      if (
+        candidateSessionId === sessionId ||
+        !candidatePane.opened
+      ) {
+        continue;
+      }
+      const candidateElement = candidatePane.terminal.element;
+      if (candidateElement === null || candidateElement === undefined) {
+        throw new Error(
+          `Session ${candidateSessionId} terminal is marked open but has no element`
+        );
+      }
+      if (candidateElement.parentElement === host) {
+        host.removeChild(candidateElement);
+      }
+    }
   }
 
   fit(sessionId: string): { cols: number; rows: number } | null {
@@ -184,6 +208,17 @@ export class SessionPaneRegistry {
     status: 'running' | 'stopping'
   ): void {
     const pane = this.ensure(sessionId);
+    // Idempotent re-hydration for the same live Run (bootstrap/switch may
+    // overlay catalog liveRuns and active Session summaries).
+    if (
+      pane.run?.runId === run.runId &&
+      (pane.status === 'running' || pane.status === 'stopping')
+    ) {
+      pane.status = status;
+      pane.run = run;
+      pane.error = null;
+      return;
+    }
     if (pane.status !== 'idle' || pane.run !== null) {
       throw new Error(
         `Cannot hydrate Session ${sessionId} while pane status is ${pane.status}`

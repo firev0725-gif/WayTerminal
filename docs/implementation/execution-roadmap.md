@@ -1,7 +1,7 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0–WP4 已完成并验证；下一硬门禁为 WP4.5（Multi-Workspace），通过后才进入 WP5
-更新日期：2026-07-25
+状态：WP0–WP4.5 已完成并验证；WP4.5 位于 `feat/wp45-multi-workspace`；WP5 尚未开始
+更新日期：2026-07-26
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
 
@@ -13,7 +13,7 @@
 - WP2 已在 `feat/wp2-shell-profiles` 完成并验证；设计见 `docs/design/2026-07-24-wp2-shell-profiles-design.md`；证据见 `docs/implementation/wp2-validation.md`
 - WP3 已完成并验证；设计见 `docs/design/2026-07-24-wp3-session-persistence-design.md`；证据见 `docs/implementation/wp3-validation.md`
 - WP4 已完成、review hardening 并验证；证据见 `docs/implementation/wp4-validation.md`（分支 `feat/wp4-split-layout`）
-- WP4.5 Multi-Workspace 已完成设计、尚未实施；设计见 `docs/design/2026-07-25-wp45-multi-workspace-design.md`，决策见 ADR-0010
+- WP4.5 Multi-Workspace 已在 `feat/wp45-multi-workspace` 完成自动化与隔离真实 Electron 双 Workspace 验收；证据见 `docs/implementation/wp45-validation.md`，设计见 `docs/design/2026-07-25-wp45-multi-workspace-design.md`，决策见 ADR-0010
 - `apps/desktop` 已包含持久 Workspace / Session / Run、Session-owned PTY 生命周期与 OTTY 三栏 UI；文件侧栏仍是无 filesystem provider 的本地脚手架
 - 当前没有 `.codegraph`
 - 已建立 pnpm workspace、锁文件、Electron/Vue/TypeScript 构建和测试入口
@@ -265,6 +265,8 @@ pnpm build
 - 输入和 Composer 目标始终是当前激活 Pane
 
 ## 10. Work Package 4.5：Multi-Workspace
+
+完成记录：2026-07-26 已实现、完成 review hardening，并通过自动化与隔离真实 Electron 双 Workspace 门禁。详见 [`wp45-validation.md`](wp45-validation.md)。分支：`feat/wp45-multi-workspace`。
 
 设计：[`2026-07-25-wp45-multi-workspace-design.md`](../design/2026-07-25-wp45-multi-workspace-design.md)
 

@@ -7,8 +7,11 @@ import {
   MIGRATION_1_SQL,
   MIGRATION_2_SEED_LAYOUTS_SQL,
   MIGRATION_2_SQL,
+  MIGRATION_3_APP_STATE_SQL,
+  MIGRATION_3_WORKSPACES_REBUILD_SQL,
   SCHEMA_VERSION
 } from './migrations';
+import { normalizeRootPathKey } from './path-normalization';
 
 export type SqliteDatabase = Database.Database;
 
@@ -122,6 +125,16 @@ function migrate(db: SqliteDatabase): void {
       });
       apply();
     }
+
+    const afterV2 = (
+      db
+        .prepare('SELECT MAX(version) AS version FROM schema_migrations')
+        .get() as { version: number | null }
+    ).version ?? 0;
+
+    if (afterV2 < 3) {
+      applyMigration3(db);
+    }
   } catch (cause) {
     if (cause instanceof DatabaseError) {
       throw cause;
@@ -131,6 +144,106 @@ function migrate(db: SqliteDatabase): void {
       `Database migration failed: ${describeError(cause)}`,
       { cause }
     );
+  }
+}
+
+/**
+ * Rebuild workspaces with root_path_key NOT NULL UNIQUE and seed app_state.
+ * Colliding normalized roots fail and roll back the entire migration.
+ */
+function applyMigration3(db: SqliteDatabase): void {
+  // Child tables reference workspaces(id). Rebuild requires deferred FK checks.
+  db.pragma('foreign_keys = OFF');
+  try {
+    const apply = db.transaction(() => {
+      const rows = db
+        .prepare(
+          `SELECT id, name, cwd, default_shell_profile_id, default_agent_type,
+                  created_at, updated_at
+           FROM workspaces
+           ORDER BY created_at ASC, id ASC`
+        )
+        .all() as Array<{
+        id: string;
+        name: string;
+        cwd: string;
+        default_shell_profile_id: string | null;
+        default_agent_type: string | null;
+        created_at: string;
+        updated_at: string;
+      }>;
+
+      const seenKeys = new Map<string, { id: string; cwd: string }>();
+      const withKeys: Array<(typeof rows)[number] & { root_path_key: string }> =
+        [];
+
+      for (const row of rows) {
+        let rootPathKey: string;
+        try {
+          rootPathKey = normalizeRootPathKey(row.cwd);
+        } catch (cause) {
+          throw new DatabaseError(
+            'MIGRATION_FAILED',
+            `Migration 3 failed: cannot normalize Workspace ${row.id} root "${row.cwd}": ${describeError(cause)}`,
+            { cause }
+          );
+        }
+        const prior = seenKeys.get(rootPathKey);
+        if (prior !== undefined) {
+          throw new DatabaseError(
+            'MIGRATION_FAILED',
+            `Migration 3 failed: normalized Workspace roots collide for key ${rootPathKey} (workspaces ${prior.id} cwd="${prior.cwd}" and ${row.id} cwd="${row.cwd}")`
+          );
+        }
+        seenKeys.set(rootPathKey, { id: row.id, cwd: row.cwd });
+        withKeys.push({ ...row, root_path_key: rootPathKey });
+      }
+
+      db.exec(MIGRATION_3_WORKSPACES_REBUILD_SQL);
+      const insert = db.prepare(
+        `INSERT INTO workspaces_v3 (
+          id, name, cwd, root_path_key, default_shell_profile_id, default_agent_type,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const row of withKeys) {
+        insert.run(
+          row.id,
+          row.name,
+          row.cwd,
+          row.root_path_key,
+          row.default_shell_profile_id,
+          row.default_agent_type,
+          row.created_at,
+          row.updated_at
+        );
+      }
+
+      db.exec('DROP TABLE workspaces');
+      db.exec('ALTER TABLE workspaces_v3 RENAME TO workspaces');
+
+      db.exec(MIGRATION_3_APP_STATE_SQL);
+
+      // One-time deterministic Active Workspace for non-empty catalogs only.
+      // Runtime must never re-apply "pick earliest Workspace" as a fallback.
+      if (withKeys.length > 0) {
+        const activeId = withKeys[0]!.id;
+        db.prepare(
+          `INSERT INTO app_state (id, active_workspace_id) VALUES (1, ?)`
+        ).run(activeId);
+      } else {
+        db.prepare(
+          `INSERT INTO app_state (id, active_workspace_id) VALUES (1, NULL)`
+        ).run();
+      }
+
+      db.prepare(
+        'INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)'
+      ).run(3, new Date().toISOString());
+    });
+    apply();
+  } finally {
+    db.pragma('foreign_keys = ON');
   }
 }
 

@@ -83,11 +83,16 @@ describe('SessionRuntime', () => {
   test('a failure after PTY spawn rolls the process back before reporting failure', async () => {
     const persistence = new FailingMarkRunningPersistence({
       memory: true,
-      defaultWorkspaceCwd: process.cwd(),
-      defaultWorkspaceName: 'WayTerminal'
+      defaultWorkspaceCwd: process.cwd()
     });
     gateways.push(persistence);
-    const sessionId = persistence.initialize().sessions[0]!.session.id;
+    persistence.initialize();
+    persistence.createWorkspace({
+      name: 'WayTerminal',
+      rootPath: process.cwd()
+    });
+    const sessionId =
+      persistence.bootstrap().activeWorkspace!.sessions[0]!.session.id;
     const pty = new FakePtyManager();
     const ownership = new RunOwnershipRegistry();
     const runtime = createRuntime(persistence, pty, ownership);
@@ -134,11 +139,16 @@ describe('SessionRuntime', () => {
   test('stop fails visibly when the exit cannot be persisted', async () => {
     const persistence = new FailingTerminalTransitionPersistence({
       memory: true,
-      defaultWorkspaceCwd: process.cwd(),
-      defaultWorkspaceName: 'WayTerminal'
+      defaultWorkspaceCwd: process.cwd()
     });
     gateways.push(persistence);
-    const sessionId = persistence.initialize().sessions[0]!.session.id;
+    persistence.initialize();
+    persistence.createWorkspace({
+      name: 'WayTerminal',
+      rootPath: process.cwd()
+    });
+    const sessionId =
+      persistence.bootstrap().activeWorkspace!.sessions[0]!.session.id;
     const runtime = createRuntime(persistence, new FakePtyManager());
     await runtime.startSession({
       sessionId,
@@ -212,6 +222,120 @@ describe('SessionRuntime', () => {
         data: 'after reload'
       }
     });
+  });
+
+  test('failed all-Run reconciliation leaves every Renderer binding unchanged', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new FakePtyManager();
+    const originalSender = new FakeWebContents(41);
+    const candidateSender = new FakeWebContents(42);
+    const runtime = createRuntime(persistence, pty);
+    const started = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: originalSender
+    });
+    const workspaceId =
+      persistence.bootstrap().activeWorkspace!.workspace.id;
+    const orphanSession = persistence.createSession({
+      workspaceId,
+      title: 'Orphan active Run',
+      cwd: process.cwd(),
+      shellProfileId: 'powershell-7'
+    });
+    persistence.database
+      .prepare('UPDATE sessions SET created_at = ? WHERE id = ?')
+      .run('2026-07-26T00:00:00.000Z', sessionId);
+    persistence.database
+      .prepare('UPDATE sessions SET created_at = ? WHERE id = ?')
+      .run('2026-07-26T00:00:01.000Z', orphanSession.id);
+    const orphanRun = persistence.beginRun(orphanSession.id);
+    persistence.markRunRunning(orphanRun.id, 4_243);
+
+    expect(() =>
+      runtime.reconcileAndAttachAll(candidateSender)
+    ).toThrowError(/no owned PTY/);
+
+    pty.emitData('binding must remain atomic');
+    expect(originalSender.messages).toContainEqual({
+      channel: terminalChannels.data,
+      payload: {
+        sessionId,
+        runId: started.runId,
+        data: 'binding must remain atomic'
+      }
+    });
+    expect(candidateSender.messages).toEqual([]);
+  });
+
+  test('a later latest-Run mismatch cannot partially rebind an earlier Session', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const workspaceId =
+      persistence.bootstrap().activeWorkspace!.workspace.id;
+    const secondSession = persistence.createSession({
+      workspaceId,
+      title: 'Second',
+      cwd: process.cwd(),
+      shellProfileId: 'powershell-7'
+    });
+    persistence.database
+      .prepare('UPDATE sessions SET created_at = ? WHERE id = ?')
+      .run('2026-07-26T00:00:00.000Z', sessionId);
+    persistence.database
+      .prepare('UPDATE sessions SET created_at = ? WHERE id = ?')
+      .run('2026-07-26T00:00:01.000Z', secondSession.id);
+
+    const pty = new MultiRunPtyManager();
+    const ownership = new RunOwnershipRegistry();
+    const runtime = new SessionRuntime(
+      persistence,
+      pty as unknown as PtyManager,
+      ownership
+    );
+    const originalSender = new FakeWebContents(43);
+    const candidateSender = new FakeWebContents(44);
+    const firstRun = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: originalSender
+    });
+    await runtime.startSession({
+      sessionId: secondSession.id,
+      cols: 80,
+      rows: 24,
+      sender: originalSender
+    });
+    persistence.database
+      .prepare(
+        `INSERT INTO terminal_runs (
+          id, session_id, status, process_id, started_at, ended_at,
+          exit_code, signal, stop_reason, created_at
+        ) VALUES (?, ?, 'exited', NULL, ?, ?, 0, NULL, 'process-exit', ?)`
+      )
+      .run(
+        crypto.randomUUID(),
+        secondSession.id,
+        '2099-01-01T00:00:00.000Z',
+        '2099-01-01T00:00:01.000Z',
+        '2099-01-01T00:00:00.000Z'
+      );
+
+    expect(() =>
+      runtime.reconcileAndAttachAll(candidateSender)
+    ).toThrowError(/latest Run/);
+
+    pty.emitData(firstRun.runId, 'binding remains on original sender');
+    expect(originalSender.messages).toContainEqual({
+      channel: terminalChannels.data,
+      payload: {
+        sessionId,
+        runId: firstRun.runId,
+        data: 'binding remains on original sender'
+      }
+    });
+    expect(candidateSender.messages).toEqual([]);
   });
 
   test('a PTY that exits inside start remains a successful, already-exited Run', async () => {
@@ -318,11 +442,16 @@ function createPersistence(): {
 } {
   const persistence = new PersistenceGateway({
     memory: true,
-    defaultWorkspaceCwd: process.cwd(),
-    defaultWorkspaceName: 'WayTerminal'
+    defaultWorkspaceCwd: process.cwd()
   });
   gateways.push(persistence);
-  const sessionId = persistence.initialize().sessions[0]!.session.id;
+  persistence.initialize();
+  persistence.createWorkspace({
+    name: 'WayTerminal',
+    rootPath: process.cwd()
+  });
+  const sessionId =
+    persistence.bootstrap().activeWorkspace!.sessions[0]!.session.id;
   return { persistence, sessionId };
 }
 
@@ -348,6 +477,10 @@ class FakePtyManager {
 
   get activeRunCount(): number {
     return this.#run === undefined ? 0 : 1;
+  }
+
+  listActiveRunIds(): string[] {
+    return this.#run === undefined ? [] : [this.#run.id];
   }
 
   hasActiveRun(runId: string): boolean {
@@ -434,6 +567,81 @@ class FakePtyManager {
 
   #assertRun(runId: string): void {
     expect(runId).toBe(this.#assertRunId());
+  }
+}
+
+class MultiRunPtyManager {
+  #nextPid = 5_000;
+  readonly #runs = new Map<
+    string,
+    {
+      run: PtyRun;
+      dataListener?: (data: string) => void;
+      exitListener?: (event: PtyExitEvent) => void;
+    }
+  >();
+
+  get activeRunCount(): number {
+    return this.#runs.size;
+  }
+
+  listActiveRunIds(): string[] {
+    return [...this.#runs.keys()];
+  }
+
+  hasActiveRun(runId: string): boolean {
+    return this.#runs.has(runId);
+  }
+
+  start(
+    request: StartPtyRequest,
+    listeners: StartPtyListeners = {}
+  ): PtyRun {
+    const runId = request.id ?? crypto.randomUUID();
+    const run: PtyRun = {
+      id: runId,
+      pid: this.#nextPid++,
+      unsubscribeData: () => {
+        const current = this.#runs.get(runId);
+        if (current !== undefined) {
+          current.dataListener = undefined;
+        }
+      },
+      unsubscribeExit: () => {
+        const current = this.#runs.get(runId);
+        if (current !== undefined) {
+          current.exitListener = undefined;
+        }
+      }
+    };
+    const entry = {
+      run,
+      dataListener: listeners.onData,
+      exitListener: listeners.onExit
+    };
+    this.#runs.set(runId, entry);
+    return run;
+  }
+
+  async stop(runId: string): Promise<void> {
+    const entry = this.#runs.get(runId);
+    if (entry === undefined) {
+      throw new Error(`Unknown fake PTY: ${runId}`);
+    }
+    this.#runs.delete(runId);
+    entry.exitListener?.({
+      runId,
+      exitCode: 0,
+      signal: undefined
+    });
+  }
+
+  emitData(runId: string, data: string): void {
+    const entry = this.#runs.get(runId);
+    if (entry === undefined) {
+      throw new Error(`Unknown fake PTY: ${runId}`);
+    }
+    entry.dataListener?.(data);
   }
 }
 

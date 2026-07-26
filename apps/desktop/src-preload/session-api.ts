@@ -24,8 +24,12 @@ import {
   sessionStopResultSchema,
   sessionUpdateShellProfileRequestSchema,
   sessionUpdateShellProfileResultSchema,
-  workspaceBootstrapResultSchema,
+  workspaceCatalogResultSchema,
   workspaceChannels,
+  workspaceCreateRequestSchema,
+  workspaceOpenRequestSchema,
+  workspaceRenameRequestSchema,
+  workspaceSelectRootResultSchema,
   type SessionApi,
   type WorkspaceApi
 } from '../src-shared/persistence-contract';
@@ -41,7 +45,38 @@ export function createWorkspaceApi(
         workspaceChannels.bootstrap,
         {}
       );
-      return workspaceBootstrapResultSchema.parse(response);
+      return workspaceCatalogResultSchema.parse(response);
+    },
+    async create(request) {
+      const payload = workspaceCreateRequestSchema.parse(request);
+      const response = await ipcRenderer.invoke(
+        workspaceChannels.create,
+        payload
+      );
+      return workspaceCatalogResultSchema.parse(response);
+    },
+    async rename(request) {
+      const payload = workspaceRenameRequestSchema.parse(request);
+      const response = await ipcRenderer.invoke(
+        workspaceChannels.rename,
+        payload
+      );
+      return workspaceCatalogResultSchema.parse(response);
+    },
+    async open(request) {
+      const payload = workspaceOpenRequestSchema.parse(request);
+      const response = await ipcRenderer.invoke(
+        workspaceChannels.open,
+        payload
+      );
+      return workspaceCatalogResultSchema.parse(response);
+    },
+    async selectRoot() {
+      const response = await ipcRenderer.invoke(
+        workspaceChannels.selectRoot,
+        {}
+      );
+      return workspaceSelectRootResultSchema.parse(response);
     }
   };
 }

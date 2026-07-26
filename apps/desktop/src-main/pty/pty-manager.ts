@@ -86,6 +86,11 @@ export class PtyManager {
     return this.#activePtys.size;
   }
 
+  /** Main-owned live PTY ids for full three-way Run reconciliation. */
+  listActiveRunIds(): string[] {
+    return [...this.#activePtys.keys()];
+  }
+
   hasActiveRun(runId: string): boolean {
     return this.#activePtys.has(runId);
   }

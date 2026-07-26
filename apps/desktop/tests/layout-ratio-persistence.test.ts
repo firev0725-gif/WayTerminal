@@ -27,9 +27,17 @@ describe('LayoutRatioPersistence', () => {
       reportFailure: vi.fn()
     });
 
-    coordinator.stage({ path: [], ratio: 0.6 });
+    coordinator.stage({
+      workspaceId: '11111111-1111-4111-8111-111111111111',
+      path: [],
+      ratio: 0.6
+    });
     const first = coordinator.flush();
-    coordinator.stage({ path: [], ratio: 0.7 });
+    coordinator.stage({
+      workspaceId: '11111111-1111-4111-8111-111111111111',
+      path: [],
+      ratio: 0.7
+    });
     const second = coordinator.flush();
 
     expect(first).not.toBeNull();
@@ -53,7 +61,33 @@ describe('LayoutRatioPersistence', () => {
     expect(confirm).toHaveBeenCalledWith(createLayout(0.7));
   });
 
-  test('rolls back to the last Main-confirmed layout when every write fails', async () => {
+  test('flush with no staged write still waits for in-flight writes', async () => {
+    const base = createLayout(0.5);
+    const deferred = createDeferred<LayoutMutationResult>();
+    const coordinator = new LayoutRatioPersistence({
+      write: async () => deferred.promise,
+      readConfirmedLayout: () => base,
+      confirm: vi.fn(),
+      rollback: vi.fn(),
+      reportFailure: vi.fn()
+    });
+
+    coordinator.stage({
+      workspaceId: '11111111-1111-4111-8111-111111111111',
+      path: [],
+      ratio: 0.6
+    });
+    const first = coordinator.flush();
+    expect(first).not.toBeNull();
+
+    const second = coordinator.flush();
+    expect(second).not.toBeNull();
+
+    deferred.resolve({ ok: true, value: createLayout(0.6) });
+    await second;
+  });
+
+  test('rolls back and rejects when a write fails', async () => {
     const base = createLayout(0.5);
     const rollback = vi.fn();
     const reportFailure = vi.fn();
@@ -71,14 +105,45 @@ describe('LayoutRatioPersistence', () => {
       reportFailure
     });
 
-    coordinator.stage({ path: [], ratio: 0.7 });
-    await coordinator.flush();
+    coordinator.stage({
+      workspaceId: '11111111-1111-4111-8111-111111111111',
+      path: [],
+      ratio: 0.7
+    });
+    const flushed = coordinator.flush();
+    expect(flushed).not.toBeNull();
+    await expect(flushed).rejects.toThrow(/ratio rejected/);
 
     expect(rollback).toHaveBeenCalledWith(base);
     expect(reportFailure).toHaveBeenCalledWith({
       code: 'INVALID_RATIO',
       message: 'ratio rejected'
     });
+  });
+
+  test('invalidate suppresses late confirm after a Workspace switch', async () => {
+    const base = createLayout(0.5);
+    const deferred = createDeferred<LayoutMutationResult>();
+    const confirm = vi.fn();
+    const coordinator = new LayoutRatioPersistence({
+      write: async () => deferred.promise,
+      readConfirmedLayout: () => base,
+      confirm,
+      rollback: vi.fn(),
+      reportFailure: vi.fn()
+    });
+
+    coordinator.stage({
+      workspaceId: '11111111-1111-4111-8111-111111111111',
+      path: [],
+      ratio: 0.6
+    });
+    const flushed = coordinator.flush();
+    coordinator.invalidatePendingAuthoritativeUpdates();
+    deferred.resolve({ ok: true, value: createLayout(0.6) });
+    await flushed;
+
+    expect(confirm).not.toHaveBeenCalled();
   });
 });
 

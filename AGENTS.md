@@ -43,15 +43,15 @@
 
 ## Current Status
 
-- Baseline planning through WP4 is complete. WP4.5 Multi-Workspace design is approved; implementation has not started.
+- Baseline planning through WP4.5 is complete. WP4.5 Multi-Workspace is implemented and validated on `feat/wp45-multi-workspace`; evidence: `docs/implementation/wp45-validation.md`.
 - Work Package 0 and the initial product baseline are on `main` (`8231878` and later): WP1 PowerShell vertical slice + OTTY-inspired three-column shell. `origin/main` is the default remote branch.
 - Work Package 1 evidence: `docs/implementation/wp1-validation.md`. OTTY visual/interaction evidence: `design-qa.md`.
-- The application is a durable PTY terminal through xterm.js, a sandboxed narrow Preload API, validated Typed IPC, and node-pty, wrapped in an OTTY-inspired light shell. Tabs currently represent persisted Sessions in the single pre-WP4.5 Workspace; the file sidebar remains local UI scaffolding with no filesystem provider.
+- The application is a durable PTY terminal through xterm.js, a sandboxed narrow Preload API, validated Typed IPC, and node-pty, wrapped in an OTTY-inspired light shell. Tabs and panes represent persisted Sessions in the active Workspace while Main-owned Runs may remain live in other Workspaces; the file sidebar remains local UI scaffolding with no filesystem provider.
 - Renderer icons use `@phosphor-icons/vue`. Do not replace them with text glyphs, emoji, CSS drawings, or handcrafted SVGs.
 - The WP1 auto-start harness has been removed. ADR-0008 is now enforced: launch initializes persistence and hydrates metadata without creating a PTY or Run.
 - Work Package 2 is implemented and validated: Shell Profiles evidence in `docs/implementation/wp2-validation.md` (on `main`).
 - Work Package 3 is implemented and validated: better-sqlite3 Workspace/Session/Run persistence, one-time startup interruption recovery, ADR-0008 hydrate-only launch, live Run reattachment after Renderer reload, Session-owned PTYs, explicit Start/Stop, correlated events, and typed cleanup failures. Evidence: `docs/implementation/wp3-validation.md`.
 - Work Package 4 is implemented and review-hardened on local `main` at `acf5735` (source branch `feat/wp4-split-layout`): typed Split Tree, deterministic SQLite `layouts` migration, transactional Session/layout creation, operation-specific layout IPC failures, recursive split UI, generation-safe ratio persistence, structured Renderer layout diagnostics, xterm re-parent on DOM recycle, and Session-only layout references. Automated and real Electron evidence: `docs/implementation/wp4-validation.md`.
-- Work Package 4.5 is the next hard gate: multi-Workspace catalog/create/rename/open, exact Workspace Root defaults, independent layouts, persisted Active Workspace, and live-Run preservation across switching. Design: `docs/design/2026-07-25-wp45-multi-workspace-design.md`; architecture: ADR-0010.
-- Do not start WP5+ before WP4.5 acceptance. Treat WP1–WP4 validation records as immutable baseline evidence.
+- Work Package 4.5 is implemented and validated on `feat/wp45-multi-workspace`: multi-Workspace catalog/create/rename/open, migration 3 (`root_path_key` + `app_state`), removal of `getPrimaryWorkspace()`, authoritative `WorkspaceCatalogSnapshot`, Renderer selector/empty-state, cross-Workspace Run preservation, and global Renderer reattachment. Design: `docs/design/2026-07-25-wp45-multi-workspace-design.md`; architecture: ADR-0010; evidence: `docs/implementation/wp45-validation.md`.
+- WP5+ has not started. Treat WP1–WP4.5 validation records as immutable baseline evidence.
 - An IDEA-inspired Git workbench is optional later scope. It does not block WP4.5, Agent integration, or V1 release, and must not expand WayTerminal into a general IDE.

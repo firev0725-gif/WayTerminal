@@ -18,6 +18,16 @@ export default tseslint.config(
   ...tseslint.configs.recommended,
   ...eslintPluginVue.configs['flat/recommended'],
   {
+    files: ['apps/desktop/scripts/**/*.mjs'],
+    languageOptions: {
+      globals: {
+        ...globals.node,
+        fetch: 'readonly',
+        WebSocket: 'readonly'
+      }
+    }
+  },
+  {
     files: ['**/*.{ts,vue}'],
     languageOptions: {
       globals: {

@@ -18,10 +18,11 @@ import {
   PhFileTs,
   PhFileVue,
   PhFolder,
+  PhFolderPlus,
   PhFolderOpen,
-  PhGitBranch,
   PhMagnifyingGlass,
   PhPlay,
+  PhPlus,
   PhRobot,
   PhSidebar,
   PhSidebarSimple,
@@ -41,7 +42,9 @@ import { SessionTerminalIo } from './composables/session-terminal-io';
 import type {
   SessionDto,
   SessionSummaryDto,
-  WorkspaceDto
+  WorkspaceCatalogSnapshot,
+  WorkspaceDto,
+  WorkspaceSummaryDto
 } from '../src-shared/persistence-contract';
 import type { LayoutRendererInvariant } from '../src-shared/layout-contract';
 import {
@@ -215,12 +218,22 @@ const expandedPaths = ref(
 const shellProfiles = ref<ShellProfileSummary[]>([]);
 const selectedShellProfileId = ref<ShellProfileId>(DEFAULT_SHELL_PROFILE_ID);
 const shellProfilesReady = ref(false);
+const workspaceCatalog = ref<WorkspaceSummaryDto[]>([]);
+const liveRunWorkspaceById = new Map<string, string>();
 const workspace = ref<WorkspaceDto | null>(null);
+const workspaceRootHealth = ref<
+  WorkspaceSummaryDto['rootHealth'] | null
+>(null);
 const sessionSummaries = ref<SessionSummaryDto[]>([]);
 const workspaceLayout = ref<WorkspaceLayout | null>(null);
 let confirmedWorkspaceLayout: WorkspaceLayout | null = null;
 const selectedSessionId = ref<string | null>(null);
 const bootstrapReady = ref(false);
+const createWorkspaceOpen = ref(false);
+const createWorkspaceName = ref('');
+const createWorkspaceRoot = ref('');
+const renameWorkspaceOpen = ref(false);
+const renameWorkspaceName = ref('');
 /** Bumps when any pane lifecycle changes so computed status stays fresh. */
 const paneTick = ref(0);
 const paneRegistry = new SessionPaneRegistry();
@@ -357,6 +370,7 @@ onMounted(async () => {
         event.runId,
         event.exitCode
       );
+      releaseLiveRun(event.runId);
       bumpPanes();
     } catch (cause) {
       throw surfaceRendererInvariant('terminal exit', cause);
@@ -393,7 +407,7 @@ onBeforeUnmount(() => {
     clearTimeout(ratioPersistTimer);
     ratioPersistTimer = null;
   }
-  void ratioPersistence.flush();
+  observeLayoutFlush('renderer unmount');
   resizeObserver?.disconnect();
   unsubscribeData?.();
   unsubscribeExit?.();
@@ -575,45 +589,7 @@ async function bootstrapWorkspace(): Promise<boolean> {
       };
       return false;
     }
-    const activeHydrations = result.value.sessions
-      .map(readActivePaneHydration)
-      .filter(
-        (
-          item
-        ): item is {
-          sessionId: string;
-          run: TerminalRun;
-          status: 'running' | 'stopping';
-        } => item !== null
-      );
-    for (const item of result.value.sessions) {
-      paneRegistry.ensure(item.session.id);
-    }
-    for (const hydration of activeHydrations) {
-      paneRegistry.hydrateActive(
-        hydration.sessionId,
-        hydration.run,
-        hydration.status
-      );
-    }
-    workspace.value = result.value.workspace;
-    sessionSummaries.value = result.value.sessions;
-    setAuthoritativeLayout(result.value.layout);
-    selectedSessionId.value =
-      result.value.layout?.activeSessionId ??
-      result.value.sessions[0]?.session.id ??
-      null;
-    if (selectedSessionId.value !== null) {
-      const selected = result.value.sessions.find(
-        (item) => item.session.id === selectedSessionId.value
-      );
-      if (selected !== undefined) {
-        selectedShellProfileId.value = selected.session.shellProfileId;
-      }
-    } else if (result.value.sessions[0] !== undefined) {
-      selectedShellProfileId.value =
-        result.value.sessions[0].session.shellProfileId;
-    }
+    applyCatalogSnapshot(result.value);
     bootstrapReady.value = true;
     bumpPanes();
     return true;
@@ -628,6 +604,326 @@ async function bootstrapWorkspace(): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * Apply Main-authoritative catalog. Hidden Workspace panes stay in the
+ * registry so live Runs keep routing output after a switch.
+ */
+function applyCatalogSnapshot(snapshot: WorkspaceCatalogSnapshot): void {
+  const active = snapshot.activeWorkspace;
+  const activeSummary =
+    active === null
+      ? null
+      : snapshot.workspaces.find(
+          (item) => item.workspace.id === active.workspace.id
+        );
+  if (active !== null && activeSummary === undefined) {
+    throw new Error(
+      `Active Workspace ${active.workspace.id} is absent from the catalog`
+    );
+  }
+  resetLiveRunTracking(snapshot);
+  workspaceCatalog.value = snapshot.workspaces;
+
+  // Hydrate every Main-owned live Run once (all Workspaces). Active Session
+  // overlays re-use the same Run ids and must not double-hydrate as idle→running.
+  for (const live of snapshot.liveRuns) {
+    paneRegistry.ensure(live.sessionId);
+    if (
+      live.run.status !== 'running' &&
+      live.run.status !== 'stopping'
+    ) {
+      throw new Error(
+        `Live Run ${live.run.id} for session ${live.sessionId} has non-attachable status ${live.run.status}`
+      );
+    }
+    if (live.run.processId === null) {
+      throw new Error(
+        `Live Run ${live.run.id} for session ${live.sessionId} has no process id`
+      );
+    }
+    paneRegistry.hydrateActive(
+      live.sessionId,
+      {
+        runId: live.run.id,
+        pid: live.run.processId
+      },
+      live.run.status
+    );
+  }
+
+  if (active === null) {
+    workspace.value = null;
+    workspaceRootHealth.value = null;
+    sessionSummaries.value = [];
+    setAuthoritativeLayout(null);
+    selectedSessionId.value = null;
+    return;
+  }
+
+  for (const item of active.sessions) {
+    paneRegistry.ensure(item.session.id);
+    // Validate active Session metadata against Main-owned liveness without a
+    // second hydrate path that would race the liveRuns loop above.
+    readActivePaneHydration(item);
+  }
+
+  workspace.value = active.workspace;
+  workspaceRootHealth.value = activeSummary!.rootHealth;
+  sessionSummaries.value = active.sessions;
+  setAuthoritativeLayout(active.layout);
+  selectedSessionId.value =
+    active.layout?.activeSessionId ??
+    active.sessions[0]?.session.id ??
+    null;
+  if (selectedSessionId.value !== null) {
+    const selected = active.sessions.find(
+      (item) => item.session.id === selectedSessionId.value
+    );
+    if (selected !== undefined) {
+      selectedShellProfileId.value = selected.session.shellProfileId;
+    }
+  } else if (active.sessions[0] !== undefined) {
+    selectedShellProfileId.value =
+      active.sessions[0].session.shellProfileId;
+  }
+}
+
+function resetLiveRunTracking(
+  snapshot: WorkspaceCatalogSnapshot
+): void {
+  const next = new Map<string, string>();
+  const counts = new Map<string, number>();
+  const knownWorkspaceIds = new Set(
+    snapshot.workspaces.map((item) => item.workspace.id)
+  );
+  for (const live of snapshot.liveRuns) {
+    if (!knownWorkspaceIds.has(live.workspaceId)) {
+      throw new Error(
+        `Live Run ${live.run.id} references unknown Workspace ${live.workspaceId}`
+      );
+    }
+    if (next.has(live.run.id)) {
+      throw new Error(
+        `Live Run ${live.run.id} appears more than once in the catalog`
+      );
+    }
+    next.set(live.run.id, live.workspaceId);
+    counts.set(
+      live.workspaceId,
+      (counts.get(live.workspaceId) ?? 0) + 1
+    );
+  }
+  for (const summary of snapshot.workspaces) {
+    const expected = counts.get(summary.workspace.id) ?? 0;
+    if (summary.activeRunCount !== expected) {
+      throw new Error(
+        `Workspace ${summary.workspace.id} active Run count ${summary.activeRunCount} does not match ${expected}`
+      );
+    }
+  }
+  liveRunWorkspaceById.clear();
+  for (const [runId, workspaceId] of next) {
+    liveRunWorkspaceById.set(runId, workspaceId);
+  }
+}
+
+function registerLiveRun(runId: string, workspaceId: string): void {
+  const existingWorkspaceId = liveRunWorkspaceById.get(runId);
+  if (existingWorkspaceId !== undefined) {
+    if (existingWorkspaceId !== workspaceId) {
+      throw new Error(
+        `Run ${runId} moved from Workspace ${existingWorkspaceId} to ${workspaceId}`
+      );
+    }
+    return;
+  }
+  if (
+    !workspaceCatalog.value.some(
+      (item) => item.workspace.id === workspaceId
+    )
+  ) {
+    throw new Error(
+      `Cannot register Run ${runId} for unknown Workspace ${workspaceId}`
+    );
+  }
+  liveRunWorkspaceById.set(runId, workspaceId);
+  updateWorkspaceLiveRunCount(workspaceId);
+}
+
+function releaseLiveRun(runId: string): void {
+  const workspaceId = liveRunWorkspaceById.get(runId);
+  if (workspaceId === undefined) {
+    return;
+  }
+  liveRunWorkspaceById.delete(runId);
+  updateWorkspaceLiveRunCount(workspaceId);
+}
+
+function updateWorkspaceLiveRunCount(workspaceId: string): void {
+  const count = [...liveRunWorkspaceById.values()].filter(
+    (candidate) => candidate === workspaceId
+  ).length;
+  let found = false;
+  workspaceCatalog.value = workspaceCatalog.value.map((summary) => {
+    if (summary.workspace.id !== workspaceId) {
+      return summary;
+    }
+    found = true;
+    return { ...summary, activeRunCount: count };
+  });
+  if (!found) {
+    throw new Error(
+      `Cannot update live Run count for unknown Workspace ${workspaceId}`
+    );
+  }
+}
+
+async function openWorkspace(workspaceId: string): Promise<void> {
+  if (workspace.value?.id === workspaceId) {
+    return;
+  }
+  if (
+    !(await flushPendingLayoutBeforeWorkspaceChange('open Workspace'))
+  ) {
+    return;
+  }
+
+  try {
+    const result = await window.wayterminal.workspace.open({ workspaceId });
+    if (!result.ok) {
+      globalError.value = {
+        code: 'INTERNAL_ERROR',
+        message: result.error.message
+      };
+      return;
+    }
+    // Drop any late confirm/rollback from the previous Workspace batch.
+    ratioPersistence.invalidatePendingAuthoritativeUpdates();
+    applyCatalogSnapshot(result.value);
+    bumpPanes();
+    await nextTick();
+    fitAndResize();
+    focusSelectedPane();
+  } catch (cause) {
+    globalError.value = {
+      code: 'INTERNAL_ERROR',
+      message: `Failed to open workspace: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    };
+  }
+}
+
+async function beginCreateWorkspace(): Promise<void> {
+  createWorkspaceOpen.value = true;
+  createWorkspaceName.value = '';
+  createWorkspaceRoot.value = '';
+  try {
+    const picked = await window.wayterminal.workspace.selectRoot();
+    if (!picked.ok) {
+      globalError.value = {
+        code: 'INTERNAL_ERROR',
+        message: picked.error.message
+      };
+      return;
+    }
+    if (picked.value.cancelled) {
+      createWorkspaceOpen.value = false;
+      return;
+    }
+    createWorkspaceRoot.value = picked.value.path;
+    createWorkspaceName.value = picked.value.suggestedName;
+  } catch (cause) {
+    globalError.value = {
+      code: 'INTERNAL_ERROR',
+      message: `Failed to pick Workspace root: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    };
+  }
+}
+
+async function confirmCreateWorkspace(): Promise<void> {
+  if (
+    !(await flushPendingLayoutBeforeWorkspaceChange('create Workspace'))
+  ) {
+    return;
+  }
+  try {
+    const result = await window.wayterminal.workspace.create({
+      name: createWorkspaceName.value,
+      rootPath: createWorkspaceRoot.value
+    });
+    if (!result.ok) {
+      globalError.value = {
+        code: 'INTERNAL_ERROR',
+        message: result.error.message
+      };
+      return;
+    }
+    createWorkspaceOpen.value = false;
+    ratioPersistence.invalidatePendingAuthoritativeUpdates();
+    applyCatalogSnapshot(result.value);
+    bootstrapReady.value = true;
+    bumpPanes();
+    await nextTick();
+    fitAndResize();
+    focusSelectedPane();
+  } catch (cause) {
+    globalError.value = {
+      code: 'INTERNAL_ERROR',
+      message: `Failed to create workspace: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    };
+  }
+}
+
+function beginRenameWorkspace(): void {
+  if (workspace.value === null) {
+    return;
+  }
+  renameWorkspaceName.value = workspace.value.name;
+  renameWorkspaceOpen.value = true;
+}
+
+async function confirmRenameWorkspace(): Promise<void> {
+  if (workspace.value === null) {
+    return;
+  }
+  try {
+    const result = await window.wayterminal.workspace.rename({
+      workspaceId: workspace.value.id,
+      name: renameWorkspaceName.value
+    });
+    if (!result.ok) {
+      globalError.value = {
+        code: 'INTERNAL_ERROR',
+        message: result.error.message
+      };
+      return;
+    }
+    renameWorkspaceOpen.value = false;
+    applyCatalogSnapshot(result.value);
+  } catch (cause) {
+    globalError.value = {
+      code: 'INTERNAL_ERROR',
+      message: `Failed to rename workspace: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    };
+  }
+}
+
+const rootUnavailable = computed(
+  () => workspaceRootHealth.value?.state === 'unavailable'
+);
+const rootUnavailableDetail = computed(() =>
+  workspaceRootHealth.value?.state === 'unavailable'
+    ? workspaceRootHealth.value.detail
+    : null
+);
 
 function readActivePaneHydration(
   summary: SessionSummaryDto
@@ -716,6 +1012,15 @@ async function startTerminal(): Promise<void> {
     });
     return;
   }
+  if (rootUnavailable.value) {
+    failSelected({
+      code: 'INTERNAL_ERROR',
+      message:
+        rootUnavailableDetail.value ??
+        'Workspace root is unavailable; cannot start a Run'
+    });
+    return;
+  }
   if (!shellProfilesReady.value) {
     failSelected({
       code: 'INTERNAL_ERROR',
@@ -726,6 +1031,15 @@ async function startTerminal(): Promise<void> {
   }
 
   const sessionId = selectedSessionId.value;
+  const sessionWorkspaceId =
+    selectedPersistedSession.value?.workspaceId;
+  if (sessionWorkspaceId === undefined) {
+    failSession(sessionId, {
+      code: 'INTERNAL_ERROR',
+      message: `Session ${sessionId} has no owning Workspace metadata`
+    });
+    return;
+  }
   const shellProfileId = selectedShellProfileId.value;
   let markedStarting = false;
   try {
@@ -781,6 +1095,9 @@ async function startTerminal(): Promise<void> {
       runId: result.value.runId,
       pid: result.value.pid
     });
+    if (becameRunning) {
+      registerLiveRun(result.value.runId, sessionWorkspaceId);
+    }
     bumpPanes();
     if (
       becameRunning &&
@@ -917,6 +1234,15 @@ async function splitActivePane(direction: SplitDirection): Promise<void> {
   ) {
     return;
   }
+  if (rootUnavailable.value) {
+    failSelected({
+      code: 'INTERNAL_ERROR',
+      message:
+        rootUnavailableDetail.value ??
+        'Workspace root is unavailable; cannot create a Session'
+    });
+    return;
+  }
 
   const targetSessionId = selectedSessionId.value;
   const index = sessionSummaries.value.length + 1;
@@ -925,8 +1251,7 @@ async function splitActivePane(direction: SplitDirection): Promise<void> {
       targetSessionId,
       direction,
       title: `Shell ${index}`,
-      shellProfileId: selectedShellProfileId.value,
-      cwd: workspace.value.cwd
+      shellProfileId: selectedShellProfileId.value
     });
     if (!result.ok) {
       failSession(targetSessionId, {
@@ -1024,6 +1349,53 @@ const ratioPersistence = new LayoutRatioPersistence({
   }
 });
 
+function clearRatioPersistTimer(): void {
+  if (ratioPersistTimer === null) {
+    return;
+  }
+  clearTimeout(ratioPersistTimer);
+  ratioPersistTimer = null;
+}
+
+async function flushPendingLayoutBeforeWorkspaceChange(
+  operation: string
+): Promise<boolean> {
+  clearRatioPersistTimer();
+  const flush = ratioPersistence.flush();
+  if (flush === null) {
+    return true;
+  }
+  try {
+    await flush;
+    return true;
+  } catch (cause) {
+    globalError.value = {
+      code: 'INTERNAL_ERROR',
+      message: `Cannot ${operation} until pending layout persistence succeeds: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    };
+    return false;
+  }
+}
+
+function observeLayoutFlush(operation: string): void {
+  const flush = ratioPersistence.flush();
+  if (flush === null) {
+    return;
+  }
+  void flush.catch((cause: unknown) => {
+    const message = `${operation} layout persistence failed: ${
+      cause instanceof Error ? cause.message : String(cause)
+    }`;
+    globalError.value = {
+      code: 'INTERNAL_ERROR',
+      message
+    };
+    console.error(message, cause);
+  });
+}
+
 function onLayoutRatio(path: SplitPath, ratio: number): void {
   if (workspaceLayout.value === null) {
     return;
@@ -1047,7 +1419,14 @@ function onLayoutRatio(path: SplitPath, ratio: number): void {
     });
     return;
   }
-  ratioPersistence.stage({ path: [...path], ratio });
+  if (workspace.value === null) {
+    return;
+  }
+  ratioPersistence.stage({
+    workspaceId: workspace.value.id,
+    path: [...path],
+    ratio
+  });
   void nextTick(() => {
     fitAndResize();
   });
@@ -1057,16 +1436,13 @@ function onLayoutRatio(path: SplitPath, ratio: number): void {
   }
   ratioPersistTimer = setTimeout(() => {
     ratioPersistTimer = null;
-    void ratioPersistence.flush();
+    observeLayoutFlush('debounced ratio');
   }, 120);
 }
 
 function onLayoutRatioCommit(): void {
-  if (ratioPersistTimer !== null) {
-    clearTimeout(ratioPersistTimer);
-    ratioPersistTimer = null;
-  }
-  void ratioPersistence.flush();
+  clearRatioPersistTimer();
+  observeLayoutFlush('committed ratio');
 }
 
 async function stopTerminal(): Promise<void> {
@@ -1094,6 +1470,7 @@ async function stopTerminal(): Promise<void> {
       return;
     }
     paneRegistry.confirmStopped(sessionId, runId);
+    releaseLiveRun(runId);
     bumpPanes();
   } catch (cause) {
     failSession(sessionId, {
@@ -1247,15 +1624,24 @@ async function createSessionTab(): Promise<void> {
   if (!bootstrapReady.value || workspace.value === null) {
     return;
   }
+  if (rootUnavailable.value) {
+    failSelected({
+      code: 'INTERNAL_ERROR',
+      message:
+        rootUnavailableDetail.value ??
+        'Workspace root is unavailable; cannot create a Session'
+    });
+    return;
+  }
 
   // Do not stop other Sessions — multiple Runs may stay live.
   const contextSessionId = selectedSessionId.value;
   const index = sessionSummaries.value.length + 1;
   try {
     const result = await window.wayterminal.session.create({
+      workspaceId: workspace.value.id,
       title: `Shell ${index}`,
-      shellProfileId: selectedShellProfileId.value,
-      cwd: workspace.value.cwd
+      shellProfileId: selectedShellProfileId.value
     });
     if (!result.ok) {
       failContext(contextSessionId, {
@@ -1433,6 +1819,67 @@ function iconForEntry(entry: ProjectEntry): Component {
         <span>WayTerminal</span>
       </button>
 
+      <div class="workspace-selector">
+        <label class="workspace-picker">
+          <span class="sr-only">Active Workspace</span>
+          <select
+            :value="workspace?.id ?? ''"
+            :disabled="workspaceCatalog.length === 0"
+            aria-label="Active Workspace"
+            @change="
+              openWorkspace(
+                ($event.target as HTMLSelectElement).value
+              )
+            "
+          >
+            <option
+              v-if="workspaceCatalog.length === 0"
+              value=""
+            >
+              No workspace
+            </option>
+            <option
+              v-for="entry in workspaceCatalog"
+              :key="entry.workspace.id"
+              :value="entry.workspace.id"
+            >
+              {{ entry.workspace.name }}
+              ·
+              {{ entry.workspace.cwd }}
+              <template v-if="entry.activeRunCount > 0">
+                ({{ entry.activeRunCount }} run{{
+                  entry.activeRunCount === 1 ? '' : 's'
+                }})
+              </template>
+              <template v-if="entry.rootHealth.state === 'unavailable'">
+                · root unavailable
+              </template>
+            </option>
+          </select>
+        </label>
+        <button
+          class="toolbar-button workspace-create-button"
+          type="button"
+          title="New Workspace"
+          @click="beginCreateWorkspace"
+        >
+          <PhFolderPlus
+            :size="15"
+            weight="bold"
+          />
+          <span>New Workspace</span>
+        </button>
+        <button
+          class="toolbar-button workspace-rename-button"
+          type="button"
+          title="Rename Workspace"
+          :disabled="workspace === null"
+          @click="beginRenameWorkspace"
+        >
+          Rename
+        </button>
+      </div>
+
       <p class="window-title">
         {{ terminalTitle }}
       </p>
@@ -1560,11 +2007,16 @@ function iconForEntry(entry: ProjectEntry): Component {
             </button>
           </div>
           <button
-            class="text-button"
+            class="new-session-button"
             type="button"
+            :disabled="rootUnavailable || !bootstrapReady"
             @click="createSessionTab"
           >
-            New session
+            <PhPlus
+              :size="14"
+              weight="bold"
+            />
+            <span>New session</span>
           </button>
         </div>
 
@@ -1597,7 +2049,7 @@ function iconForEntry(entry: ProjectEntry): Component {
           />
           <span>
             <strong>Implementation plan</strong>
-            <small>WP4 · Split Tree layout</small>
+            <small>WP4.5 · Multi-Workspace</small>
           </span>
         </div>
       </aside>
@@ -1606,15 +2058,88 @@ function iconForEntry(entry: ProjectEntry): Component {
         class="terminal-pane"
         aria-label="Terminal"
       >
+        <div
+          v-if="createWorkspaceOpen"
+          class="workspace-dialog"
+        >
+          <h3>New Workspace</h3>
+          <label>
+            Name
+            <input
+              v-model="createWorkspaceName"
+              type="text"
+            >
+          </label>
+          <label>
+            Root
+            <input
+              v-model="createWorkspaceRoot"
+              type="text"
+              readonly
+            >
+          </label>
+          <div class="workspace-dialog-actions">
+            <button
+              class="toolbar-button"
+              type="button"
+              @click="createWorkspaceOpen = false"
+            >
+              Cancel
+            </button>
+            <button
+              class="toolbar-button primary"
+              type="button"
+              :disabled="
+                createWorkspaceName.trim().length === 0 ||
+                  createWorkspaceRoot.trim().length === 0
+              "
+              @click="confirmCreateWorkspace"
+            >
+              Create
+            </button>
+          </div>
+        </div>
+        <div
+          v-if="renameWorkspaceOpen"
+          class="workspace-dialog"
+        >
+          <h3>Rename Workspace</h3>
+          <label>
+            Name
+            <input
+              v-model="renameWorkspaceName"
+              type="text"
+            >
+          </label>
+          <div class="workspace-dialog-actions">
+            <button
+              class="toolbar-button"
+              type="button"
+              @click="renameWorkspaceOpen = false"
+            >
+              Cancel
+            </button>
+            <button
+              class="toolbar-button primary"
+              type="button"
+              :disabled="renameWorkspaceName.trim().length === 0"
+              @click="confirmRenameWorkspace"
+            >
+              Save
+            </button>
+          </div>
+        </div>
         <header class="terminal-heading">
           <div class="breadcrumb">
-            <span class="working-directory">~/work/WayTerminal</span>
-            <span class="branch">
-              <PhGitBranch
-                :size="15"
-                weight="regular"
-              />
-              feat/otty-inspired-shell
+            <span class="working-directory">{{
+              workspace?.cwd ?? 'No workspace'
+            }}</span>
+            <span
+              v-if="rootUnavailable"
+              class="root-warning"
+              :title="rootUnavailableDetail ?? undefined"
+            >
+              Root unavailable
             </span>
             <PhPlay
               class="play-icon"
@@ -1650,8 +2175,26 @@ function iconForEntry(entry: ProjectEntry): Component {
           ref="surfaceHost"
           class="terminal-surface"
         >
+          <div
+            v-if="bootstrapReady && workspace === null"
+            class="workspace-empty"
+          >
+            <h2>Create a Workspace</h2>
+            <p>
+              Choose a local project folder. New terminals start in that root
+              without a manual
+              <code>cd</code>.
+            </p>
+            <button
+              class="toolbar-button primary"
+              type="button"
+              @click="beginCreateWorkspace"
+            >
+              New Workspace
+            </button>
+          </div>
           <LayoutTreeView
-            v-if="workspaceLayout !== null"
+            v-else-if="workspaceLayout !== null"
             :layout="workspaceLayout"
             :active-session-id="selectedSessionId"
             @activate="selectSession"
@@ -1668,6 +2211,7 @@ function iconForEntry(entry: ProjectEntry): Component {
             <button
               class="text-button"
               type="button"
+              :disabled="rootUnavailable || !bootstrapReady"
               @click="createSessionTab"
             >
               New session
@@ -1729,7 +2273,11 @@ function iconForEntry(entry: ProjectEntry): Component {
               type="button"
               title="Split horizontally"
               aria-label="Split horizontally"
-              :disabled="workspaceLayout === null || selectedSessionId === null"
+              :disabled="
+                rootUnavailable ||
+                  workspaceLayout === null ||
+                  selectedSessionId === null
+              "
               @click="splitActivePane('horizontal')"
             >
               <PhSplitHorizontal
@@ -1743,7 +2291,11 @@ function iconForEntry(entry: ProjectEntry): Component {
               type="button"
               title="Split vertically"
               aria-label="Split vertically"
-              :disabled="workspaceLayout === null || selectedSessionId === null"
+              :disabled="
+                rootUnavailable ||
+                  workspaceLayout === null ||
+                  selectedSessionId === null
+              "
               @click="splitActivePane('vertical')"
             >
               <PhSplitVertical
@@ -1782,6 +2334,7 @@ function iconForEntry(entry: ProjectEntry): Component {
               v-else-if="canRestart"
               class="text-button"
               type="button"
+              :disabled="rootUnavailable || !shellProfilesReady"
               @click="restartTerminal"
             >
               <PhArrowClockwise

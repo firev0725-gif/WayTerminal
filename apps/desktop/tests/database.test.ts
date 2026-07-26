@@ -112,14 +112,261 @@ describe('persistence database', () => {
     const layoutCount = upgraded
       .prepare('SELECT COUNT(*) AS count FROM layouts WHERE workspace_id = ?')
       .get(workspaceId) as { count: number };
+    const workspace = upgraded
+      .prepare(
+        'SELECT root_path_key FROM workspaces WHERE id = ?'
+      )
+      .get(workspaceId) as { root_path_key: string };
+    const appState = upgraded
+      .prepare(
+        'SELECT active_workspace_id FROM app_state WHERE id = 1'
+      )
+      .get() as { active_workspace_id: string };
     upgraded.close();
 
-    expect(version.version).toBe(2);
+    expect(version.version).toBe(3);
     expect(layoutCount.count).toBe(1);
     expect(JSON.parse(layout.layout_json)).toEqual({
       root: { type: 'pane', sessionId },
       activeSessionId: sessionId
     });
+    expect(workspace.root_path_key.length).toBeGreaterThan(0);
+    expect(appState.active_workspace_id).toBe(workspaceId);
+  });
+
+  test('migration 3 fails atomically when normalized Workspace roots collide', () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'wayterminal-migration-collide-')
+    );
+    temporaryDirectories.push(directory);
+    const databasePath = path.join(directory, 'wayterminal.sqlite');
+    const seeded = new Database(databasePath);
+    const firstId = '11111111-1111-4111-8111-111111111111';
+    const secondId = '22222222-2222-4222-8222-222222222222';
+    const sharedCwd = directory;
+    const equivalentCwd = `${directory.toLocaleUpperCase()}${path.sep}`;
+    seeded.exec(`
+      CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY NOT NULL,
+        applied_at TEXT NOT NULL
+      );
+      INSERT INTO schema_migrations (version, applied_at)
+      VALUES (2, '2026-07-25T00:00:00.000Z');
+      CREATE TABLE workspaces (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        default_shell_profile_id TEXT,
+        default_agent_type TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY NOT NULL,
+        workspace_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        shell_profile_id TEXT NOT NULL,
+        command TEXT,
+        args_json TEXT,
+        agent_type TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE terminal_runs (
+        id TEXT PRIMARY KEY NOT NULL,
+        session_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        process_id INTEGER,
+        started_at TEXT,
+        ended_at TEXT,
+        exit_code INTEGER,
+        signal INTEGER,
+        stop_reason TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE layouts (
+        workspace_id TEXT PRIMARY KEY NOT NULL,
+        layout_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+    const insertWorkspace = seeded.prepare(
+      `INSERT INTO workspaces (
+        id, name, cwd, default_shell_profile_id, default_agent_type, created_at, updated_at
+      ) VALUES (?, ?, ?, NULL, NULL, ?, ?)`
+    );
+    insertWorkspace.run(
+      firstId,
+      'A',
+      sharedCwd,
+      '2026-07-25T00:00:00.000Z',
+      '2026-07-25T00:00:00.000Z'
+    );
+    insertWorkspace.run(
+      secondId,
+      'B',
+      equivalentCwd,
+      '2026-07-25T00:00:01.000Z',
+      '2026-07-25T00:00:01.000Z'
+    );
+    seeded.close();
+
+    expect(() => openDatabase(databasePath)).toThrow(
+      expect.objectContaining({
+        name: 'DatabaseError',
+        code: 'MIGRATION_FAILED',
+        message: expect.stringContaining('collide')
+      })
+    );
+
+    const inspected = new Database(databasePath, { readonly: true });
+    const version = inspected
+      .prepare('SELECT MAX(version) AS version FROM schema_migrations')
+      .get() as { version: number };
+    const hasRootKey = inspected
+      .prepare(
+        `SELECT COUNT(*) AS count FROM pragma_table_info('workspaces')
+         WHERE name = 'root_path_key'`
+      )
+      .get() as { count: number };
+    inspected.close();
+    expect(version.version).toBe(2);
+    expect(hasRootKey.count).toBe(0);
+  });
+
+  test('migration 3 preserves schema-v2 Workspace, Session, Run, and layout identity', () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'wayterminal-migration-identity-')
+    );
+    temporaryDirectories.push(directory);
+    const databasePath = path.join(directory, 'wayterminal.sqlite');
+    const seeded = new Database(databasePath);
+    const workspaceId = '11111111-1111-4111-8111-111111111111';
+    const sessionId = '22222222-2222-4222-8222-222222222222';
+    const runId = '33333333-3333-4333-8333-333333333333';
+    const timestamp = '2026-07-25T00:00:00.000Z';
+    const layout = {
+      root: { type: 'pane', sessionId },
+      activeSessionId: sessionId
+    };
+    seeded.exec(`
+      CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY NOT NULL,
+        applied_at TEXT NOT NULL
+      );
+      INSERT INTO schema_migrations (version, applied_at)
+      VALUES (2, '${timestamp}');
+      CREATE TABLE workspaces (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        default_shell_profile_id TEXT,
+        default_agent_type TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY NOT NULL,
+        workspace_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        shell_profile_id TEXT NOT NULL,
+        command TEXT,
+        args_json TEXT,
+        agent_type TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE terminal_runs (
+        id TEXT PRIMARY KEY NOT NULL,
+        session_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        process_id INTEGER,
+        started_at TEXT,
+        ended_at TEXT,
+        exit_code INTEGER,
+        signal INTEGER,
+        stop_reason TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE layouts (
+        workspace_id TEXT PRIMARY KEY NOT NULL,
+        layout_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+    seeded
+      .prepare(
+        `INSERT INTO workspaces (
+          id, name, cwd, default_shell_profile_id, default_agent_type,
+          created_at, updated_at
+        ) VALUES (?, 'Legacy', ?, 'powershell-7', 'none', ?, ?)`
+      )
+      .run(workspaceId, directory, timestamp, timestamp);
+    seeded
+      .prepare(
+        `INSERT INTO sessions (
+          id, workspace_id, title, cwd, shell_profile_id, command,
+          args_json, agent_type, created_at, updated_at
+        ) VALUES (?, ?, 'Legacy Shell', ?, 'powershell-7', NULL, NULL,
+          'none', ?, ?)`
+      )
+      .run(sessionId, workspaceId, directory, timestamp, timestamp);
+    seeded
+      .prepare(
+        `INSERT INTO terminal_runs (
+          id, session_id, status, process_id, started_at, ended_at,
+          exit_code, signal, stop_reason, created_at
+        ) VALUES (?, ?, 'exited', 4242, ?, ?, 0, NULL,
+          'renderer-request', ?)`
+      )
+      .run(runId, sessionId, timestamp, timestamp, timestamp);
+    seeded
+      .prepare(
+        `INSERT INTO layouts (
+          workspace_id, layout_json, updated_at
+        ) VALUES (?, ?, ?)`
+      )
+      .run(workspaceId, JSON.stringify(layout), timestamp);
+    seeded.close();
+
+    const upgraded = openDatabase(databasePath);
+    const workspace = upgraded
+      .prepare('SELECT id, cwd FROM workspaces WHERE id = ?')
+      .get(workspaceId) as { id: string; cwd: string };
+    const session = upgraded
+      .prepare('SELECT id, workspace_id FROM sessions WHERE id = ?')
+      .get(sessionId) as { id: string; workspace_id: string };
+    const run = upgraded
+      .prepare('SELECT id, session_id, status FROM terminal_runs WHERE id = ?')
+      .get(runId) as { id: string; session_id: string; status: string };
+    const persistedLayout = upgraded
+      .prepare(
+        'SELECT workspace_id, layout_json FROM layouts WHERE workspace_id = ?'
+      )
+      .get(workspaceId) as {
+      workspace_id: string;
+      layout_json: string;
+    };
+    const appState = upgraded
+      .prepare('SELECT active_workspace_id FROM app_state WHERE id = 1')
+      .get() as { active_workspace_id: string };
+    upgraded.close();
+
+    expect(workspace).toEqual({ id: workspaceId, cwd: directory });
+    expect(session).toEqual({
+      id: sessionId,
+      workspace_id: workspaceId
+    });
+    expect(run).toEqual({
+      id: runId,
+      session_id: sessionId,
+      status: 'exited'
+    });
+    expect(persistedLayout.workspace_id).toBe(workspaceId);
+    expect(JSON.parse(persistedLayout.layout_json)).toEqual(layout);
+    expect(appState.active_workspace_id).toBe(workspaceId);
   });
 
   test('a newer schema fails without rebuilding or deleting user data', () => {

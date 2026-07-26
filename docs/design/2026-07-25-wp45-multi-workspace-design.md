@@ -2,7 +2,9 @@
 
 Date: 2026-07-25
 
-Status: approved for implementation
+Status: implemented and validated
+
+Validation: [`wp45-validation.md`](../implementation/wp45-validation.md)
 
 Planning branch: `docs/wp45-multi-workspace-design`
 
