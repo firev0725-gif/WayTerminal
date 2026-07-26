@@ -828,4 +828,11 @@ class StopTimeoutPty {
       'PTY did not exit'
     );
   }
+
+  async shutdownAll(): Promise<never> {
+    throw new PtyManagerError(
+      'PROCESS_EXIT_TIMEOUT',
+      'PTY did not exit'
+    );
+  }
 }

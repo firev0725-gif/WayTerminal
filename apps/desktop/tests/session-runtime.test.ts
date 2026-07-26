@@ -28,6 +28,28 @@ afterEach(() => {
 });
 
 describe('SessionRuntime', () => {
+  test('the closed Run-start gate rejects before persistence or PTY creation', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new FakePtyManager();
+    const runtime = createRuntime(persistence, pty);
+    runtime.closeRunStartGate();
+
+    await expect(
+      runtime.startSession({
+        sessionId,
+        cols: 80,
+        rows: 24,
+        sender: new FakeWebContents(30)
+      })
+    ).rejects.toMatchObject({
+      name: 'SessionRuntimeError',
+      code: 'APP_SHUTTING_DOWN'
+    });
+
+    expect(persistence.getLatestRun(sessionId)).toBeNull();
+    expect(pty.activeRunCount).toBe(0);
+  });
+
   test('renderer stop reason survives the PTY exit transition', async () => {
     const { persistence, sessionId } = createPersistence();
     const pty = new FakePtyManager();
@@ -381,12 +403,370 @@ describe('SessionRuntime', () => {
       sender: new FakeWebContents(35)
     });
 
-    await runtime.shutdownAll('window-close');
+    await runtime.shutdownAll({
+      reason: 'app-shutdown',
+      gracefulDeadlineMs: 1_250
+    });
 
     expect(pty.activeRunCount).toBe(0);
     expect(persistence.getLatestRun(sessionId)).toMatchObject({
       status: 'exited',
-      stopReason: 'window-close'
+      stopReason: 'app-shutdown'
+    });
+  });
+
+  test('application shutdown marks every Run stopping before one bounded PTY batch', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const workspaceId =
+      persistence.bootstrap().activeWorkspace!.workspace.id;
+    const secondSession = persistence.createSession({
+      workspaceId,
+      title: 'Second',
+      cwd: process.cwd(),
+      shellProfileId: 'powershell-7'
+    });
+    const pty = new MultiRunPtyManager();
+    const runtime = new SessionRuntime(
+      persistence,
+      pty as unknown as PtyManager,
+      new RunOwnershipRegistry()
+    );
+    const first = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(45)
+    });
+    const second = await runtime.startSession({
+      sessionId: secondSession.id,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(46)
+    });
+    pty.onShutdown = () => {
+      expect(persistence.getRun(first.runId)).toMatchObject({
+        status: 'stopping',
+        stopReason: 'app-shutdown'
+      });
+      expect(persistence.getRun(second.runId)).toMatchObject({
+        status: 'stopping',
+        stopReason: 'app-shutdown'
+      });
+    };
+
+    const report = await runtime.shutdownAll({
+      reason: 'app-shutdown',
+      gracefulDeadlineMs: 1_250
+    });
+
+    expect(pty.stopCalls).toEqual([]);
+    expect(pty.shutdownCalls).toEqual([
+      {
+        reason: 'app-shutdown',
+        gracefulDeadlineMs: 1_250
+      }
+    ]);
+    expect(report).toEqual({
+      reason: 'app-shutdown',
+      gracefulDeadlineMs: 1_250,
+      runs: [
+        {
+          runId: first.runId,
+          sessionId,
+          rootPid: first.pid,
+          outcome: 'graceful',
+          exitCode: 0,
+          signal: null,
+          survivingPids: []
+        },
+        {
+          runId: second.runId,
+          sessionId: secondSession.id,
+          rootPid: second.pid,
+          outcome: 'graceful',
+          exitCode: 0,
+          signal: null,
+          survivingPids: []
+        }
+      ]
+    });
+  });
+
+  test('application shutdown reconciles every active Run before changing any lifecycle state', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const workspaceId =
+      persistence.bootstrap().activeWorkspace!.workspace.id;
+    const orphanSession = persistence.createSession({
+      workspaceId,
+      title: 'Orphan',
+      cwd: process.cwd(),
+      shellProfileId: 'powershell-7'
+    });
+    const pty = new MultiRunPtyManager();
+    const runtime = new SessionRuntime(
+      persistence,
+      pty as unknown as PtyManager,
+      new RunOwnershipRegistry()
+    );
+    const owned = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(50)
+    });
+    const orphan = persistence.beginRun(orphanSession.id);
+    persistence.markRunRunning(orphan.id, 8_200);
+
+    await expect(
+      runtime.shutdownAll({
+        reason: 'app-shutdown',
+        gracefulDeadlineMs: 1_250
+      })
+    ).rejects.toMatchObject({
+      name: 'SessionRuntimeError',
+      code: 'INTERNAL_ERROR'
+    });
+
+    expect(persistence.getRun(owned.runId)).toMatchObject({
+      status: 'running',
+      stopReason: null
+    });
+    expect(persistence.getRun(orphan.id)).toMatchObject({
+      status: 'running',
+      stopReason: null
+    });
+    expect(pty.shutdownCalls).toEqual([]);
+  });
+
+  test('application shutdown rolls back every stopping transition when one fails', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const workspaceId =
+      persistence.bootstrap().activeWorkspace!.workspace.id;
+    const secondSession = persistence.createSession({
+      workspaceId,
+      title: 'Second',
+      cwd: process.cwd(),
+      shellProfileId: 'powershell-7'
+    });
+    const pty = new MultiRunPtyManager();
+    const runtime = new SessionRuntime(
+      persistence,
+      pty as unknown as PtyManager,
+      new RunOwnershipRegistry()
+    );
+    const first = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(47)
+    });
+    const second = await runtime.startSession({
+      sessionId: secondSession.id,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(48)
+    });
+    persistence.database
+      .prepare(
+        `CREATE TEMP TRIGGER fail_second_shutdown_transition
+         BEFORE UPDATE OF status ON terminal_runs
+         WHEN NEW.id = '${second.runId}' AND NEW.status = 'stopping'
+         BEGIN
+           SELECT RAISE(ABORT, 'injected shutdown transition failure');
+         END`
+      )
+      .run();
+
+    await expect(
+      runtime.shutdownAll({
+        reason: 'app-shutdown',
+        gracefulDeadlineMs: 1_250
+      })
+    ).rejects.toThrow(/injected shutdown transition failure/);
+
+    expect(persistence.getRun(first.runId)).toMatchObject({
+      status: 'running',
+      stopReason: null
+    });
+    expect(persistence.getRun(second.runId)).toMatchObject({
+      status: 'running',
+      stopReason: null
+    });
+    expect(pty.shutdownCalls).toEqual([]);
+  });
+
+  test('application shutdown retry preserves a terminal Run while process-tree cleanup is pending', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new MultiRunPtyManager();
+    const runtime = new SessionRuntime(
+      persistence,
+      pty as unknown as PtyManager,
+      new RunOwnershipRegistry()
+    );
+    const started = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(49)
+    });
+    pty.failNextShutdownWith = new PtyManagerError(
+      'PROCESS_TREE_KILL_FAILED',
+      'Child PID 8101 survived',
+      {
+        processTreeFailures: [
+          {
+            runId: started.runId,
+            rootPid: started.pid,
+            survivingPids: [8_101]
+          }
+        ]
+      }
+    );
+
+    await expect(
+      runtime.shutdownAll({
+        reason: 'app-shutdown',
+        gracefulDeadlineMs: 1_250
+      })
+    ).rejects.toMatchObject({
+      code: 'PROCESS_TREE_KILL_FAILED',
+      processTreeFailures: [
+        {
+          runId: started.runId,
+          rootPid: started.pid,
+          survivingPids: [8_101]
+        }
+      ]
+    });
+    expect(persistence.getRun(started.runId)).toMatchObject({
+      status: 'exited',
+      stopReason: 'app-shutdown'
+    });
+
+    const report = await runtime.shutdownAll({
+      reason: 'app-shutdown',
+      gracefulDeadlineMs: 1_250
+    });
+
+    expect(report.runs).toEqual([
+      {
+        runId: started.runId,
+        sessionId,
+        rootPid: started.pid,
+        outcome: 'forced',
+        exitCode: 1,
+        signal: null,
+        survivingPids: []
+      }
+    ]);
+  });
+
+  test('application shutdown retry reapplies a PTY exit that failed persistence', async () => {
+    const persistence =
+      new FailsFirstTerminalTransitionPersistence({
+        memory: true,
+        defaultWorkspaceCwd: process.cwd()
+      });
+    gateways.push(persistence);
+    persistence.initialize();
+    persistence.createWorkspace({
+      name: 'WayTerminal',
+      rootPath: process.cwd()
+    });
+    const sessionId =
+      persistence.bootstrap().activeWorkspace!.sessions[0]!.session.id;
+    const pty = new MultiRunPtyManager();
+    const runtime = new SessionRuntime(
+      persistence,
+      pty as unknown as PtyManager,
+      new RunOwnershipRegistry()
+    );
+    const started = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(51)
+    });
+
+    await expect(
+      runtime.shutdownAll({
+        reason: 'app-shutdown',
+        gracefulDeadlineMs: 1_250
+      })
+    ).rejects.toMatchObject({
+      name: 'SessionRuntimeError',
+      code: 'INTERNAL_ERROR',
+      message: expect.stringContaining(
+        'Injected transient terminal transition failure'
+      )
+    });
+    expect(persistence.getRun(started.runId)).toMatchObject({
+      status: 'stopping',
+      stopReason: 'app-shutdown'
+    });
+
+    const report = await runtime.shutdownAll({
+      reason: 'app-shutdown',
+      gracefulDeadlineMs: 1_250
+    });
+
+    expect(persistence.getRun(started.runId)).toMatchObject({
+      status: 'exited',
+      exitCode: 0,
+      stopReason: 'app-shutdown'
+    });
+    expect(report.runs).toEqual([
+      {
+        runId: started.runId,
+        sessionId,
+        rootPid: started.pid,
+        outcome: 'graceful',
+        exitCode: 0,
+        signal: null,
+        survivingPids: []
+      }
+    ]);
+  });
+
+  test('application shutdown rejects a duplicate Run report even when its count matches', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const workspaceId =
+      persistence.bootstrap().activeWorkspace!.workspace.id;
+    const secondSession = persistence.createSession({
+      workspaceId,
+      title: 'Second',
+      cwd: process.cwd(),
+      shellProfileId: 'powershell-7'
+    });
+    const pty = new MultiRunPtyManager();
+    pty.duplicateFirstShutdownReport = true;
+    const runtime = new SessionRuntime(
+      persistence,
+      pty as unknown as PtyManager,
+      new RunOwnershipRegistry()
+    );
+    await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(52)
+    });
+    await runtime.startSession({
+      sessionId: secondSession.id,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(53)
+    });
+
+    await expect(
+      runtime.shutdownAll({
+        reason: 'app-shutdown',
+        gracefulDeadlineMs: 1_250
+      })
+    ).rejects.toMatchObject({
+      name: 'SessionRuntimeError',
+      code: 'INTERNAL_ERROR',
+      message: expect.stringContaining('duplicate Run')
     });
   });
 
@@ -409,7 +789,10 @@ describe('SessionRuntime', () => {
     });
     pty.stopError = undefined;
 
-    await runtime.shutdownAll('window-close');
+    await runtime.shutdownAll({
+      reason: 'app-shutdown',
+      gracefulDeadlineMs: 1_250
+    });
 
     expect(persistence.getLatestRun(sessionId)).toMatchObject({
       status: 'exited',
@@ -433,6 +816,23 @@ class FailingTerminalTransitionPersistence extends PersistenceGateway {
       'INTERNAL_ERROR',
       'Injected terminal transition failure'
     );
+  }
+}
+
+class FailsFirstTerminalTransitionPersistence extends PersistenceGateway {
+  #shouldFail = true;
+
+  override markRunTerminal(
+    ...args: Parameters<PersistenceGateway['markRunTerminal']>
+  ): ReturnType<PersistenceGateway['markRunTerminal']> {
+    if (this.#shouldFail) {
+      this.#shouldFail = false;
+      throw new PersistenceError(
+        'INTERNAL_ERROR',
+        'Injected transient terminal transition failure'
+      );
+    }
+    return super.markRunTerminal(...args);
   }
 }
 
@@ -554,6 +954,45 @@ class FakePtyManager {
     });
   }
 
+  async shutdownAll(request: {
+    reason: string;
+    gracefulDeadlineMs: number;
+  }): Promise<{
+    reason: string;
+    gracefulDeadlineMs: number;
+    runs: Array<{
+      runId: string;
+      rootPid: number;
+      outcome: 'graceful';
+      exitCode: number;
+      signal: null;
+      survivingPids: [];
+    }>;
+  }> {
+    const runId = this.#assertRunId();
+    const rootPid = this.#run!.pid;
+    const listener = this.#exitListener;
+    this.#run = undefined;
+    listener?.({
+      runId,
+      exitCode: 0,
+      signal: undefined
+    });
+    return {
+      ...request,
+      runs: [
+        {
+          runId,
+          rootPid,
+          outcome: 'graceful',
+          exitCode: 0,
+          signal: null,
+          survivingPids: []
+        }
+      ]
+    };
+  }
+
   emitData(data: string): void {
     this.#dataListener?.(data);
   }
@@ -572,6 +1011,22 @@ class FakePtyManager {
 
 class MultiRunPtyManager {
   #nextPid = 5_000;
+  readonly stopCalls: Array<{ runId: string; reason: string }> = [];
+  readonly shutdownCalls: Array<{
+    reason: 'app-shutdown';
+    gracefulDeadlineMs: number;
+  }> = [];
+  onShutdown: (() => void) | undefined;
+  failNextShutdownWith: PtyManagerError | undefined;
+  duplicateFirstShutdownReport = false;
+  #pendingShutdownRuns: Array<{
+    runId: string;
+    rootPid: number;
+    outcome: 'forced';
+    exitCode: number;
+    signal: null;
+    survivingPids: [];
+  }> = [];
   readonly #runs = new Map<
     string,
     {
@@ -623,17 +1078,88 @@ class MultiRunPtyManager {
     return run;
   }
 
-  async stop(runId: string): Promise<void> {
+  async stop(runId: string, reason = 'test-stop'): Promise<void> {
     const entry = this.#runs.get(runId);
     if (entry === undefined) {
       throw new Error(`Unknown fake PTY: ${runId}`);
     }
+    this.stopCalls.push({ runId, reason });
     this.#runs.delete(runId);
     entry.exitListener?.({
       runId,
       exitCode: 0,
       signal: undefined
     });
+  }
+
+  async shutdownAll(request: {
+    reason: 'app-shutdown';
+    gracefulDeadlineMs: number;
+  }): Promise<{
+    reason: 'app-shutdown';
+    gracefulDeadlineMs: number;
+    runs: Array<{
+      runId: string;
+      rootPid: number;
+      outcome: 'graceful' | 'forced';
+      exitCode: number;
+      signal: null;
+      survivingPids: [];
+    }>;
+  }> {
+    this.shutdownCalls.push(request);
+    this.onShutdown?.();
+    const entries = [...this.#runs.entries()];
+    if (entries.length === 0 && this.#pendingShutdownRuns.length !== 0) {
+      const runs = this.#pendingShutdownRuns;
+      this.#pendingShutdownRuns = [];
+      return {
+        ...request,
+        runs
+      };
+    }
+    const forced = this.failNextShutdownWith !== undefined;
+    const runs = entries.map(([runId, entry]) => ({
+      runId,
+      rootPid: entry.run.pid,
+      outcome: forced
+        ? ('forced' as const)
+        : ('graceful' as const),
+      exitCode: forced ? 1 : 0,
+      signal: null,
+      survivingPids: [] as []
+    }));
+    for (const [runId, entry] of entries) {
+      this.#runs.delete(runId);
+      entry.exitListener?.({
+        runId,
+        exitCode: 0,
+        signal: undefined
+      });
+    }
+    if (this.failNextShutdownWith !== undefined) {
+      const failure = this.failNextShutdownWith;
+      this.failNextShutdownWith = undefined;
+      this.#pendingShutdownRuns = runs.map((run) => ({
+        ...run,
+        outcome: 'forced'
+      }));
+      throw failure;
+    }
+    if (
+      this.duplicateFirstShutdownReport &&
+      runs.length > 1 &&
+      runs[0] !== undefined
+    ) {
+      return {
+        ...request,
+        runs: [runs[0], runs[0]]
+      };
+    }
+    return {
+      ...request,
+      runs
+    };
   }
 
   emitData(runId: string, data: string): void {

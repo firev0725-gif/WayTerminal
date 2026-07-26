@@ -1,41 +1,86 @@
+import {
+  consoleStructuredLogSink,
+  serializeError,
+  type StructuredLogEntry,
+  type StructuredLogSink
+} from '../observability/structured-logger';
+
 export type ShutdownOutcome =
   | 'cancelled'
   | 'completed'
   | 'failed';
 
-interface ShutdownCoordinatorOptions {
+export type ShutdownTrigger =
+  | 'window-close'
+  | 'app-quit'
+  | 'window-all-closed'
+  | 'retry';
+
+export type ShutdownState =
+  | 'idle'
+  | 'confirming'
+  | 'shutting-down'
+  | 'tearing-down'
+  | 'blocked'
+  | 'complete';
+
+type FallibleShutdownPhase = 'shutdown' | 'teardown';
+
+interface ApplicationShutdownCoordinatorOptions {
   getActiveRunCount(): number;
-  confirm(reason: string): Promise<boolean>;
-  shutdownAll(reason: string): Promise<void>;
+  confirm(reason: ShutdownTrigger): Promise<boolean>;
+  closeRunStartGate(): void;
+  shutdownAll(reason: ShutdownTrigger): Promise<void>;
+  teardown(): Promise<void>;
   quit(): void;
-  reportFailure(reason: string, cause: unknown): void;
+  reportFailure(reason: ShutdownTrigger, cause: unknown): void;
+  logSink?: StructuredLogSink;
 }
 
-export class ShutdownCoordinator {
-  readonly #options: ShutdownCoordinatorOptions;
+export class ApplicationShutdownCoordinator {
+  readonly #options: ApplicationShutdownCoordinatorOptions;
   #inFlight: Promise<ShutdownOutcome> | null = null;
   #forceRequested = false;
-  #completed = false;
+  #runStartGateClosed = false;
+  #state: ShutdownState = 'idle';
+  #activePhase: FallibleShutdownPhase | null = null;
+  #blockedPhase: FallibleShutdownPhase | null = null;
+  readonly #logSink: StructuredLogSink;
 
-  constructor(options: ShutdownCoordinatorOptions) {
+  constructor(options: ApplicationShutdownCoordinatorOptions) {
     this.#options = options;
+    this.#logSink =
+      options.logSink ?? consoleStructuredLogSink;
   }
 
   get isComplete(): boolean {
-    return this.#completed;
+    return this.#state === 'complete';
   }
 
-  request(
-    reason: string,
-    forceWhenNoWindow = false
-  ): Promise<ShutdownOutcome> {
-    if (forceWhenNoWindow) {
+  get state(): ShutdownState {
+    return this.#state;
+  }
+
+  request(reason: ShutdownTrigger): Promise<ShutdownOutcome> {
+    this.#log('app.shutdown.requested', {
+      trigger: reason,
+      state: this.#state,
+      activeRunCount: this.#options.getActiveRunCount()
+    });
+    if (
+      reason === 'window-all-closed' ||
+      reason === 'retry'
+    ) {
       this.#forceRequested = true;
     }
-    if (this.#completed) {
+    if (this.isComplete) {
       return Promise.resolve('completed');
     }
     if (this.#inFlight !== null) {
+      this.#log('app.shutdown.request.coalesced', {
+        trigger: reason,
+        state: this.#state
+      });
       return this.#inFlight;
     }
 
@@ -48,20 +93,56 @@ export class ShutdownCoordinator {
     return operation;
   }
 
-  async #run(reason: string): Promise<ShutdownOutcome> {
+  async #run(reason: ShutdownTrigger): Promise<ShutdownOutcome> {
     try {
-      if (this.#options.getActiveRunCount() === 0) {
-        this.#complete();
+      const retryingBlockedShutdown =
+        this.#state === 'blocked' &&
+        this.#blockedPhase === 'shutdown';
+      if (
+        this.#options.getActiveRunCount() === 0 &&
+        !retryingBlockedShutdown
+      ) {
+        this.#closeRunStartGate();
+        await this.#teardownAndComplete();
         return 'completed';
       }
 
-      const confirmed =
-        this.#forceRequested ||
-        (await this.#options.confirm(reason));
+      this.#state = 'confirming';
+      let confirmed: boolean;
+      if (retryingBlockedShutdown || this.#forceRequested) {
+        confirmed = true;
+        this.#log('app.shutdown.confirmation.bypassed', {
+          trigger: reason,
+          retryingBlockedShutdown,
+          forceRequested: this.#forceRequested
+        });
+      } else {
+        this.#log('app.shutdown.confirmation.started', {
+          trigger: reason,
+          activeRunCount: this.#options.getActiveRunCount()
+        });
+        confirmed = await this.#options.confirm(reason);
+      }
       if (!confirmed && !this.#forceRequested) {
+        this.#state = 'idle';
+        this.#log('app.shutdown.confirmation.cancelled', {
+          trigger: reason
+        });
         return 'cancelled';
       }
+      if (!retryingBlockedShutdown && !this.#forceRequested) {
+        this.#log('app.shutdown.confirmation.confirmed', {
+          trigger: reason
+        });
+      }
 
+      this.#state = 'shutting-down';
+      this.#closeRunStartGate();
+      this.#activePhase = 'shutdown';
+      this.#log('app.shutdown.runs.started', {
+        trigger: reason,
+        activeRunCount: this.#options.getActiveRunCount()
+      });
       await this.#options.shutdownAll(reason);
       const remaining = this.#options.getActiveRunCount();
       if (remaining !== 0) {
@@ -69,17 +150,75 @@ export class ShutdownCoordinator {
           `Shutdown returned with ${remaining} active PTY run(s)`
         );
       }
+      this.#log('app.shutdown.runs.succeeded', {
+        trigger: reason,
+        activeRunCount: remaining
+      });
 
-      this.#complete();
+      await this.#teardownAndComplete();
       return 'completed';
     } catch (cause) {
+      this.#blockedPhase = this.#activePhase;
+      this.#state = 'blocked';
+      this.#log(
+        'app.shutdown.failed',
+        {
+          trigger: reason,
+          phase: this.#blockedPhase ?? 'coordination',
+          activeRunCount: this.#options.getActiveRunCount()
+        },
+        'error',
+        cause
+      );
       this.#options.reportFailure(reason, cause);
       return 'failed';
     }
   }
 
+  #closeRunStartGate(): void {
+    if (this.#runStartGateClosed) {
+      return;
+    }
+    this.#options.closeRunStartGate();
+    this.#runStartGateClosed = true;
+    this.#log('app.shutdown.run_start_gate.closed', {
+      activeRunCount: this.#options.getActiveRunCount()
+    });
+  }
+
+  async #teardownAndComplete(): Promise<void> {
+    this.#state = 'tearing-down';
+    this.#activePhase = 'teardown';
+    this.#log('app.shutdown.teardown.started', {});
+    await this.#options.teardown();
+    this.#log('app.shutdown.teardown.succeeded', {});
+    this.#complete();
+  }
+
   #complete(): void {
-    this.#completed = true;
+    this.#activePhase = null;
+    this.#blockedPhase = null;
+    this.#state = 'complete';
+    this.#log('app.shutdown.completed', {});
     this.#options.quit();
+  }
+
+  #log(
+    event: string,
+    context: StructuredLogEntry['context'],
+    level: StructuredLogEntry['level'] = 'info',
+    error?: unknown
+  ): void {
+    this.#logSink.write({
+      timestamp: new Date().toISOString(),
+      level,
+      component: 'application-shutdown',
+      event,
+      runId: undefined,
+      durationMs: undefined,
+      context,
+      error:
+        error === undefined ? undefined : serializeError(error)
+    });
   }
 }

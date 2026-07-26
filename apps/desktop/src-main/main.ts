@@ -15,7 +15,10 @@ import {
   WAYTERMINAL_APP_ID
 } from './lifecycle/application-profile';
 import { reportPersistenceStartupFailure } from './lifecycle/persistence-startup-failure';
-import { ShutdownCoordinator } from './lifecycle/shutdown-coordinator';
+import {
+  ApplicationShutdownCoordinator,
+  type ShutdownTrigger
+} from './lifecycle/shutdown-coordinator';
 import {
   consoleStructuredLogSink,
   serializeError
@@ -23,10 +26,14 @@ import {
 import { PersistenceGateway } from './persistence/persistence-gateway';
 import { PtyManager } from './pty/pty-manager';
 import { RunOwnershipRegistry } from './runtime/run-ownership';
-import { SessionRuntime } from './runtime/session-runtime';
+import {
+  SessionRuntime,
+  SessionRuntimeError
+} from './runtime/session-runtime';
 import { createMainWindow } from './window/create-main-window';
 
 const ptyManager = new PtyManager();
+const SHUTDOWN_GRACEFUL_DEADLINE_MS = 2_000;
 const ownership = new RunOwnershipRegistry();
 let mainWindow: BrowserWindow | null = null;
 let persistence: PersistenceGateway | null = null;
@@ -34,10 +41,19 @@ let sessionRuntime: SessionRuntime | null = null;
 let unregisterTerminalIpc: (() => void) | null = null;
 let unregisterUiIpc: (() => void) | null = null;
 let unregisterWorkspaceSessionIpc: (() => void) | null = null;
-const shutdownCoordinator = new ShutdownCoordinator({
+const shutdownCoordinator = new ApplicationShutdownCoordinator({
   getActiveRunCount: () => ptyManager.activeRunCount,
   confirm: showShutdownConfirmation,
+  closeRunStartGate: () => {
+    if (sessionRuntime === null) {
+      throw new Error(
+        'Cannot close the Run-start gate: SessionRuntime is unavailable'
+      );
+    }
+    sessionRuntime.closeRunStartGate();
+  },
   shutdownAll: shutdownPtys,
+  teardown: teardownApplication,
   quit: () => {
     app.quit();
   },
@@ -159,6 +175,23 @@ function installApplicationLifecycle(
       });
     } catch (cause) {
       reportPersistenceStartupFailure(cause, dialog);
+      if (persistence !== null) {
+        try {
+          persistence.close();
+          persistence = null;
+        } catch (closeCause) {
+          consoleStructuredLogSink.write({
+            timestamp: new Date().toISOString(),
+            level: 'error',
+            component: 'app-lifecycle',
+            event: 'app.persistence.startup_cleanup.failed',
+            runId: undefined,
+            durationMs: undefined,
+            context: {},
+            error: serializeError(closeCause)
+          });
+        }
+      }
       app.quit();
       return;
     }
@@ -212,10 +245,7 @@ function installApplicationLifecycle(
   });
 
   app.on('before-quit', (event) => {
-    if (
-      shutdownCoordinator.isComplete ||
-      ptyManager.activeRunCount === 0
-    ) {
+    if (shutdownCoordinator.isComplete) {
       return;
     }
 
@@ -224,50 +254,80 @@ function installApplicationLifecycle(
   });
 
   app.on('window-all-closed', () => {
-    if (ptyManager.activeRunCount === 0) {
-      app.quit();
-      return;
-    }
-
-    consoleStructuredLogSink.write({
-      timestamp: new Date().toISOString(),
-      level: 'warn',
-      component: 'app-lifecycle',
-      event: 'app.window_all_closed.with_active_runs',
-      runId: undefined,
-      durationMs: undefined,
-      context: {
-        activeRunCount: ptyManager.activeRunCount
-      },
-      error: undefined
-    });
-    void shutdownCoordinator.request('window-all-closed', true);
+    void shutdownCoordinator.request('window-all-closed');
   });
 
   app.on('will-quit', () => {
-    unregisterTerminalIpc?.();
-    unregisterTerminalIpc = null;
-    unregisterUiIpc?.();
-    unregisterUiIpc = null;
-    unregisterWorkspaceSessionIpc?.();
-    unregisterWorkspaceSessionIpc = null;
-    try {
-      persistence?.close();
-    } catch (cause) {
-      consoleStructuredLogSink.write({
-        timestamp: new Date().toISOString(),
-        level: 'error',
-        component: 'app-lifecycle',
-        event: 'app.database.close.failed',
-        runId: undefined,
-        durationMs: undefined,
-        context: {},
-        error: serializeError(cause)
-      });
+    if (
+      shutdownCoordinator.isComplete ||
+      (persistence === null &&
+        unregisterTerminalIpc === null &&
+        unregisterUiIpc === null &&
+        unregisterWorkspaceSessionIpc === null)
+    ) {
+      return;
     }
-    persistence = null;
-    sessionRuntime = null;
+    const error = new Error(
+      'Electron reached will-quit before coordinated application teardown completed'
+    );
+    consoleStructuredLogSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'error',
+      component: 'app-lifecycle',
+      event: 'app.will_quit.invariant_failed',
+      runId: undefined,
+      durationMs: undefined,
+      context: {
+        shutdownState: shutdownCoordinator.state
+      },
+      error: serializeError(error)
+    });
   });
+}
+
+async function teardownApplication(): Promise<void> {
+  const startedAt = performance.now();
+  try {
+    if (unregisterTerminalIpc !== null) {
+      unregisterTerminalIpc();
+      unregisterTerminalIpc = null;
+    }
+    if (unregisterUiIpc !== null) {
+      unregisterUiIpc();
+      unregisterUiIpc = null;
+    }
+    if (unregisterWorkspaceSessionIpc !== null) {
+      unregisterWorkspaceSessionIpc();
+      unregisterWorkspaceSessionIpc = null;
+    }
+    if (persistence !== null) {
+      persistence.close();
+      persistence = null;
+    }
+    sessionRuntime = null;
+    consoleStructuredLogSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'info',
+      component: 'app-lifecycle',
+      event: 'app.teardown.succeeded',
+      runId: undefined,
+      durationMs: performance.now() - startedAt,
+      context: {},
+      error: undefined
+    });
+  } catch (cause) {
+    consoleStructuredLogSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'error',
+      component: 'app-lifecycle',
+      event: 'app.teardown.failed',
+      runId: undefined,
+      durationMs: performance.now() - startedAt,
+      context: {},
+      error: serializeError(cause)
+    });
+    throw cause;
+  }
 }
 
 function focusMainWindow(): void {
@@ -285,10 +345,7 @@ function focusMainWindow(): void {
 
 function installWindowCloseGuard(window: BrowserWindow): void {
   window.on('close', (event: Event) => {
-    if (
-      shutdownCoordinator.isComplete ||
-      ptyManager.activeRunCount === 0
-    ) {
+    if (shutdownCoordinator.isComplete) {
       return;
     }
 
@@ -298,13 +355,14 @@ function installWindowCloseGuard(window: BrowserWindow): void {
 }
 
 async function showShutdownConfirmation(): Promise<boolean> {
+  const activeRunCount = ptyManager.activeRunCount;
   const options = {
     type: 'warning' as const,
-    title: 'Stop the active terminal?',
-    message: 'A terminal process is still running.',
+    title: 'Stop active terminals?',
+    message: `${activeRunCount} terminal process${activeRunCount === 1 ? ' is' : 'es are'} still running.`,
     detail:
-      'WayTerminal will stop the complete process tree before exiting.',
-    buttons: ['Stop and exit', 'Cancel'],
+      'WayTerminal will stop every complete process tree before exiting.',
+    buttons: ['Stop all and exit', 'Cancel'],
     defaultId: 1,
     cancelId: 1,
     noLink: true
@@ -321,14 +379,19 @@ async function showShutdownConfirmation(): Promise<boolean> {
   return result.response === 0;
 }
 
-async function shutdownPtys(reason: string): Promise<void> {
+async function shutdownPtys(
+  trigger: ShutdownTrigger
+): Promise<void> {
   const startedAt = performance.now();
   if (sessionRuntime === null) {
     throw new Error(
       `Cannot shut down ${ptyManager.activeRunCount} PTY run(s): SessionRuntime is unavailable`
     );
   }
-  await sessionRuntime.shutdownAll(reason);
+  const report = await sessionRuntime.shutdownAll({
+    reason: 'app-shutdown',
+    gracefulDeadlineMs: SHUTDOWN_GRACEFUL_DEADLINE_MS
+  });
   consoleStructuredLogSink.write({
     timestamp: new Date().toISOString(),
     level: 'info',
@@ -337,20 +400,31 @@ async function shutdownPtys(reason: string): Promise<void> {
     runId: undefined,
     durationMs: performance.now() - startedAt,
     context: {
-      reason
+      trigger,
+      runCount: report.runs.length,
+      gracefulRunCount: report.runs.filter(
+        ({ outcome }) => outcome === 'graceful'
+      ).length,
+      forcedRunCount: report.runs.filter(
+        ({ outcome }) => outcome === 'forced'
+      ).length
     },
     error: undefined
   });
 }
 
 function reportShutdownFailure(
-  reason: string,
+  reason: ShutdownTrigger,
   cause: unknown
 ): void {
   const error =
     cause instanceof Error
       ? cause
       : new Error(`Non-error shutdown failure: ${String(cause)}`);
+  const processTreeFailures =
+    cause instanceof SessionRuntimeError
+      ? cause.processTreeFailures
+      : [];
   consoleStructuredLogSink.write({
     timestamp: new Date().toISOString(),
     level: 'error',
@@ -360,12 +434,59 @@ function reportShutdownFailure(
     durationMs: undefined,
     context: {
       reason,
-      activeRunCount: ptyManager.activeRunCount
+      shutdownState: shutdownCoordinator.state,
+      activeRunCount: ptyManager.activeRunCount,
+      failedRunIds: processTreeFailures
+        .map(({ runId }) => runId)
+        .join(','),
+      survivingPids: processTreeFailures
+        .flatMap(({ survivingPids }) => survivingPids)
+        .join(',')
     },
     error: serializeError(error)
   });
-  dialog.showErrorBox(
-    'WayTerminal could not stop the terminal',
-    `${error.message}\n\nThe application will remain open so the process can be inspected.`
-  );
+  void showShutdownFailureDialog(error);
+}
+
+async function showShutdownFailureDialog(
+  error: Error
+): Promise<void> {
+  try {
+    const options = {
+      type: 'error' as const,
+      title: 'WayTerminal could not shut down safely',
+      message: error.message,
+      detail:
+        'The application will remain open. Retry shutdown after inspecting the failure, or keep it open.',
+      buttons: ['Retry shutdown', 'Keep open'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true
+    };
+    const parent =
+      mainWindow !== null && !mainWindow.isDestroyed()
+        ? mainWindow
+        : null;
+    const result =
+      parent === null
+        ? await dialog.showMessageBox(options)
+        : await dialog.showMessageBox(parent, options);
+    if (
+      result.response === 0 &&
+      !shutdownCoordinator.isComplete
+    ) {
+      void shutdownCoordinator.request('retry');
+    }
+  } catch (cause) {
+    consoleStructuredLogSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'error',
+      component: 'app-lifecycle',
+      event: 'app.shutdown.failure_dialog.failed',
+      runId: undefined,
+      durationMs: undefined,
+      context: {},
+      error: serializeError(cause)
+    });
+  }
 }

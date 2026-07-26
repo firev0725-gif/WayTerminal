@@ -32,6 +32,10 @@ _Avoid_: Session、PTY Session
 Run 自身的执行生命周期状态，与其中运行的 Coding Agent 是否完成当前工作无关。
 _Avoid_: Agent Status、Session Status
 
+**Application Shutdown**:
+一次由 Main 统一拥有、可失败并可重试的应用退出生命周期；它先关闭 Run-start gate，对账所有 Workspace 的活跃 Run，事务化进入 `stopping`，在一个共享期限内并行优雅中断，再强制并验证完整 Windows 进程树，最后才撤销 IPC、关闭 SQLite 并调用 `app.quit()`。
+_Avoid_: Electron 直接退出、逐 Run 累加超时、只杀顶层 Shell、在 `will-quit` 中吞掉清理错误
+
 **Interrupted Run**:
 应用启动时发现没有可靠终态、且当前版本无法重新附着的旧 Run；只说明上次生命周期记录不完整，不等同于正常退出、失败或 Agent Turn 完成。
 _Avoid_: exited、failed、turn_finished、假造退出码

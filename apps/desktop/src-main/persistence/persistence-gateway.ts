@@ -1107,6 +1107,20 @@ export class PersistenceGateway {
     return this.requireRun(runId);
   }
 
+  markRunsStopping(
+    runs: ReadonlyArray<{
+      runId: string;
+      stopReason: string;
+    }>
+  ): TerminalRunRecordDto[] {
+    const apply = this.#db.transaction(() =>
+      runs.map(({ runId, stopReason }) =>
+        this.markRunStopping(runId, stopReason)
+      )
+    );
+    return apply();
+  }
+
   markRunTerminal(
     runId: string,
     input: {

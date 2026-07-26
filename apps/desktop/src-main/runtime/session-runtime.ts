@@ -1,7 +1,10 @@
 import type {
+  ProcessTreeFailure,
   PtyExitEvent,
   PtyManager,
-  PtyRun
+  PtyRun,
+  PtyRunShutdownReport,
+  PtyShutdownReport
 } from '../pty/pty-manager';
 import { PtyManagerError } from '../pty/pty-manager';
 import type { PersistenceGateway } from '../persistence/persistence-gateway';
@@ -41,22 +44,56 @@ type SessionPersistenceBoundary = Pick<
   | 'listAllSessionSummaries'
   | 'markRunRunning'
   | 'markRunStopping'
+  | 'markRunsStopping'
   | 'markRunTerminal'
 >;
 
 type SessionPtyBoundary = Pick<
   PtyManager,
-  'activeRunCount' | 'hasActiveRun' | 'listActiveRunIds' | 'start' | 'stop'
+  | 'activeRunCount'
+  | 'hasActiveRun'
+  | 'listActiveRunIds'
+  | 'shutdownAll'
+  | 'start'
+  | 'stop'
 >;
 
+export interface SessionShutdownRequest {
+  reason: 'app-shutdown';
+  gracefulDeadlineMs: number;
+}
+
+export interface RunShutdownReport {
+  reason: 'app-shutdown';
+  gracefulDeadlineMs: number;
+  runs: Array<{
+    runId: string;
+    sessionId: string;
+    rootPid: number;
+    outcome: 'graceful' | 'forced';
+    exitCode: number | null;
+    signal: number | null;
+    survivingPids: number[];
+  }>;
+}
+
 export class SessionRuntimeError extends Error {
+  readonly processTreeFailures: ProcessTreeFailure[];
+
   constructor(
     readonly code: string,
     message: string,
-    options?: ErrorOptions
+    options: ErrorOptions & {
+      processTreeFailures?: readonly ProcessTreeFailure[];
+    } = {}
   ) {
     super(message, options);
     this.name = 'SessionRuntimeError';
+    this.processTreeFailures =
+      options.processTreeFailures?.map((failure) => ({
+        ...failure,
+        survivingPids: [...failure.survivingPids]
+      })) ?? [];
   }
 }
 
@@ -65,6 +102,15 @@ export class SessionRuntime {
     string,
     SessionRuntimeError
   >();
+  readonly #pendingShutdownSessionIds = new Map<
+    string,
+    string
+  >();
+  readonly #pendingTerminalReports = new Map<
+    string,
+    PtyRunShutdownReport
+  >();
+  #acceptingRunStarts = true;
 
   constructor(
     private readonly persistence: SessionPersistenceBoundary,
@@ -80,6 +126,26 @@ export class SessionRuntime {
     sender: WebContentsBoundary;
   }): Promise<{ runId: string; pid: number; sessionId: string }> {
     const startedAt = performance.now();
+    if (!this.#acceptingRunStarts) {
+      const error = new SessionRuntimeError(
+        'APP_SHUTTING_DOWN',
+        `Cannot start Session ${input.sessionId}: application shutdown has begun`
+      );
+      this.logSink.write({
+        timestamp: new Date().toISOString(),
+        level: 'error',
+        component: 'session-runtime',
+        event: 'session.run.start.rejected',
+        runId: undefined,
+        durationMs: performance.now() - startedAt,
+        context: {
+          sessionId: input.sessionId,
+          reason: 'app-shutting-down'
+        },
+        error: serializeError(error)
+      });
+      throw error;
+    }
     let session: SessionDto | undefined;
     let workspace: WorkspaceDto | undefined;
     try {
@@ -684,23 +750,273 @@ export class SessionRuntime {
     });
   }
 
-  async shutdownAll(reason: string): Promise<void> {
+  async shutdownAll(
+    request: SessionShutdownRequest
+  ): Promise<RunShutdownReport> {
+    this.closeRunStartGate();
+    const recoveredPtyRuns =
+      this.#recoverPendingTerminalTransitions();
+    this.#assertActiveRunOwnershipReconciled();
     const ownedRuns = this.ownership.entries();
-    await Promise.all(
-      ownedRuns.map(
-        async ([, owner]) =>
-          await this.stopSession(
-            owner.sessionId,
-            owner.stopReason ?? reason
-          )
-      )
+    const sessionIdsByRunId = new Map(
+      this.#pendingShutdownSessionIds
     );
+    const stopReasonsByRunId = new Map<string, string>();
+    const stoppingTransitions: Array<{
+      runId: string;
+      stopReason: string;
+    }> = [];
+    for (const [runId, owner] of ownedRuns) {
+      const activeState = this.#findReconciledActiveRun(
+        owner.sessionId
+      );
+      if (activeState === null || activeState.run.id !== runId) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Shutdown snapshot Run ${runId} could not be reconciled for Session ${owner.sessionId}`
+        );
+      }
+      const { run } = activeState;
+      if (run.status === 'stopping') {
+        if (run.stopReason === null) {
+          throw new SessionRuntimeError(
+            'INTERNAL_ERROR',
+            `Run ${runId} is stopping without a stop reason`
+          );
+        }
+        stopReasonsByRunId.set(runId, run.stopReason);
+      } else {
+        stoppingTransitions.push({
+          runId,
+          stopReason: request.reason
+        });
+        stopReasonsByRunId.set(runId, request.reason);
+      }
+      sessionIdsByRunId.set(runId, owner.sessionId);
+    }
+    this.persistence.markRunsStopping(stoppingTransitions);
+    for (const [runId, owner] of ownedRuns) {
+      owner.stopReason = stopReasonsByRunId.get(runId) ?? null;
+      this.#pendingShutdownSessionIds.set(
+        runId,
+        owner.sessionId
+      );
+    }
+
+    let ptyReport: PtyShutdownReport;
+    try {
+      ptyReport = await this.ptyManager.shutdownAll(request);
+    } catch (cause) {
+      throw toSessionRuntimeError(cause, 'Application shutdown');
+    }
+    for (const runReport of ptyReport.runs) {
+      this.#pendingTerminalReports.set(
+        runReport.runId,
+        runReport
+      );
+    }
+
     if (this.ptyManager.activeRunCount !== 0) {
       throw new SessionRuntimeError(
         'INTERNAL_ERROR',
         `${this.ptyManager.activeRunCount} PTY run(s) remain after Session shutdown`
       );
     }
+
+    const allPtyRuns = [
+      ...recoveredPtyRuns,
+      ...ptyReport.runs
+    ];
+    const reportedRunIds = new Set(
+      allPtyRuns.map(({ runId }) => runId)
+    );
+    if (reportedRunIds.size !== allPtyRuns.length) {
+      throw new SessionRuntimeError(
+        'INTERNAL_ERROR',
+        'Shutdown report contains duplicate Run IDs'
+      );
+    }
+    if (allPtyRuns.length !== sessionIdsByRunId.size) {
+      throw new SessionRuntimeError(
+        'INTERNAL_ERROR',
+        `Shutdown report count mismatch: expected=${sessionIdsByRunId.size}, recovered=${recoveredPtyRuns.length}, PtyManager=${ptyReport.runs.length}`
+      );
+    }
+    for (const runId of sessionIdsByRunId.keys()) {
+      if (!reportedRunIds.has(runId)) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Shutdown report omitted Run ${runId}`
+        );
+      }
+    }
+
+    const runs = allPtyRuns.map((runReport) => {
+      const sessionId = sessionIdsByRunId.get(runReport.runId);
+      if (sessionId === undefined) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `PtyManager shutdown reported unknown Run ${runReport.runId}`
+        );
+      }
+      const exitTransitionError = this.#exitTransitionErrors.get(
+        runReport.runId
+      );
+      if (exitTransitionError !== undefined) {
+        throw exitTransitionError;
+      }
+      const persisted = this.persistence.getRun(runReport.runId);
+      if (
+        persisted === null ||
+        persisted.status === 'starting' ||
+        persisted.status === 'running' ||
+        persisted.status === 'stopping'
+      ) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Run ${runReport.runId} is not terminal after PTY shutdown`
+        );
+      }
+      if (runReport.survivingPids.length !== 0) {
+        throw new SessionRuntimeError(
+          'PROCESS_TREE_KILL_FAILED',
+          `Run ${runReport.runId} has surviving PIDs: ${runReport.survivingPids.join(', ')}`
+        );
+      }
+      return {
+        ...runReport,
+        sessionId
+      };
+    });
+    for (const { runId } of runs) {
+      this.#pendingShutdownSessionIds.delete(runId);
+      this.#pendingTerminalReports.delete(runId);
+      this.#exitTransitionErrors.delete(runId);
+    }
+
+    return {
+      reason: request.reason,
+      gracefulDeadlineMs: request.gracefulDeadlineMs,
+      runs
+    };
+  }
+
+  closeRunStartGate(): void {
+    if (!this.#acceptingRunStarts) {
+      return;
+    }
+    this.#acceptingRunStarts = false;
+    this.logSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'info',
+      component: 'session-runtime',
+      event: 'session.run.start_gate.closed',
+      runId: undefined,
+      durationMs: undefined,
+      context: {
+        activeRunCount: this.ptyManager.activeRunCount
+      },
+      error: undefined
+    });
+  }
+
+  #assertActiveRunOwnershipReconciled(): void {
+    const activeRuns = this.persistence.listAllActiveRuns();
+    const ownershipEntries = this.ownership.entries();
+    const ptyRunIds = this.ptyManager.listActiveRunIds();
+    if (
+      activeRuns.length !== ownershipEntries.length ||
+      activeRuns.length !== ptyRunIds.length ||
+      activeRuns.length !== this.ptyManager.activeRunCount
+    ) {
+      throw new SessionRuntimeError(
+        'INTERNAL_ERROR',
+        `Shutdown reconciliation count mismatch: persistence=${activeRuns.length}, ownership=${ownershipEntries.length}, PtyManager IDs=${ptyRunIds.length}, PtyManager count=${this.ptyManager.activeRunCount}`
+      );
+    }
+
+    const activeByRunId = new Map(
+      activeRuns.map((run) => [run.id, run])
+    );
+    const ownershipByRunId = new Map(ownershipEntries);
+    const ptyRunIdSet = new Set(ptyRunIds);
+    for (const run of activeRuns) {
+      const owner = ownershipByRunId.get(run.id);
+      if (owner === undefined) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Persisted active Run ${run.id} has no Main ownership during shutdown`
+        );
+      }
+      if (owner.sessionId !== run.sessionId) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Run ${run.id} shutdown ownership references Session ${owner.sessionId}, not ${run.sessionId}`
+        );
+      }
+      if (
+        this.ownership.getRunIdForSession(run.sessionId) !==
+        run.id
+      ) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Session ${run.sessionId} ownership index does not reference Run ${run.id} during shutdown`
+        );
+      }
+      if (!ptyRunIdSet.has(run.id)) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Persisted active Run ${run.id} has no PtyManager process during shutdown`
+        );
+      }
+    }
+    for (const [runId, owner] of ownershipEntries) {
+      const run = activeByRunId.get(runId);
+      if (run === undefined) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Owned Run ${runId} for Session ${owner.sessionId} has no active persistence row during shutdown`
+        );
+      }
+    }
+    for (const runId of ptyRunIds) {
+      if (
+        !activeByRunId.has(runId) ||
+        !ownershipByRunId.has(runId)
+      ) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `PtyManager Run ${runId} is not reconciled with persistence and ownership during shutdown`
+        );
+      }
+    }
+  }
+
+  #recoverPendingTerminalTransitions(): PtyRunShutdownReport[] {
+    const pending = [...this.#pendingTerminalReports.values()];
+    for (const runReport of pending) {
+      const run = this.persistence.getRun(runReport.runId);
+      if (run === null) {
+        throw new SessionRuntimeError(
+          'INTERNAL_ERROR',
+          `Pending terminal report references unknown Run ${runReport.runId}`
+        );
+      }
+      if (
+        run.status === 'starting' ||
+        run.status === 'running' ||
+        run.status === 'stopping'
+      ) {
+        this.persistence.markRunTerminal(run.id, {
+          status: 'exited',
+          exitCode: runReport.exitCode,
+          signal: runReport.signal,
+          stopReason: run.stopReason ?? 'app-shutdown'
+        });
+      }
+      this.#exitTransitionErrors.delete(runReport.runId);
+    }
+    return pending;
   }
 
   #findReconciledActiveRun(
@@ -849,7 +1165,10 @@ function toSessionRuntimeError(
     return new SessionRuntimeError(cause.code, cause.message, { cause });
   }
   if (cause instanceof PtyManagerError) {
-    return new SessionRuntimeError(cause.code, cause.message, { cause });
+    return new SessionRuntimeError(cause.code, cause.message, {
+      cause,
+      processTreeFailures: cause.processTreeFailures
+    });
   }
   return new SessionRuntimeError(
     'INTERNAL_ERROR',

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
-import { spawn, type IPty } from 'node-pty';
+import { spawn } from 'node-pty';
 
 import {
   consoleStructuredLogSink,
@@ -12,6 +12,26 @@ import {
 
 const execFileAsync = promisify(execFile);
 const PROCESS_EXIT_TIMEOUT_MS = 5_000;
+const PROCESS_TREE_INSPECTION_TIMEOUT_MS = 5_000;
+const WINDOWS_PROCESS_TREE_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+$rootProcessId = [int]$env:WAYTERMINAL_PROCESS_TREE_ROOT_PID
+$processRows = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId)
+$pending = [System.Collections.Generic.Queue[int]]::new()
+$known = [System.Collections.Generic.HashSet[int]]::new()
+$pending.Enqueue($rootProcessId)
+while ($pending.Count -gt 0) {
+  $currentProcessId = $pending.Dequeue()
+  if ($known.Add($currentProcessId)) {
+    foreach ($processRow in $processRows) {
+      if ([int]$processRow.ParentProcessId -eq $currentProcessId) {
+        $pending.Enqueue([int]$processRow.ProcessId)
+      }
+    }
+  }
+}
+[Console]::Out.Write((@($known) | Sort-Object | ConvertTo-Json -Compress))
+`;
 
 export interface StartPtyRequest {
   /** Optional stable id so persistence Run rows share the PTY id. */
@@ -37,6 +57,61 @@ export interface PtyExitEvent {
   signal: number | undefined;
 }
 
+export interface PtyShutdownRequest {
+  reason: string;
+  gracefulDeadlineMs: number;
+}
+
+export interface PtyRunShutdownReport {
+  runId: string;
+  rootPid: number;
+  outcome: 'graceful' | 'forced';
+  exitCode: number | null;
+  signal: number | null;
+  survivingPids: number[];
+}
+
+export interface PtyShutdownReport {
+  reason: string;
+  gracefulDeadlineMs: number;
+  runs: PtyRunShutdownReport[];
+}
+
+export interface PtyProcessBoundary {
+  readonly pid: number;
+  onData(
+    listener: (data: string) => void
+  ): { dispose(): void };
+  onExit(
+    listener: (event: {
+      exitCode: number;
+      signal?: number;
+    }) => void
+  ): { dispose(): void };
+  write(data: string): void;
+  resize(cols: number, rows: number): void;
+  kill(signal?: string): void;
+}
+
+export interface ProcessTreeAdapter {
+  capture(rootPid: number): Promise<number[]>;
+  forceTerminate(rootPid: number): Promise<void>;
+  findAlive(pids: readonly number[]): Promise<number[]>;
+}
+
+export interface ShutdownDeadline {
+  create(durationMs: number): {
+    elapsed: Promise<void>;
+    cancel(): void;
+  };
+}
+
+export interface PtyManagerDependencies {
+  spawnPty(request: StartPtyRequest): PtyProcessBoundary;
+  processTrees: ProcessTreeAdapter;
+  deadline: ShutdownDeadline;
+}
+
 export type PtyManagerErrorCode =
   | 'INVALID_DIMENSIONS'
   | 'PROCESS_TREE_KILL_FAILED'
@@ -46,14 +121,31 @@ export type PtyManagerErrorCode =
   | 'PTY_WRITE_FAILED'
   | 'UNKNOWN_RUN';
 
+export interface ProcessTreeFailure {
+  runId: string;
+  rootPid: number;
+  survivingPids: number[];
+}
+
+interface PtyManagerErrorOptions extends ErrorOptions {
+  processTreeFailures?: readonly ProcessTreeFailure[];
+}
+
 export class PtyManagerError extends Error {
+  readonly processTreeFailures: ProcessTreeFailure[];
+
   constructor(
     readonly code: PtyManagerErrorCode,
     message: string,
-    options?: ErrorOptions
+    options: PtyManagerErrorOptions = {}
   ) {
     super(message, options);
     this.name = 'PtyManagerError';
+    this.processTreeFailures =
+      options.processTreeFailures?.map((failure) => ({
+        ...failure,
+        survivingPids: [...failure.survivingPids]
+      })) ?? [];
   }
 }
 
@@ -66,21 +158,43 @@ export interface StartPtyListeners {
 }
 
 interface ActivePty {
-  process: IPty;
+  process: PtyProcessBoundary;
   dataListeners: Set<DataListener>;
   exitListeners: Set<ExitListener>;
   exitPromise: Promise<void>;
   resolveExit: () => void;
   startedAt: number;
   exited: boolean;
+  exitEvent: PtyExitEvent | undefined;
+}
+
+interface PendingProcessTreeCleanup {
+  runId: string;
+  rootPid: number;
+  knownPids: number[];
+  survivingPids: number[];
+  activePty: ActivePty;
 }
 
 export class PtyManager {
   readonly #activePtys = new Map<string, ActivePty>();
+  readonly #pendingProcessTrees = new Map<
+    string,
+    PendingProcessTreeCleanup
+  >();
+  readonly #spawnPty: PtyManagerDependencies['spawnPty'];
+  readonly #processTrees: ProcessTreeAdapter;
+  readonly #deadline: ShutdownDeadline;
 
   constructor(
-    private readonly logSink: StructuredLogSink = consoleStructuredLogSink
-  ) {}
+    private readonly logSink: StructuredLogSink = consoleStructuredLogSink,
+    dependencies: Partial<PtyManagerDependencies> = {}
+  ) {
+    this.#spawnPty = dependencies.spawnPty ?? spawnPty;
+    this.#processTrees =
+      dependencies.processTrees ?? systemProcessTrees;
+    this.#deadline = dependencies.deadline ?? systemDeadline;
+  }
 
   get activeRunCount(): number {
     return this.#activePtys.size;
@@ -129,15 +243,9 @@ export class PtyManager {
     const exitPromise = new Promise<void>((resolve) => {
       resolveExit = resolve;
     });
-    let process: IPty;
+    let process: PtyProcessBoundary;
     try {
-      process = spawn(request.executable, request.args, {
-        name: 'xterm-256color',
-        cwd: request.cwd,
-        cols: request.cols,
-        rows: request.rows,
-        env: mergeProcessEnv(request.env)
-      });
+      process = this.#spawnPty(request);
     } catch (cause) {
       const error = new PtyManagerError(
         'PTY_SPAWN_FAILED',
@@ -169,7 +277,8 @@ export class PtyManager {
       exitPromise,
       resolveExit,
       startedAt,
-      exited: false
+      exited: false,
+      exitEvent: undefined
     };
 
     this.#activePtys.set(id, activePty);
@@ -199,6 +308,7 @@ export class PtyManager {
         exitCode,
         signal
       };
+      activePty.exitEvent = event;
       this.logSink.write({
         timestamp: new Date().toISOString(),
         level: 'info',
@@ -362,9 +472,331 @@ export class PtyManager {
     };
   }
 
-  async shutdownAll(reason: string): Promise<void> {
-    const runIds = [...this.#activePtys.keys()];
-    await Promise.all(runIds.map((runId) => this.stop(runId, reason)));
+  async shutdownAll(
+    request: PtyShutdownRequest
+  ): Promise<PtyShutdownReport> {
+    const retriedRuns =
+      this.#pendingProcessTrees.size === 0
+        ? []
+        : await this.#retryPendingProcessTreeCleanup(request);
+    const runs = [...this.#activePtys.entries()].map(
+      ([runId, activePty]) => ({
+        runId,
+        rootPid: activePty.process.pid,
+        activePty
+      })
+    );
+    if (runs.length === 0) {
+      return {
+        ...request,
+        runs: retriedRuns
+      };
+    }
+
+    const knownPidsByRunId = new Map<string, number[]>();
+    await Promise.all(
+      runs.map(async ({ runId, rootPid }) => {
+        knownPidsByRunId.set(runId, [
+          ...new Set([
+            rootPid,
+            ...(await this.#processTrees.capture(rootPid))
+          ])
+        ]);
+      })
+    );
+
+    const deadline = this.#deadline.create(
+      request.gracefulDeadlineMs
+    );
+    try {
+      for (const { runId, rootPid, activePty } of runs) {
+        try {
+          activePty.process.write('\u0003');
+          this.logSink.write({
+            timestamp: new Date().toISOString(),
+            level: 'info',
+            component: 'pty-manager',
+            event: 'pty.shutdown.graceful_interrupt.sent',
+            runId,
+            durationMs: undefined,
+            context: {
+              reason: request.reason,
+              rootPid,
+              gracefulDeadlineMs: request.gracefulDeadlineMs
+            },
+            error: undefined
+          });
+        } catch (cause) {
+          this.logSink.write({
+            timestamp: new Date().toISOString(),
+            level: 'error',
+            component: 'pty-manager',
+            event: 'pty.shutdown.graceful_interrupt.failed',
+            runId,
+            durationMs: undefined,
+            context: {
+              reason: request.reason,
+              rootPid,
+              gracefulDeadlineMs: request.gracefulDeadlineMs
+            },
+            error: serializeError(cause)
+          });
+        }
+      }
+      await Promise.race([
+        Promise.all(runs.map(({ activePty }) => activePty.exitPromise)),
+        deadline.elapsed
+      ]);
+    } finally {
+      deadline.cancel();
+    }
+
+    const aliveAfterGraceByRunId = new Map<string, number[]>();
+    await Promise.all(
+      runs.map(async ({ runId }) => {
+        const knownPids = knownPidsByRunId.get(runId);
+        if (knownPids === undefined) {
+          throw new PtyManagerError(
+            'PROCESS_TREE_KILL_FAILED',
+            `Run ${runId} has no process-tree snapshot`
+          );
+        }
+        aliveAfterGraceByRunId.set(
+          runId,
+          await this.#processTrees.findAlive(knownPids)
+        );
+      })
+    );
+    const forcedRuns = runs.filter(
+      ({ runId }) =>
+        (aliveAfterGraceByRunId.get(runId)?.length ?? 0) !== 0
+    );
+    const forcedRunIds = new Set(
+      forcedRuns.map(({ runId }) => runId)
+    );
+    if (forcedRuns.length !== 0) {
+      await Promise.all(
+        forcedRuns.map(async ({ runId, rootPid }) => {
+          const alivePids =
+            aliveAfterGraceByRunId.get(runId) ?? [];
+          const forceTargets = alivePids.includes(rootPid)
+            ? [rootPid]
+            : alivePids;
+          const recaptured = (
+            await Promise.all(
+              forceTargets.map(async (pid) =>
+                await this.#processTrees.capture(pid)
+              )
+            )
+          ).flat();
+          const knownPids = [
+            ...new Set([
+              ...(knownPidsByRunId.get(runId) ?? [rootPid]),
+              ...alivePids,
+              ...recaptured
+            ])
+          ];
+          knownPidsByRunId.set(runId, knownPids);
+          this.logSink.write({
+            timestamp: new Date().toISOString(),
+            level: 'info',
+            component: 'pty-manager',
+            event: 'pty.shutdown.force_tree.started',
+            runId,
+            durationMs: undefined,
+            context: {
+              reason: request.reason,
+              rootPid,
+              targetPids: forceTargets.join(','),
+              knownPids: knownPids.join(',')
+            },
+            error: undefined
+          });
+          await Promise.all(
+            forceTargets.map(async (pid) =>
+              await this.#processTrees.forceTerminate(pid)
+            )
+          );
+        })
+      );
+    }
+
+    const rootsAwaitingExit = runs.filter(
+      ({ activePty }) => !activePty.exited
+    );
+    if (rootsAwaitingExit.length !== 0) {
+      await withTimeout(
+        Promise.all(
+          rootsAwaitingExit.map(
+            ({ activePty }) => activePty.exitPromise
+          )
+        ),
+        PROCESS_EXIT_TIMEOUT_MS,
+        () =>
+          new PtyManagerError(
+            'PROCESS_EXIT_TIMEOUT',
+            `${rootsAwaitingExit.length} PTY run(s) did not report exit within ${PROCESS_EXIT_TIMEOUT_MS}ms after batch shutdown`
+          )
+      );
+    }
+
+    const survivingPidsByRunId = new Map<string, number[]>();
+    await Promise.all(
+      forcedRuns.map(async ({ runId }) => {
+        const knownPids = knownPidsByRunId.get(runId);
+        if (knownPids === undefined) {
+          throw new PtyManagerError(
+            'PROCESS_TREE_KILL_FAILED',
+            `Run ${runId} has no captured process tree after forced shutdown`
+          );
+        }
+        survivingPidsByRunId.set(
+          runId,
+          await this.#processTrees.findAlive(knownPids)
+        );
+      })
+    );
+
+    const processTreeFailures = forcedRuns.flatMap(
+      ({ runId, rootPid }) => {
+        const survivingPids =
+          survivingPidsByRunId.get(runId) ?? [];
+        return survivingPids.length === 0
+          ? []
+          : [
+              {
+                runId,
+                rootPid,
+                survivingPids
+              }
+            ];
+      }
+    );
+    if (processTreeFailures.length !== 0) {
+      for (const failure of processTreeFailures) {
+        const run = forcedRuns.find(
+          ({ runId }) => runId === failure.runId
+        );
+        const knownPids = knownPidsByRunId.get(failure.runId);
+        if (run === undefined || knownPids === undefined) {
+          throw new PtyManagerError(
+            'PROCESS_TREE_KILL_FAILED',
+            `Cannot retain process-tree cleanup state for Run ${failure.runId}`
+          );
+        }
+        this.#pendingProcessTrees.set(failure.runId, {
+          runId: failure.runId,
+          rootPid: failure.rootPid,
+          knownPids,
+          survivingPids: failure.survivingPids,
+          activePty: run.activePty
+        });
+      }
+      throw new PtyManagerError(
+        'PROCESS_TREE_KILL_FAILED',
+        `Process tree shutdown left surviving PIDs: ${processTreeFailures.flatMap(({ survivingPids }) => survivingPids).join(', ')}`,
+        { processTreeFailures }
+      );
+    }
+
+    return {
+      ...request,
+      runs: [
+        ...retriedRuns,
+        ...runs.map(({ runId, rootPid, activePty }) => ({
+          runId,
+          rootPid,
+          outcome: forcedRunIds.has(runId)
+            ? ('forced' as const)
+            : ('graceful' as const),
+          exitCode: activePty.exitEvent?.exitCode ?? null,
+          signal: activePty.exitEvent?.signal ?? null,
+          survivingPids:
+            survivingPidsByRunId.get(runId) ?? []
+        }))
+      ]
+    };
+  }
+
+  async #retryPendingProcessTreeCleanup(
+    request: PtyShutdownRequest
+  ): Promise<PtyRunShutdownReport[]> {
+    const pending = [...this.#pendingProcessTrees.values()];
+    if (pending.length === 0) {
+      return [];
+    }
+
+    await Promise.all(
+      pending.map(async (cleanup) => {
+        const recaptured = (
+          await Promise.all(
+            cleanup.survivingPids.map(async (pid) =>
+              await this.#processTrees.capture(pid)
+            )
+          )
+        ).flat();
+        cleanup.knownPids = [
+          ...new Set([
+            ...cleanup.knownPids,
+            ...cleanup.survivingPids,
+            ...recaptured
+          ])
+        ];
+        this.logSink.write({
+          timestamp: new Date().toISOString(),
+          level: 'info',
+          component: 'pty-manager',
+          event: 'pty.shutdown.force_tree.retry_started',
+          runId: cleanup.runId,
+          durationMs: undefined,
+          context: {
+            reason: request.reason,
+            rootPid: cleanup.rootPid,
+            targetPids: cleanup.survivingPids.join(','),
+            knownPids: cleanup.knownPids.join(',')
+          },
+          error: undefined
+        });
+        await Promise.all(
+          cleanup.survivingPids.map(async (pid) =>
+            await this.#processTrees.forceTerminate(pid)
+          )
+        );
+        cleanup.survivingPids =
+          await this.#processTrees.findAlive(cleanup.knownPids);
+      })
+    );
+
+    const failures = pending.flatMap((cleanup) =>
+      cleanup.survivingPids.length === 0
+        ? []
+        : [
+            {
+              runId: cleanup.runId,
+              rootPid: cleanup.rootPid,
+              survivingPids: cleanup.survivingPids
+            }
+          ]
+    );
+    if (failures.length !== 0) {
+      throw new PtyManagerError(
+        'PROCESS_TREE_KILL_FAILED',
+        `Process tree retry left surviving PIDs: ${failures.flatMap(({ survivingPids }) => survivingPids).join(', ')}`,
+        { processTreeFailures: failures }
+      );
+    }
+
+    for (const cleanup of pending) {
+      this.#pendingProcessTrees.delete(cleanup.runId);
+    }
+    return pending.map((cleanup) => ({
+      runId: cleanup.runId,
+      rootPid: cleanup.rootPid,
+      outcome: 'forced',
+      exitCode: cleanup.activePty.exitEvent?.exitCode ?? null,
+      signal: cleanup.activePty.exitEvent?.signal ?? null,
+      survivingPids: []
+    }));
   }
 
   async stop(runId: string, reason: string): Promise<void> {
@@ -480,6 +912,132 @@ export class PtyManager {
       error: serializeError(error)
     });
   }
+}
+
+const systemDeadline: ShutdownDeadline = {
+  create(durationMs) {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const elapsed = new Promise<void>((resolve) => {
+      timeout = setTimeout(resolve, durationMs);
+    });
+    return {
+      elapsed,
+      cancel() {
+        if (timeout !== undefined) {
+          clearTimeout(timeout);
+          timeout = undefined;
+        }
+      }
+    };
+  }
+};
+
+const systemProcessTrees: ProcessTreeAdapter = {
+  async capture(rootPid) {
+    if (globalThis.process.platform !== 'win32') {
+      return [rootPid];
+    }
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        [
+          '-NoLogo',
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          WINDOWS_PROCESS_TREE_SCRIPT
+        ],
+        {
+          windowsHide: true,
+          timeout: PROCESS_TREE_INSPECTION_TIMEOUT_MS,
+          maxBuffer: 4 * 1024 * 1024,
+          encoding: 'utf8',
+          env: {
+            ...globalThis.process.env,
+            WAYTERMINAL_PROCESS_TREE_ROOT_PID: String(rootPid)
+          }
+        }
+      );
+      return parseProcessTreePids(stdout, rootPid);
+    } catch (cause) {
+      throw new PtyManagerError(
+        'PROCESS_TREE_KILL_FAILED',
+        `Failed to inspect process tree rooted at PID ${rootPid}: ${describeError(cause)}`,
+        { cause }
+      );
+    }
+  },
+  async forceTerminate(rootPid) {
+    if (globalThis.process.platform === 'win32') {
+      try {
+        await execFileAsync(
+          'taskkill.exe',
+          ['/PID', String(rootPid), '/T', '/F'],
+          { windowsHide: true }
+        );
+      } catch (cause) {
+        if (isProcessAlive(rootPid)) {
+          throw new PtyManagerError(
+            'PROCESS_TREE_KILL_FAILED',
+            `Failed to terminate process tree rooted at PID ${rootPid}: ${describeError(cause)}`,
+            { cause }
+          );
+        }
+      }
+      return;
+    }
+    globalThis.process.kill(rootPid);
+  },
+  async findAlive(pids) {
+    return pids.filter((pid) => isProcessAlive(pid));
+  }
+};
+
+function spawnPty(request: StartPtyRequest): PtyProcessBoundary {
+  return spawn(request.executable, request.args, {
+    name: 'xterm-256color',
+    cwd: request.cwd,
+    cols: request.cols,
+    rows: request.rows,
+    env: mergeProcessEnv(request.env)
+  });
+}
+
+function parseProcessTreePids(
+  output: string,
+  rootPid: number
+): number[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(output.trim());
+  } catch (cause) {
+    throw new PtyManagerError(
+      'PROCESS_TREE_KILL_FAILED',
+      `Process-tree inspection returned invalid JSON for root PID ${rootPid}`,
+      { cause }
+    );
+  }
+  const values = Array.isArray(parsed) ? parsed : [parsed];
+  const pids = values.map((value) => {
+    if (
+      typeof value !== 'number' ||
+      !Number.isInteger(value) ||
+      value < 1
+    ) {
+      throw new PtyManagerError(
+        'PROCESS_TREE_KILL_FAILED',
+        `Process-tree inspection returned invalid PID ${JSON.stringify(value)} for root PID ${rootPid}`
+      );
+    }
+    return value;
+  });
+  if (!pids.includes(rootPid)) {
+    throw new PtyManagerError(
+      'PROCESS_TREE_KILL_FAILED',
+      `Process-tree inspection omitted root PID ${rootPid}`
+    );
+  }
+  return [...new Set(pids)];
 }
 
 function validateDimensions(cols: number, rows: number): void {

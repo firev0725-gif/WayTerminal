@@ -20,7 +20,10 @@ const managers: PtyManager[] = [];
 afterEach(async () => {
   await Promise.all(
     managers.splice(0).map(async (manager) => {
-      await manager.shutdownAll('test-cleanup');
+      await manager.shutdownAll({
+        reason: 'test-cleanup',
+        gracefulDeadlineMs: 0
+      });
     })
   );
 });
