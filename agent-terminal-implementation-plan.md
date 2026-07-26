@@ -4,7 +4,7 @@
 >
 > 执行模型从 [`docs/implementation/execution-roadmap.md`](docs/implementation/execution-roadmap.md) 开始；本文保存完整设计依据。
 
-实施状态（2026-07-26）：WP0–WP4.5 已完成、验证并合入 `main`；验收证据见 [`wp45-validation.md`](docs/implementation/wp45-validation.md)。`feat/preview-packaging` 已提前建立可日用的 Windows x64 Preview Distribution、开发/打包数据隔离和真实安装验收，证据见 [`preview-packaging-validation.md`](docs/implementation/preview-packaging-validation.md)，但不等于完成最终 WP11。WP5 是下一 Work Package，尚未开始。IDEA 风格 Git 工作台是可选后续，不阻塞 V1。
+实施状态（2026-07-26）：WP0–WP4.5、Windows x64 Preview Distribution 与主题系统已完成、验证并合入本地 `main`；验收证据见 [`wp45-validation.md`](docs/implementation/wp45-validation.md) 和 [`preview-packaging-validation.md`](docs/implementation/preview-packaging-validation.md)，Preview 门禁不等于完成最终 WP11。WP5 已在 `feat/wp5-interaction-state` 完成设计，见 [`2026-07-26-wp5-interaction-state-design.md`](docs/design/2026-07-26-wp5-interaction-state-design.md)；实现测试等待文档所列 TDD 接缝的明确确认。IDEA 风格 Git 工作台是可选后续，不阻塞 V1。
 
 ---
 

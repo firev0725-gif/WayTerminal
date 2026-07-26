@@ -1,6 +1,6 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0–WP4.5、Preview Distribution 与主题系统已完成、验证并合入本地 `main`；WP5 尚未开始
+状态：WP0–WP4.5、Preview Distribution 与主题系统已完成、验证并合入本地 `main`；WP5 设计已完成，等待 TDD 接缝确认，实现尚未开始
 更新日期：2026-07-26
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
@@ -15,6 +15,7 @@
 - WP4 已完成、review hardening 并验证；证据见 `docs/implementation/wp4-validation.md`（分支 `feat/wp4-split-layout`）
 - WP4.5 Multi-Workspace 已合入 `main` 并完成自动化与隔离真实 Electron 双 Workspace 验收；证据见 `docs/implementation/wp45-validation.md`，设计见 `docs/design/2026-07-25-wp45-multi-workspace-design.md`，决策见 ADR-0010
 - `feat/preview-packaging` 完成的 Windows x64 Preview Distribution 与 light/dark 主题系统已在 `a40606b` 合入本地 `main`：隔离数据 Profile、单实例、官方原生预构建校验、ASAR、`win-unpacked`、NSIS 安装器、事务化原生/Renderer 主题同步，以及可机器检索的清理和产物锁失败；证据见 `docs/implementation/preview-packaging-validation.md`，决策见 ADR-0011。它不关闭 WP11
+- `feat/wp5-interaction-state` 已从本地 `main` 创建；设计见 `docs/design/2026-07-26-wp5-interaction-state-design.md`。在用户确认文档列出的 TDD 接缝前不得写实现测试
 - `apps/desktop` 已包含持久 Workspace / Session / Run、Session-owned PTY 生命周期与 OTTY 三栏 UI；文件侧栏仍是无 filesystem provider 的本地脚手架
 - 当前没有 `.codegraph`
 - 已建立 pnpm workspace、锁文件、Electron/Vue/TypeScript 构建和测试入口
@@ -336,6 +337,10 @@ pnpm build
 该门禁不包含代码签名、自动更新、正式发布兼容承诺和尚不存在的 Grok observer plugin 资源；这些仍属于 WP11。
 
 ## 11. Work Package 5：交互状态层
+
+设计：[`2026-07-26-wp5-interaction-state-design.md`](../design/2026-07-26-wp5-interaction-state-design.md)
+
+状态：设计完成，等待 TDD 接缝确认；实现尚未开始。
 
 范围：
 
