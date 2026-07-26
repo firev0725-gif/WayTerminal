@@ -1,11 +1,18 @@
 {
   "name": "@wayterminal/desktop",
-  "version": "0.0.0",
+  "productName": "WayTerminal",
+  "version": "0.1.0-preview.1",
+  "description": "A local desktop terminal for running and managing coding agents.",
+  "author": "WayTerminal contributors",
+  "homepage": "https://github.com/firev0725-gif/WayTerminal",
   "private": true,
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
+    "package:dir": "pnpm run verify:native-prebuilds && pnpm run build && electron-builder --dir --win --x64",
+    "package:win": "pnpm run verify:native-prebuilds && pnpm run build && electron-builder --win nsis --x64",
+    "verify:native-prebuilds": "node scripts/verify-native-prebuilds.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && vue-tsc --noEmit -p tsconfig.web.json"
   },
   "dependencies": {
@@ -21,6 +28,7 @@
     "@types/better-sqlite3": "^7.6.13",
     "@vitejs/plugin-vue": "6.0.8",
     "electron": "43.2.0",
+    "electron-builder": "26.15.3",
     "electron-vite": "5.0.0",
     "vite": "7.3.6",
     "vue-tsc": "3.3.8"

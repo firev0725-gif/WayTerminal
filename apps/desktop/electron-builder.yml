@@ -1,0 +1,41 @@
+appId: com.wayterminal.desktop
+productName: WayTerminal
+copyright: Copyright © 2026 WayTerminal contributors
+
+directories:
+  output: ../../release/preview
+
+files:
+  - out/**/*
+  - package.json
+
+asar: true
+asarUnpack:
+  - node_modules/better-sqlite3/**/*
+  - node_modules/node-pty/**/*
+
+# Both native runtime dependencies publish their own win32-x64 N-API
+# prebuilds. A preflight script fails packaging if those vendor artifacts are
+# absent; copying a local build/Release directory is never used as a fallback.
+npmRebuild: false
+
+win:
+  executableName: WayTerminal
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: WayTerminal-${version}-${arch}-setup.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  deleteAppDataOnUninstall: false
+  runAfterFinish: false
+  shortcutName: WayTerminal
+  uninstallDisplayName: WayTerminal Preview ${version}
+
+publish: null

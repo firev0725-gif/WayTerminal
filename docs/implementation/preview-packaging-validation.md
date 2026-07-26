@@ -1,0 +1,194 @@
+# Preview Packaging Validation
+
+Date: 2026-07-26  
+Branch: `feat/preview-packaging`  
+Architecture: ADR-0011
+
+## Scope
+
+This gate makes the current WayTerminal product slice independently
+installable for personal Preview use without allowing later source
+development to mutate its database.
+
+Delivered:
+
+- `WayTerminal` version `0.1.0-preview.1`
+- stable `appId=com.wayterminal.desktop`
+- Windows x64 `win-unpacked` and assisted NSIS artifacts
+- packaged Preview profile at `%APPDATA%\WayTerminal`
+- source development profile at `%APPDATA%\WayTerminal Dev`
+- explicit `--user-data-dir` precedence for isolated validation
+- one Main instance per exact data profile
+- product icon derived from the repository's Phosphor
+  `TerminalWindow` icon
+- ASAR packaging with `better-sqlite3` and `node-pty` unpacked
+- deterministic vendor `win32-x64` native-prebuild preflight
+- disposable silent install, real installed-app execution, and uninstall
+
+This gate does not add code signing or automatic updates and does not close
+WP11.
+
+## Toolchain
+
+- Node.js: repository requirement `>=24`
+- pnpm: `11.10.0`
+- Electron: `43.2.0`
+- Electron Vite: `5.0.0`
+- Electron Builder: `26.15.3`
+- better-sqlite3: `13.0.1`
+- node-pty: `1.1.0`
+- build host reported by Electron Builder: Windows `10.0.26200`, x64
+
+## Native dependency decision
+
+Electron Builder's default `@electron/rebuild` path initially failed
+explicitly because the machine has no Visual Studio C++ Build Tools:
+
+```text
+Error: Could not find any Visual Studio installation to use
+node-gyp failed to rebuild ... better-sqlite3
+```
+
+Inspection showed that both locked runtime dependencies publish official
+N-API artifacts in their npm packages:
+
+- `better-sqlite3/prebuilds/win32-x64.node`
+- `node-pty/prebuilds/win32-x64/conpty.node`
+- `node-pty/prebuilds/win32-x64/conpty_console_list.node`
+- `node-pty/prebuilds/win32-x64/pty.node`
+
+Packaging therefore disables forced source rebuild and runs
+`verify-native-prebuilds.mjs` first. Missing vendor artifacts fail the build.
+The two dependency trees are explicitly unpacked from ASAR. No local
+`build/Release` file or development binary is copied into the package.
+
+## Automated gates
+
+Commands:
+
+```text
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm package:dir
+pnpm package:win
+```
+
+Results:
+
+- lint — pass
+- typecheck — pass
+- tests — 148/148, 21 files
+- Electron Vite production build — pass
+- vendor native prebuild verification — 4/4
+- Windows x64 `win-unpacked` — pass
+- Windows x64 assisted NSIS installer — pass
+
+The packaging contract tests lock version alignment, target architecture,
+artifact naming, ASAR/native handling, uninstall data retention, and the
+Phosphor product icon.
+
+## Real packaged Electron matrix
+
+`validate-preview-package.mjs` launches the generated
+`win-unpacked\WayTerminal.exe` with a disposable explicit user-data
+directory and drives the production Renderer and Preload through local CDP.
+
+Checks — 13/13 pass:
+
+1. second process exits while the primary instance remains live
+2. fresh database creates no Workspace, Run, or PTY
+3. create two independent Workspaces
+4. reject an equivalent duplicate Root
+5. primary action affordances remain visible and clickable
+6. Ctrl+V and Shift+Insert each deliver clipboard text to the PTY exactly once
+7. new and restarted Session use the exact Workspace Root
+8. Session lists and layouts remain independent
+9. rename preserves owned state and live Run identity
+10. switching Workspaces preserves both exact Runs and PIDs
+11. Renderer reload reattaches both Workspaces' live Runs
+12. application restart restores metadata only
+13. unavailable Root remains visible and fails mutations explicitly
+
+The clipboard regression writes unique Unicode text to the real system
+clipboard, focuses xterm's helper textarea, dispatches each supported paste
+shortcut independently, and asserts that the owning Run's PTY echoes the text
+exactly once. It exercises the production Chromium, xterm, Preload, IPC, and
+PTY path rather than a source-text or shallow key-handler seam.
+
+Final report:
+
+```text
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-package-validation-20260726120032\report.json
+```
+
+## Disposable install and uninstall
+
+`validate-preview-installer.mjs`:
+
+1. installs the NSIS artifact silently for the current user into a new
+   directory under `%TEMP%`;
+2. runs the same 13-check packaged Electron matrix against the installed
+   `WayTerminal.exe`;
+3. verifies that no process at the exact installed executable path remains;
+4. silently uninstalls it and verifies the installed executable is removed.
+
+The refreshed installer validation passed all three outer checks against the
+refreshed artifact; the outer report records the matching SHA-256
+`cb75f4b4aa892a9d5fc75c77307beec8dd1b4b55128bbe8e75789877b3d765f0`. The
+installed application passed the same 13-check Electron matrix, including the
+exact-once Ctrl+V and Shift+Insert clipboard paste regression. The validation
+process sets the Windows clipboard directly instead of depending on a
+background Renderer receiving Clipboard API permission, and the final
+install/run/uninstall gate passed three consecutive times after this
+hardening:
+
+```text
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installed-validation-20260726123712\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installer-validation-kWLQyg\report.json
+```
+
+The earlier reports below belong to the pre-fix artifact and its 12-check
+matrix; they are retained only as historical paths and are not evidence for
+the refreshed installer:
+
+```text
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installed-validation-20260726112954\report.json
+C:\Users\Admin\AppData\Local\Temp\wayterminal-preview-installer-validation-zqXFSs\report.json
+```
+
+## Artifact
+
+```text
+D:\Work\WayTerminal\release\preview\WayTerminal-0.1.0-preview.1-x64-setup.exe
+size: 116901269 bytes (111.49 MiB)
+SHA-256: CB75F4B4AA892A9D5FC75C77307BEEC8DD1B4B55128BBE8E75789877B3D765F0
+Authenticode: NotSigned
+```
+
+The unsigned status is accepted only for personal Preview use. Windows may
+show a SmartScreen warning.
+
+## Data safety
+
+All recorded Electron matrices used fresh `--user-data-dir` directories.
+They did not open:
+
+- `%APPDATA%\WayTerminal`
+- `%APPDATA%\WayTerminal Dev`
+- legacy `%APPDATA%\@wayterminal\desktop`
+
+The installer configuration retains application data on uninstall. The
+legacy development database is not imported automatically; the packaged
+Preview starts with its own clean Workspace catalog.
+
+## Remaining WP11 work
+
+- production code-signing identity
+- formal Preview/stable update channel and rollback policy
+- clean Windows 11 x64 installation gate
+- installation upgrade matrix across released schema versions
+- packaged structured-log retention and support workflow
+- Grok observer plugin resources after WP7 exists
+- final release/uninstall documentation

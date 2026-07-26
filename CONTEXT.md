@@ -40,6 +40,14 @@ _Avoid_: exited、failed、turn_finished、假造退出码
 Renderer 刷新但 Electron Main 与 PTY 仍存活时，把新 Renderer 重新绑定到所有 Workspace 中原有的 Main-owned Run；绑定前必须核对持久化活跃 Run、Run ownership 与 PtyManager 三者一致。它不会创建新 Run，也不是应用重启后的进程恢复。
 _Avoid_: auto-resume、restart、从数据库 PID 猜测进程仍存活、静默修正不一致
 
+**Application Data Profile**:
+一个 Electron 运行通道独占的持久数据命名空间，包含 `userData`、`sessionData`、日志位置和 `wayterminal.sqlite`。打包 Preview、源码开发和显式验收目录互相隔离；同一 Profile 同时只允许一个 WayTerminal 主实例。
+_Avoid_: 共用 Electron 默认目录、开发版直接打开 Preview 数据库、按失败情况回退到其他 Profile
+
+**Preview Distribution**:
+从固定预发布版本生成、可独立安装和自用的 Windows x64 WayTerminal 构建。它通过真实安装版的 SQLite、PTY 和生命周期验收，但尚未承诺代码签名、自动更新或最终 WP11 发布兼容性。
+_Avoid_: V1 正式版、开发服务器、仅复制 `out` 目录
+
 **Agent Activity**:
 由健康、可信的结构化事件源确认的当前 Turn 生命周期，取值为 `unknown`、`working` 或 `turn_finished`；`working` 只表示 Turn 尚未结束，可能同时正在等待用户操作，`turn_finished` 也不表示业务任务成功。
 _Avoid_: Agent State、Run State、completed、idle

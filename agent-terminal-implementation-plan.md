@@ -4,7 +4,7 @@
 >
 > 执行模型从 [`docs/implementation/execution-roadmap.md`](docs/implementation/execution-roadmap.md) 开始；本文保存完整设计依据。
 
-实施状态（2026-07-26）：WP0–WP4.5 已完成并验证；`main` 含 WP1 + OTTY 初版基线、WP2 Shell Profiles、WP3 Workspace / Session / Run 持久化，以及 WP4 Split Tree；WP4.5 Multi-Workspace 位于 `feat/wp45-multi-workspace`，验收证据见 [`wp45-validation.md`](docs/implementation/wp45-validation.md)。WP5 是下一 Work Package，但尚未开始。IDEA 风格 Git 工作台是可选后续，不阻塞 V1。
+实施状态（2026-07-26）：WP0–WP4.5 已完成、验证并合入 `main`；验收证据见 [`wp45-validation.md`](docs/implementation/wp45-validation.md)。`feat/preview-packaging` 已提前建立可日用的 Windows x64 Preview Distribution、开发/打包数据隔离和真实安装验收，证据见 [`preview-packaging-validation.md`](docs/implementation/preview-packaging-validation.md)，但不等于完成最终 WP11。WP5 是下一 Work Package，尚未开始。IDEA 风格 Git 工作台是可选后续，不阻塞 V1。
 
 ---
 
@@ -492,7 +492,6 @@ WayTerminal/
 可选依赖：
 
 ```text
-electron-builder
 electron-vite
 nanoid
 dayjs
@@ -503,10 +502,26 @@ monaco-editor
 说明：
 
 - `electron-vite`：简化 Electron、Preload、Vue 的构建配置
-- `electron-builder`：Windows 安装包
+- `electron-builder`：已用于 Windows x64 Preview 的 `win-unpacked` 与 NSIS 安装包
 - `nanoid`：生成 ID
 - `dayjs`：显示会话持续时间
 - `monaco-editor`：后期用于 Prompt Composer，不建议第一天就引入
+
+### 6.1 Preview Distribution 与数据 Profile
+
+WP5 前允许从固定预发布版本生成可独立安装的 Windows x64 Preview，供日常自用。它使用 `appId=com.wayterminal.desktop` 和产品名 `WayTerminal`，但保持未签名、无自动更新的 Preview 语义；正式发布加固仍属于 WP11。
+
+应用必须在 Electron `ready` 前确定 Application Data Profile：
+
+```text
+打包 Preview    %APPDATA%\WayTerminal
+源码开发        %APPDATA%\WayTerminal Dev
+验收/诊断       显式 --user-data-dir=<absolute path>
+```
+
+每个 Profile 独占 `userData`、`sessionData`、日志位置和 SQLite 文件，并只允许一个 Main 实例。第二实例只聚焦已有窗口，不得初始化第二个 PersistenceGateway。旧 `%APPDATA%\@wayterminal\desktop` 数据不会被静默复制；未来若需要导入，必须提供显式备份和可诊断迁移。
+
+Preview 固定为 Windows x64。`better-sqlite3` 与 `node-pty` 的当前版本随 npm 包提供官方 `win32-x64` N-API 预构建；打包前必须逐项验证，并显式放在 ASAR 外。不得从本机 `build/Release` 或开发目录复制 native 文件来绕过失败。
 
 ---
 
@@ -1389,6 +1404,27 @@ Ctrl+C
 
 ---
 
+## Preview Distribution 门禁：可独立安装且不影响开发
+
+任务：
+
+- 固定 Preview app ID、产品名、预发布版本和 Windows x64 NSIS 目标
+- 隔离 Preview、开发和显式验收数据 Profile
+- 为每个 Profile 建立单实例所有权
+- 校验并打包 `better-sqlite3`、`node-pty` 官方预构建
+- 生成 `win-unpacked` 和 assisted NSIS 安装器
+- 使用一次性目录验证安装、真实 PTY/SQLite、重启、卸载
+
+验收标准：
+
+- 后续源码构建不会打开或迁移 Preview 数据库
+- 打包 EXE 与真实安装 EXE 均通过完整 Electron 矩阵
+- 第二实例不创建窗口、数据库或 PTY
+- 卸载不删除 Workspace 元数据或用户项目
+- 未签名状态、artifact SHA-256 和剩余 WP11 范围有明确记录
+
+---
+
 ## 阶段 4：Run State、未读与通知基础
 
 任务：
@@ -1718,12 +1754,13 @@ IPC 调用失败
 12. Split Tree
 13. SQLite
 14. Multi-Workspace catalog、精确 Root 与 live-Run 安全切换
-15. Prompt Composer
-16. Run State、未读与通知基础
-17. Adapter Registry 和三轴状态 Store
-18. 按 Grok Build → Codex → OpenCode → Pi 的顺序实现 V1 Agent Adapter
-19. Grok Build 精确 Session ID 绑定与 Resume
-20. Windows 打包
+15. Preview Distribution、数据 Profile 隔离和真实安装验收
+16. Prompt Composer
+17. Run State、未读与通知基础
+18. Adapter Registry 和三轴状态 Store
+19. 按 Grok Build → Codex → OpenCode → Pi 的顺序实现 V1 Agent Adapter
+20. Grok Build 精确 Session ID 绑定与 Resume
+21. Windows 正式发布加固
 ```
 
 不要跳过第一阶段直接开始做 UI。
@@ -1807,6 +1844,8 @@ IDE
 使用 Electron + Vue 3 实现产品层
 使用显式 Workspace 作用域管理多个精确本地 Root
 切换 Active Workspace 不改变其他 Workspace 的 Run 生命周期
+使用 Electron Builder 生成固定版本的 Windows x64 Preview
+隔离 Preview、源码开发与显式验收的 Application Data Profile
 ```
 
 不直接 Fork Wave。

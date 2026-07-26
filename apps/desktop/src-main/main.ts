@@ -1,5 +1,3 @@
-import path from 'node:path';
-
 import {
   app,
   dialog,
@@ -10,6 +8,11 @@ import {
 
 import { registerTerminalIpcHandlers } from './ipc/terminal-ipc';
 import { registerWorkspaceSessionIpcHandlers } from './ipc/workspace-session-ipc';
+import {
+  configureApplicationProfile,
+  type ApplicationProfile,
+  WAYTERMINAL_APP_ID
+} from './lifecycle/application-profile';
 import { reportPersistenceStartupFailure } from './lifecycle/persistence-startup-failure';
 import { ShutdownCoordinator } from './lifecycle/shutdown-coordinator';
 import {
@@ -39,125 +42,238 @@ const shutdownCoordinator = new ShutdownCoordinator({
   reportFailure: reportShutdownFailure
 });
 
-void app.whenReady().then(() => {
+startApplication();
+
+function startApplication(): void {
+  let applicationProfile: ApplicationProfile;
   try {
-    persistence = new PersistenceGateway({
-      databasePath: path.join(app.getPath('userData'), 'wayterminal.sqlite')
-    });
-    const snapshot = persistence.initialize();
+    applicationProfile = configureApplicationProfile(app);
     consoleStructuredLogSink.write({
       timestamp: new Date().toISOString(),
       level: 'info',
       component: 'app-lifecycle',
-      event: 'app.persistence.initialized',
+      event: 'app.profile.configured',
       runId: undefined,
       durationMs: undefined,
       context: {
-        workspaceCount: snapshot.workspaces.length,
-        activeWorkspaceId: snapshot.activeWorkspace?.workspace.id ?? null,
-        sessionCount: snapshot.activeWorkspace?.sessions.length ?? 0,
-        interruptedRunCount: snapshot.interruptedRunCount
+        runtime: applicationProfile.runtime,
+        dataProfile: applicationProfile.dataProfile,
+        userDataPath: applicationProfile.userDataPath,
+        sessionDataPath: applicationProfile.sessionDataPath,
+        logsPath: applicationProfile.logsPath,
+        databasePath: applicationProfile.databasePath
       },
       error: undefined
     });
   } catch (cause) {
-    reportPersistenceStartupFailure(cause, dialog);
-    app.quit();
-    return;
-  }
-
-  sessionRuntime = new SessionRuntime(
-    persistence,
-    ptyManager,
-    ownership
-  );
-
-  unregisterTerminalIpc = registerTerminalIpcHandlers({
-    ipcMain,
-    ptyManager,
-    workingDirectory: process.cwd(),
-    ownership
-  });
-  unregisterWorkspaceSessionIpc = registerWorkspaceSessionIpcHandlers({
-    ipcMain,
-    persistence,
-    sessionRuntime,
-    directoryPicker: {
-      async pickDirectory() {
-        const options = {
-          properties: ['openDirectory' as const],
-          title: 'Select Workspace Root'
-        };
-        const result =
-          mainWindow === null
-            ? await dialog.showOpenDialog(options)
-            : await dialog.showOpenDialog(mainWindow, options);
-        if (result.canceled || result.filePaths[0] === undefined) {
-          return null;
-        }
-        return result.filePaths[0];
-      }
-    }
-  });
-  mainWindow = createMainWindow();
-  installWindowCloseGuard(mainWindow);
-});
-
-app.on('before-quit', (event) => {
-  if (
-    shutdownCoordinator.isComplete ||
-    ptyManager.activeRunCount === 0
-  ) {
-    return;
-  }
-
-  event.preventDefault();
-  void shutdownCoordinator.request('app-quit');
-});
-
-app.on('window-all-closed', () => {
-  if (ptyManager.activeRunCount === 0) {
-    app.quit();
-    return;
-  }
-
-  consoleStructuredLogSink.write({
-    timestamp: new Date().toISOString(),
-    level: 'warn',
-    component: 'app-lifecycle',
-    event: 'app.window_all_closed.with_active_runs',
-    runId: undefined,
-    durationMs: undefined,
-    context: {
-      activeRunCount: ptyManager.activeRunCount
-    },
-    error: undefined
-  });
-  void shutdownCoordinator.request('window-all-closed', true);
-});
-
-app.on('will-quit', () => {
-  unregisterTerminalIpc?.();
-  unregisterTerminalIpc = null;
-  unregisterWorkspaceSessionIpc?.();
-  unregisterWorkspaceSessionIpc = null;
-  try {
-    persistence?.close();
-  } catch (cause) {
+    const error = serializeError(cause);
     consoleStructuredLogSink.write({
       timestamp: new Date().toISOString(),
       level: 'error',
       component: 'app-lifecycle',
-      event: 'app.database.close.failed',
+      event: 'app.profile.configuration_failed',
       runId: undefined,
       durationMs: undefined,
       context: {},
-      error: serializeError(cause)
+      error
     });
+    dialog.showErrorBox(
+      'WayTerminal could not configure its data profile',
+      error.message
+    );
+    app.quit();
+    return;
   }
-  persistence = null;
-  sessionRuntime = null;
-});
+
+  const hasSingleInstanceLock = app.requestSingleInstanceLock({
+    dataProfile: applicationProfile.dataProfile,
+    userDataPath: applicationProfile.userDataPath
+  });
+  if (!hasSingleInstanceLock) {
+    consoleStructuredLogSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'info',
+      component: 'app-lifecycle',
+      event: 'app.single_instance.lock_denied',
+      runId: undefined,
+      durationMs: undefined,
+      context: {
+        dataProfile: applicationProfile.dataProfile,
+        userDataPath: applicationProfile.userDataPath
+      },
+      error: undefined
+    });
+    app.quit();
+    return;
+  }
+
+  app.on('second-instance', () => {
+    consoleStructuredLogSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'info',
+      component: 'app-lifecycle',
+      event: 'app.single_instance.second_instance_received',
+      runId: undefined,
+      durationMs: undefined,
+      context: {
+        dataProfile: applicationProfile.dataProfile,
+        windowAvailable:
+          mainWindow !== null && !mainWindow.isDestroyed()
+      },
+      error: undefined
+    });
+    focusMainWindow();
+  });
+
+  installApplicationLifecycle(applicationProfile);
+}
+
+function installApplicationLifecycle(
+  applicationProfile: ApplicationProfile
+): void {
+  void app.whenReady().then(() => {
+    app.setAppUserModelId(WAYTERMINAL_APP_ID);
+    try {
+      persistence = new PersistenceGateway({
+        databasePath: applicationProfile.databasePath
+      });
+      const snapshot = persistence.initialize();
+      consoleStructuredLogSink.write({
+        timestamp: new Date().toISOString(),
+        level: 'info',
+        component: 'app-lifecycle',
+        event: 'app.persistence.initialized',
+        runId: undefined,
+        durationMs: undefined,
+        context: {
+          workspaceCount: snapshot.workspaces.length,
+          activeWorkspaceId:
+            snapshot.activeWorkspace?.workspace.id ?? null,
+          sessionCount:
+            snapshot.activeWorkspace?.sessions.length ?? 0,
+          interruptedRunCount: snapshot.interruptedRunCount
+        },
+        error: undefined
+      });
+    } catch (cause) {
+      reportPersistenceStartupFailure(cause, dialog);
+      app.quit();
+      return;
+    }
+
+    sessionRuntime = new SessionRuntime(
+      persistence,
+      ptyManager,
+      ownership
+    );
+
+    unregisterTerminalIpc = registerTerminalIpcHandlers({
+      ipcMain,
+      ptyManager,
+      workingDirectory: process.cwd(),
+      ownership
+    });
+    unregisterWorkspaceSessionIpc =
+      registerWorkspaceSessionIpcHandlers({
+        ipcMain,
+        persistence,
+        sessionRuntime,
+        directoryPicker: {
+          async pickDirectory() {
+            const options = {
+              properties: ['openDirectory' as const],
+              title: 'Select Workspace Root'
+            };
+            const result =
+              mainWindow === null
+                ? await dialog.showOpenDialog(options)
+                : await dialog.showOpenDialog(
+                    mainWindow,
+                    options
+                  );
+            if (
+              result.canceled ||
+              result.filePaths[0] === undefined
+            ) {
+              return null;
+            }
+            return result.filePaths[0];
+          }
+        }
+      });
+    mainWindow = createMainWindow();
+    installWindowCloseGuard(mainWindow);
+  });
+
+  app.on('before-quit', (event) => {
+    if (
+      shutdownCoordinator.isComplete ||
+      ptyManager.activeRunCount === 0
+    ) {
+      return;
+    }
+
+    event.preventDefault();
+    void shutdownCoordinator.request('app-quit');
+  });
+
+  app.on('window-all-closed', () => {
+    if (ptyManager.activeRunCount === 0) {
+      app.quit();
+      return;
+    }
+
+    consoleStructuredLogSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'warn',
+      component: 'app-lifecycle',
+      event: 'app.window_all_closed.with_active_runs',
+      runId: undefined,
+      durationMs: undefined,
+      context: {
+        activeRunCount: ptyManager.activeRunCount
+      },
+      error: undefined
+    });
+    void shutdownCoordinator.request('window-all-closed', true);
+  });
+
+  app.on('will-quit', () => {
+    unregisterTerminalIpc?.();
+    unregisterTerminalIpc = null;
+    unregisterWorkspaceSessionIpc?.();
+    unregisterWorkspaceSessionIpc = null;
+    try {
+      persistence?.close();
+    } catch (cause) {
+      consoleStructuredLogSink.write({
+        timestamp: new Date().toISOString(),
+        level: 'error',
+        component: 'app-lifecycle',
+        event: 'app.database.close.failed',
+        runId: undefined,
+        durationMs: undefined,
+        context: {},
+        error: serializeError(cause)
+      });
+    }
+    persistence = null;
+    sessionRuntime = null;
+  });
+}
+
+function focusMainWindow(): void {
+  if (mainWindow === null || mainWindow.isDestroyed()) {
+    return;
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  if (!mainWindow.isVisible()) {
+    mainWindow.show();
+  }
+  mainWindow.focus();
+}
 
 function installWindowCloseGuard(window: BrowserWindow): void {
   window.on('close', (event: Event) => {

@@ -10,14 +10,37 @@ import { fileURLToPath } from 'node:url';
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const desktopDirectory = path.resolve(scriptDirectory, '..');
 const require = createRequire(import.meta.url);
-const electronExecutable = require('electron');
+const externalExecutable =
+  process.env['WAYTERMINAL_VALIDATION_EXECUTABLE'];
+const validationName =
+  process.env['WAYTERMINAL_VALIDATION_NAME'] ?? 'wp45';
+assert.match(
+  validationName,
+  /^[a-z0-9-]+$/u,
+  `Invalid validation name: ${validationName}`
+);
+if (externalExecutable !== undefined) {
+  assert.equal(
+    path.isAbsolute(externalExecutable),
+    true,
+    `Packaged validation executable must be absolute: ${externalExecutable}`
+  );
+}
+const electronExecutable =
+  externalExecutable ?? require('electron');
+const applicationArguments =
+  externalExecutable === undefined ? ['.'] : [];
+const launchWorkingDirectory =
+  externalExecutable === undefined
+    ? desktopDirectory
+    : path.dirname(externalExecutable);
 const stamp = new Date()
   .toISOString()
   .replaceAll(/[-:.TZ]/gu, '')
   .slice(0, 14);
 const validationDirectory = path.join(
   os.tmpdir(),
-  `wayterminal-wp45-validation-${stamp}`
+  `wayterminal-${validationName}-validation-${stamp}`
 );
 const userDataDirectory = path.join(validationDirectory, 'user-data');
 const rootsDirectory = path.join(validationDirectory, 'roots');
@@ -117,10 +140,10 @@ async function launchElectron(label) {
     [
       `--remote-debugging-port=${port}`,
       `--user-data-dir=${userDataDirectory}`,
-      '.'
+      ...applicationArguments
     ],
     {
-      cwd: desktopDirectory,
+      cwd: launchWorkingDirectory,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe']
     }
@@ -156,6 +179,92 @@ async function launchElectron(label) {
   await client.send('Page.enable');
   await waitForRenderer(client);
   return { child, client, port };
+}
+
+async function verifyPackagedSingleInstance(primary) {
+  assert.notEqual(
+    externalExecutable,
+    undefined,
+    'Packaged single-instance validation requires an external executable'
+  );
+  const secondary = spawn(
+    externalExecutable,
+    [`--user-data-dir=${userDataDirectory}`],
+    {
+      cwd: launchWorkingDirectory,
+      windowsHide: true,
+      stdio: 'ignore'
+    }
+  );
+
+  try {
+    const exit = await waitForChildExit(
+      secondary,
+      'secondary packaged instance',
+      10_000
+    );
+    assert.equal(
+      exit.signal,
+      null,
+      `Secondary packaged instance exited by signal ${exit.signal}`
+    );
+    assert.equal(
+      exit.code,
+      0,
+      `Secondary packaged instance exited with code ${exit.code}`
+    );
+    assert.equal(
+      primary.child.exitCode,
+      null,
+      'Primary packaged instance exited when a second instance launched'
+    );
+    assert.equal(
+      await primary.client.evaluate(
+        `document.readyState === 'complete'`
+      ),
+      true
+    );
+    record(
+      'single instance per data profile',
+      'secondary process exited cleanly while the primary packaged Renderer remained live'
+    );
+  } finally {
+    if (secondary.exitCode === null && secondary.signalCode === null) {
+      secondary.kill();
+    }
+  }
+}
+
+async function waitForChildExit(child, label, timeoutMs) {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return {
+      code: child.exitCode,
+      signal: child.signalCode
+    };
+  }
+
+  return await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      cleanup();
+      reject(new Error(`Timed out waiting for ${label} to exit`));
+    }, timeoutMs);
+    const onError = (cause) => {
+      cleanup();
+      reject(cause);
+    };
+    const onExit = (code, signal) => {
+      cleanup();
+      resolve({ code, signal });
+    };
+    const cleanup = () => {
+      clearTimeout(timeout);
+      child.off('error', onError);
+      child.off('exit', onExit);
+    };
+
+    child.once('error', onError);
+    child.once('exit', onExit);
+  });
 }
 
 async function waitForRenderer(client) {
@@ -594,6 +703,100 @@ async function assertRunCwd(client, live, expectedRoot, marker) {
   );
 }
 
+function writeSystemClipboard(text) {
+  const command = [
+    '[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)',
+    '$value = [Console]::In.ReadToEnd()',
+    'Set-Clipboard -Value $value'
+  ].join('; ');
+  const result = spawnSync(
+    'powershell.exe',
+    [
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      command
+    ],
+    {
+      encoding: 'utf8',
+      input: text,
+      windowsHide: true
+    }
+  );
+  if (result.error !== undefined) {
+    throw result.error;
+  }
+  assert.equal(
+    result.status,
+    0,
+    `Failed to set the Windows clipboard: ${result.stderr.trim()}`
+  );
+}
+
+async function assertClipboardPasteDeliveredOnce(
+  client,
+  live,
+  shortcut,
+  clipboardText
+) {
+  await client.evaluate('window.__wp45DataEvents = []');
+  writeSystemClipboard(clipboardText);
+  await client.send('Page.bringToFront');
+  const focused = await client.evaluate(`
+    (() => {
+      const textarea = document.querySelector(
+        '.layout-pane.active .xterm-helper-textarea'
+      );
+      if (!(textarea instanceof HTMLTextAreaElement)) {
+        throw new Error('Active xterm textarea is missing');
+      }
+      textarea.focus();
+      return document.activeElement === textarea;
+    })()
+  `);
+  assert.equal(focused, true, 'Active xterm textarea did not receive focus');
+
+  await client.send('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    ...shortcut
+  });
+  await client.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    ...shortcut
+  });
+
+  await waitFor(
+    async () => {
+      const events = await client.evaluate(
+        'window.__wp45DataEvents ?? []'
+      );
+      return events
+        .filter((event) => event.runId === live.run.id)
+        .map((event) => event.data)
+        .join('')
+        .includes(clipboardText);
+    },
+    'clipboard paste PTY echo',
+    5_000
+  );
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const events = await client.evaluate(
+    'window.__wp45DataEvents ?? []'
+  );
+  const output = events
+    .filter((event) => event.runId === live.run.id)
+    .map((event) => event.data)
+    .join('')
+    .replaceAll(ansiCsiPattern, '');
+  const occurrences = output.split(clipboardText).length - 1;
+  assert.equal(
+    occurrences,
+    1,
+    `${shortcut.key} clipboard paste echoed ${JSON.stringify(clipboardText)} ${occurrences} times instead of once`
+  );
+}
+
 async function closeElectron(instance) {
   if (instance?.client !== undefined) {
     await instance.client
@@ -750,6 +953,9 @@ try {
   electron = await launchElectron('initial');
   cdp = electron.client;
   await installDataCapture(cdp);
+  if (externalExecutable !== undefined) {
+    await verifyPackagedSingleInstance(electron);
+  }
 
   const empty = await bootstrap(cdp);
   assert.deepEqual(empty.workspaces, []);
@@ -803,6 +1009,34 @@ try {
   const newSessionId = await createSessionFromUi(cdp);
   let live = await startSelectedFromUi(cdp, newSessionId);
   await assertRunCwd(cdp, live, allInOneRoot, 'WP45_NEW_SESSION_CWD');
+  await assertClipboardPasteDeliveredOnce(
+    cdp,
+    live,
+    {
+      modifiers: 2,
+      key: 'v',
+      code: 'KeyV',
+      windowsVirtualKeyCode: 86,
+      nativeVirtualKeyCode: 86
+    },
+    '测试文本'
+  );
+  await assertClipboardPasteDeliveredOnce(
+    cdp,
+    live,
+    {
+      modifiers: 8,
+      key: 'Insert',
+      code: 'Insert',
+      windowsVirtualKeyCode: 45,
+      nativeVirtualKeyCode: 45
+    },
+    '第二段文本'
+  );
+  record(
+    'clipboard paste is delivered once',
+    'Ctrl+V and Shift+Insert each reached the PTY exactly once'
+  );
   await stopSession(cdp, newSessionId);
   const firstRunId = live.run.id;
   await clickButton(cdp, 'Restart', '.terminal-controls button');

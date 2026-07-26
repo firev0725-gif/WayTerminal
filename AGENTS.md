@@ -29,6 +29,8 @@
 - Bind each WayTerminal Grok Session to an exact UUID: launch first with `--session-id <uuid>` and later Runs with `--resume <uuid>`. Never use bare `--resume` or `-c`, and never silently replace a failed resume with a new conversation.
 - On app launch, restore metadata and layout only. Never auto-create PTYs or Agent Runs; mark unterminated persisted Runs as `interrupted` without inventing an exit code or Agent completion.
 - A Renderer-only reload is not an app launch. If the same Main process still owns live PTYs, `workspace:bootstrap` must reconcile persistence, Run ownership, and PtyManager state across every Workspace, reattach the Renderer, and preserve the exact Runs; any mismatch fails visibly.
+- Packaged Preview, source development, and explicit validation runs use separate Application Data Profiles. Select the Profile before Electron `ready`; never let development open or migrate the packaged Preview database. Only one Main instance may own a Profile.
+- Preview packaging targets Windows x64 NSIS with official vendor `better-sqlite3` and `node-pty` prebuilds verified before packaging and kept outside ASAR. Never copy local native build outputs as a packaging fallback.
 - V1 has no tray/background mode. If active Runs exist on window close, require confirmation, stop them with a bounded graceful phase, then verify full process-tree cleanup; abort normal exit and surface/log any cleanup failure.
 - Claude Code remains usable as a generic terminal command but is excluded from V1 structured status, Resume, and dedicated compatibility scope.
 
@@ -39,11 +41,13 @@
 - Domain language: `CONTEXT.md`
 - Architecture decisions: `docs/adr/`
 - WP4.5 design: `docs/design/2026-07-25-wp45-multi-workspace-design.md`
+- Preview packaging architecture: `docs/adr/0011-isolate-preview-development-and-validation-profiles.md`
+- Preview packaging evidence: `docs/implementation/preview-packaging-validation.md`
 - Agent integration evidence: `docs/research/agent-status-integration-survey.md`
 
 ## Current Status
 
-- Baseline planning through WP4.5 is complete. WP4.5 Multi-Workspace is implemented and validated on `feat/wp45-multi-workspace`; evidence: `docs/implementation/wp45-validation.md`.
+- Baseline planning through WP4.5 is complete. WP4.5 Multi-Workspace is implemented, validated, and merged to `main` at `6f17dcd`; evidence: `docs/implementation/wp45-validation.md`.
 - Work Package 0 and the initial product baseline are on `main` (`8231878` and later): WP1 PowerShell vertical slice + OTTY-inspired three-column shell. `origin/main` is the default remote branch.
 - Work Package 1 evidence: `docs/implementation/wp1-validation.md`. OTTY visual/interaction evidence: `design-qa.md`.
 - The application is a durable PTY terminal through xterm.js, a sandboxed narrow Preload API, validated Typed IPC, and node-pty, wrapped in an OTTY-inspired light shell. Tabs and panes represent persisted Sessions in the active Workspace while Main-owned Runs may remain live in other Workspaces; the file sidebar remains local UI scaffolding with no filesystem provider.
@@ -52,6 +56,7 @@
 - Work Package 2 is implemented and validated: Shell Profiles evidence in `docs/implementation/wp2-validation.md` (on `main`).
 - Work Package 3 is implemented and validated: better-sqlite3 Workspace/Session/Run persistence, one-time startup interruption recovery, ADR-0008 hydrate-only launch, live Run reattachment after Renderer reload, Session-owned PTYs, explicit Start/Stop, correlated events, and typed cleanup failures. Evidence: `docs/implementation/wp3-validation.md`.
 - Work Package 4 is implemented and review-hardened on local `main` at `acf5735` (source branch `feat/wp4-split-layout`): typed Split Tree, deterministic SQLite `layouts` migration, transactional Session/layout creation, operation-specific layout IPC failures, recursive split UI, generation-safe ratio persistence, structured Renderer layout diagnostics, xterm re-parent on DOM recycle, and Session-only layout references. Automated and real Electron evidence: `docs/implementation/wp4-validation.md`.
-- Work Package 4.5 is implemented and validated on `feat/wp45-multi-workspace`: multi-Workspace catalog/create/rename/open, migration 3 (`root_path_key` + `app_state`), removal of `getPrimaryWorkspace()`, authoritative `WorkspaceCatalogSnapshot`, Renderer selector/empty-state, cross-Workspace Run preservation, and global Renderer reattachment. Design: `docs/design/2026-07-25-wp45-multi-workspace-design.md`; architecture: ADR-0010; evidence: `docs/implementation/wp45-validation.md`.
+- Work Package 4.5 is implemented and validated on `main`: multi-Workspace catalog/create/rename/open, migration 3 (`root_path_key` + `app_state`), removal of `getPrimaryWorkspace()`, authoritative `WorkspaceCatalogSnapshot`, Renderer selector/empty-state, cross-Workspace Run preservation, and global Renderer reattachment. Design: `docs/design/2026-07-25-wp45-multi-workspace-design.md`; architecture: ADR-0010; evidence: `docs/implementation/wp45-validation.md`.
+- The early Preview Distribution gate is implemented and validated on `feat/preview-packaging`: versioned Windows x64 `win-unpacked` + NSIS artifacts, isolated Preview/development/validation profiles, one instance per Profile, official native prebuild checks, ASAR unpacking, custom Phosphor application icon, and disposable install/run/uninstall acceptance. Architecture: ADR-0011; evidence: `docs/implementation/preview-packaging-validation.md`. It does not close WP11.
 - WP5+ has not started. Treat WP1–WP4.5 validation records as immutable baseline evidence.
 - An IDEA-inspired Git workbench is optional later scope. It does not block WP4.5, Agent integration, or V1 release, and must not expand WayTerminal into a general IDE.

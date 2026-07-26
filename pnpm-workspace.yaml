@@ -6,3 +6,4 @@ allowBuilds:
   esbuild: true
   node-pty: true
   better-sqlite3: true
+  electron-winstaller: false

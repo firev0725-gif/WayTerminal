@@ -1,19 +1,20 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0–WP4.5 已完成并验证；WP4.5 位于 `feat/wp45-multi-workspace`；WP5 尚未开始
+状态：WP0–WP4.5 已完成、验证并合入 `main`；Preview Distribution 门禁位于 `feat/preview-packaging`；WP5 尚未开始
 更新日期：2026-07-26
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
 
 ## 1. 当前仓库事实
 
-- 工作目录：`C:\Users\11918\work\WayTerminal`
+- 工作目录：`D:\Work\WayTerminal`
 - 远端目标：`git@github.com:firev0725-gif/WayTerminal.git`
-- 本地 `main` 为默认分支，已通过 `acf5735` 包含 WP1–WP4；`origin/main` 的发布仍需当次明确授权
+- 本地与远端 `main` 已在 `6f17dcd` 对齐并包含 WP1–WP4.5；后续 push、PR 或安装包发布仍需当次明确授权
 - WP2 已在 `feat/wp2-shell-profiles` 完成并验证；设计见 `docs/design/2026-07-24-wp2-shell-profiles-design.md`；证据见 `docs/implementation/wp2-validation.md`
 - WP3 已完成并验证；设计见 `docs/design/2026-07-24-wp3-session-persistence-design.md`；证据见 `docs/implementation/wp3-validation.md`
 - WP4 已完成、review hardening 并验证；证据见 `docs/implementation/wp4-validation.md`（分支 `feat/wp4-split-layout`）
-- WP4.5 Multi-Workspace 已在 `feat/wp45-multi-workspace` 完成自动化与隔离真实 Electron 双 Workspace 验收；证据见 `docs/implementation/wp45-validation.md`，设计见 `docs/design/2026-07-25-wp45-multi-workspace-design.md`，决策见 ADR-0010
+- WP4.5 Multi-Workspace 已合入 `main` 并完成自动化与隔离真实 Electron 双 Workspace 验收；证据见 `docs/implementation/wp45-validation.md`，设计见 `docs/design/2026-07-25-wp45-multi-workspace-design.md`，决策见 ADR-0010
+- `feat/preview-packaging` 提前建立可自用的 Windows x64 Preview Distribution：隔离数据 Profile、单实例、官方原生预构建校验、ASAR、`win-unpacked` 与 NSIS 安装器；证据见 `docs/implementation/preview-packaging-validation.md`，决策见 ADR-0011。它不关闭 WP11
 - `apps/desktop` 已包含持久 Workspace / Session / Run、Session-owned PTY 生命周期与 OTTY 三栏 UI；文件侧栏仍是无 filesystem provider 的本地脚手架
 - 当前没有 `.codegraph`
 - 已建立 pnpm workspace、锁文件、Electron/Vue/TypeScript 构建和测试入口
@@ -30,14 +31,15 @@
 4. `CONTEXT.md`
 5. 与当前 Work Package 相关的 `docs/adr/*.md`
 6. 执行 WP4.5 前阅读 `docs/design/2026-07-25-wp45-multi-workspace-design.md` 和 ADR-0010
-7. 开始 Agent Adapter 前阅读 `docs/research/agent-status-integration-survey.md`
+7. 修改 Preview 打包或数据 Profile 前阅读 ADR-0011 和 `docs/implementation/preview-packaging-validation.md`
+8. 开始 Agent Adapter 前阅读 `docs/research/agent-status-integration-survey.md`
 
 如果实现需要改变已经锁定的产品或架构方向，先停止编码，更新实施方案、`CONTEXT.md`、`AGENTS.md` 和相应 ADR，再继续。
 
 ## 3. 不可越过的约束
 
 - Windows-first；正式目标为 Windows 11 x64，当前 Windows 10 22H2 x64 是尽力兼容门禁
-- Electron + Vue 3 + TypeScript + Vite + Pinia + xterm.js + node-pty
+- Electron + Vue 3 + TypeScript + Vite + Pinia + xterm.js + node-pty；Preview Distribution 使用 Electron Builder
 - Session 是持久工作槽位；Run 是一次 PTY 生命周期
 - 不解析 PTY 文本、ANSI、静默时间或退出码来推断 Agent 状态
 - Agent Status 使用 Activity、Attention、Integration Health 三轴和显式 capabilities
@@ -47,6 +49,8 @@
 - V1 不做托盘或后台运行
 - Workspace 是绑定精确本地根目录的持久范围；新 Session 默认使用该根目录，不得回退到 `process.cwd()` 或其他 Workspace
 - Active Workspace 只是可恢复的 Renderer 选择；切换不得停止、重启或复制其他 Workspace 的 Main-owned Run
+- 打包 Preview、源码开发和显式验收使用相互隔离的 Application Data Profile；同一 Profile 只允许一个 Main 实例
+- Preview 原生模块只使用构建前验证过的依赖官方 `win32-x64` 预构建，必须在 ASAR 外；不得复制本机 native build 输出
 - 错误必须显式失败并可观察；不得用隐藏 fallback 掩盖失败
 - 大规模或实验性工作必须在功能分支进行
 - IDEA 风格 Git 工作台是可选后续，不阻塞 V1 门禁，也不得把产品扩展成通用 IDE
@@ -65,6 +69,8 @@ WP3 Workspace / Session / Run 持久化
 WP4 分屏与布局恢复
   ↓
 WP4.5 Multi-Workspace（硬门禁）
+  ↓
+Preview Distribution（自用安装门禁，不关闭 WP11）
   ↓
 WP5 Composer / Run 状态 / 未读 / 通知
   ↓
@@ -304,6 +310,31 @@ pnpm build
 - 旧 schema-v2 数据原身份迁移；新空数据库不自动创建 Workspace、PTY 或 Run
 - 自动化和隔离真实 Electron 双 Workspace 矩阵通过
 
+## 10.1 Preview Distribution：提前自用安装门禁
+
+目的：允许从固定提交安装并日常使用当前产品雏形，同时保证后续源码开发和数据库实验不会影响已安装 Preview。
+
+范围：
+
+- 固定 `appId=com.wayterminal.desktop`、产品名 `WayTerminal` 和预发布版本
+- 打包 Preview 默认 `%APPDATA%\WayTerminal`，源码开发默认 `%APPDATA%\WayTerminal Dev`
+- 显式 `--user-data-dir` 仅用于可追踪的隔离启动，并始终优先
+- 每个数据 Profile 单实例；第二实例聚焦现有窗口，不打开第二个数据库
+- Electron Builder 生成 Windows x64 `win-unpacked` 与 NSIS 辅助安装器
+- 构建前验证 `better-sqlite3` 与 `node-pty` 官方 `win32-x64` N-API 预构建，并将其放在 ASAR 外
+- 卸载保留 Application Data Profile；旧开发数据库不静默导入
+- 使用 Phosphor `TerminalWindow` 体系生成应用图标
+
+验收：
+
+- lint、typecheck、全部自动化测试和生产构建通过
+- `win-unpacked` 和真实安装后的 EXE 均通过 SQLite、PTY、双 Workspace、reload、restart 与单实例矩阵
+- 一次性目录完成静默安装和卸载，未修改项目目录
+- 安装包有稳定文件名、版本和 SHA-256；未签名状态明确记录
+- 验收只使用显式一次性数据目录，不打开日用 Preview 或开发数据库
+
+该门禁不包含代码签名、自动更新、正式发布兼容承诺和尚不存在的 Grok observer plugin 资源；这些仍属于 WP11。
+
 ## 11. Work Package 5：交互状态层
 
 范围：
@@ -383,6 +414,8 @@ pnpm build
 
 ## 15. Work Package 11：Windows 打包
 
+WP11 在 Preview Distribution 基础上完成正式发布加固，而不是重新引入第二套打包路径。
+
 范围：
 
 - Windows 11 x64 正式目标
@@ -390,6 +423,7 @@ pnpm build
 - node-pty 与 better-sqlite3 原生模块打包
 - 内置 Grok observer plugin 资源
 - 安装、升级、卸载和日志位置
+- 代码签名、正式版本/升级通道和干净 Windows 11 x64 门禁
 
 验收：
 

@@ -1,6 +1,6 @@
 {
   "name": "wayterminal",
-  "version": "0.0.0",
+  "version": "0.1.0-preview.1",
   "private": true,
   "packageManager": "pnpm@11.10.0",
   "engines": {
@@ -9,11 +9,15 @@
   "scripts": {
     "dev": "pnpm --filter @wayterminal/desktop dev",
     "build": "pnpm --filter @wayterminal/desktop build",
+    "package:dir": "pnpm --filter @wayterminal/desktop package:dir",
+    "package:win": "pnpm --filter @wayterminal/desktop package:win",
     "lint": "eslint .",
     "typecheck": "pnpm --filter @wayterminal/desktop typecheck",
     "test": "vitest run --config vitest.config.ts",
     "test:watch": "vitest --config vitest.config.ts",
-    "validate:wp45:electron": "pnpm build && node apps/desktop/scripts/validate-wp45-electron.mjs"
+    "validate:wp45:electron": "pnpm build && node apps/desktop/scripts/validate-wp45-electron.mjs",
+    "validate:preview:package": "pnpm package:dir && node apps/desktop/scripts/validate-preview-package.mjs",
+    "validate:preview:installer": "pnpm package:win && node apps/desktop/scripts/validate-preview-installer.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

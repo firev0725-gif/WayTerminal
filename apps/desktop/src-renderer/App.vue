@@ -1497,11 +1497,13 @@ function handleTerminalKeyEvent(
 
   const isModified = event.ctrlKey || event.metaKey;
   if (isModified && event.key.toLowerCase() === 'v') {
-    void pasteFromClipboard(sessionId);
+    // Let Chromium emit the native paste event, which xterm normalizes and
+    // forwards through onData. Returning false prevents Ctrl+V from also being
+    // interpreted as terminal input without creating a second clipboard write.
     return false;
   }
   if (event.shiftKey && event.key === 'Insert') {
-    void pasteFromClipboard(sessionId);
+    // Shift+Insert follows the same native xterm paste path as Ctrl/Cmd+V.
     return false;
   }
   if (
@@ -1527,31 +1529,6 @@ async function copySelectionToClipboard(sessionId: string): Promise<void> {
     failSession(sessionId, {
       code: 'INTERNAL_ERROR',
       message: `Clipboard copy failed: ${
-        cause instanceof Error ? cause.message : String(cause)
-      }`
-    });
-  }
-}
-
-async function pasteFromClipboard(sessionId: string): Promise<void> {
-  const pane = paneRegistry.get(sessionId);
-  if (pane?.status !== 'running' || pane.run === null) {
-    return;
-  }
-  try {
-    const text = await navigator.clipboard.readText();
-    if (text.length > 0) {
-      await terminalIo.write(
-        sessionId,
-        pane.run.runId,
-        text,
-        'Clipboard paste'
-      );
-    }
-  } catch (cause) {
-    failSession(sessionId, {
-      code: 'INTERNAL_ERROR',
-      message: `Clipboard paste failed: ${
         cause instanceof Error ? cause.message : String(cause)
       }`
     });

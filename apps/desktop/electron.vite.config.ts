@@ -10,7 +10,7 @@ export default defineConfig({
         input: {
           index: resolve(__dirname, 'src-main/main.ts')
         },
-        external: ['better-sqlite3']
+        external: ['better-sqlite3', 'node-pty']
       }
     }
   },
