@@ -1,7 +1,8 @@
 # Preview Packaging Validation
 
-Date: 2026-07-26  
-Branch: `feat/preview-packaging`  
+Date: 2026-07-26
+Source branch: `feat/preview-packaging`
+Merged to local `main`: `a40606b`
 Architecture: ADR-0011
 
 ## Scope

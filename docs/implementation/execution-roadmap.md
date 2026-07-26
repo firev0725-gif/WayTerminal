@@ -1,6 +1,6 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0–WP4.5 已完成、验证并合入 `main`；Preview Distribution 与主题系统已在 `feat/preview-packaging` 完成并通过审查加固；WP5 尚未开始
+状态：WP0–WP4.5、Preview Distribution 与主题系统已完成、验证并合入本地 `main`；WP5 尚未开始
 更新日期：2026-07-26
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
@@ -9,12 +9,12 @@
 
 - 工作目录：`D:\Work\WayTerminal`
 - 远端目标：`git@github.com:firev0725-gif/WayTerminal.git`
-- 本地与远端 `main` 已在 `6f17dcd` 对齐并包含 WP1–WP4.5；后续 push、PR 或安装包发布仍需当次明确授权
+- 本地 `main` 已在 `a40606b` 包含 WP1–WP4.5、Preview Distribution 与主题系统；`origin/main` 仍在 `6f17dcd`，后续 push、PR 或安装包发布仍需当次明确授权
 - WP2 已在 `feat/wp2-shell-profiles` 完成并验证；设计见 `docs/design/2026-07-24-wp2-shell-profiles-design.md`；证据见 `docs/implementation/wp2-validation.md`
 - WP3 已完成并验证；设计见 `docs/design/2026-07-24-wp3-session-persistence-design.md`；证据见 `docs/implementation/wp3-validation.md`
 - WP4 已完成、review hardening 并验证；证据见 `docs/implementation/wp4-validation.md`（分支 `feat/wp4-split-layout`）
 - WP4.5 Multi-Workspace 已合入 `main` 并完成自动化与隔离真实 Electron 双 Workspace 验收；证据见 `docs/implementation/wp45-validation.md`，设计见 `docs/design/2026-07-25-wp45-multi-workspace-design.md`，决策见 ADR-0010
-- `feat/preview-packaging` 已完成可自用的 Windows x64 Preview Distribution 与 light/dark 主题系统：隔离数据 Profile、单实例、官方原生预构建校验、ASAR、`win-unpacked`、NSIS 安装器、事务化原生/Renderer 主题同步，以及可机器检索的清理和产物锁失败；证据见 `docs/implementation/preview-packaging-validation.md`，决策见 ADR-0011。它不关闭 WP11
+- `feat/preview-packaging` 完成的 Windows x64 Preview Distribution 与 light/dark 主题系统已在 `a40606b` 合入本地 `main`：隔离数据 Profile、单实例、官方原生预构建校验、ASAR、`win-unpacked`、NSIS 安装器、事务化原生/Renderer 主题同步，以及可机器检索的清理和产物锁失败；证据见 `docs/implementation/preview-packaging-validation.md`，决策见 ADR-0011。它不关闭 WP11
 - `apps/desktop` 已包含持久 Workspace / Session / Run、Session-owned PTY 生命周期与 OTTY 三栏 UI；文件侧栏仍是无 filesystem provider 的本地脚手架
 - 当前没有 `.codegraph`
 - 已建立 pnpm workspace、锁文件、Electron/Vue/TypeScript 构建和测试入口
