@@ -52,6 +52,7 @@
 - WP5 design: `docs/design/2026-07-26-wp5-interaction-state-design.md`
 - WP5 evidence: `docs/implementation/wp5-validation.md`
 - Terminal TUI scroll hardening evidence: `docs/implementation/terminal-tui-scroll-validation.md`
+- Terminal/Codex handoff state: `docs/implementation/terminal-codex-handoff.md`
 - Preview packaging architecture: `docs/adr/0011-isolate-preview-development-and-validation-profiles.md`
 - Preview packaging evidence: `docs/implementation/preview-packaging-validation.md`
 - Agent integration evidence: `docs/research/agent-status-integration-survey.md`
