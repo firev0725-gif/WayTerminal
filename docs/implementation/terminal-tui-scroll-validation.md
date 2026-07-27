@@ -1,0 +1,264 @@
+# Terminal TUI Scroll Hardening Validation
+
+Date: 2026-07-27
+
+Branch: `feat/wp5-interaction-state`
+
+Research:
+`docs/research/orca-terminal-scrollback-implementation.md`
+
+## Result
+
+The first terminal-scroll usability hardening pass is implemented and
+validated.
+
+This pass fixes three root causes:
+
+- xterm dampens small pixel wheel deltas before a fullscreen TUI receives
+  mouse reports or alternate-screen arrow input. A physical wheel notch could
+  therefore produce no input until several events had accumulated.
+- On Windows, node-pty uses its `name` option internally but does not copy that
+  value into the child environment. WayTerminal displayed
+  `xterm-256color` while a child could inherit missing or stale `TERM`,
+  `COLORTERM`, and `TERM_PROGRAM` values.
+- Grok Build's Windows fullscreen renderer uses the normal buffer, clears and
+  redraws in place, emits no alternate-screen transition and exposes no mouse
+  tracking mode through ConPTY. xterm therefore has neither semantic history
+  nor a protocol signal that the wheel belongs to Grok. Grok also paints an
+  explicit `rgb(20,20,20)` background, so the result conflicts with a light
+  terminal palette and scrolling host history exposes the boundary between
+  the current dark frame and older light buffer rows.
+
+Normal-buffer output was separately tested. xterm already preserves a pinned
+viewport while additional output arrives and preserves its distance from the
+bottom across resize. No second viewport owner or symptom-level fit/reparent
+patch was added.
+
+## Delivered behavior
+
+- Physical mouse-wheel and trackpad distance is resolved into terminal rows.
+  Fractional trackpad and accelerated-wheel distance is carried instead of
+  discarded, with one terminal-page cap per browser event.
+- Fullscreen TUI wheel input is replayed as line-mode wheel events in a
+  microtask. xterm remains responsible for mouse protocol, coordinates, and
+  PTY input encoding.
+- The handler is active for wheel-capable mouse tracking (`vt200`, `drag`, or
+  `any`) and for the alternate-buffer fallback used by raw TUIs without mouse
+  tracking. Normal-buffer scrolling remains native xterm behavior.
+- `Shift+wheel` is an explicit host-scrollback escape hatch while a TUI owns
+  wheel input.
+- Sampled structured Renderer diagnostics record Session, buffer type,
+  mouse-tracking mode, report count, and `viewportY/baseY`; terminal content is
+  never logged.
+- Every default PTY receives `TERM=xterm-256color`, `COLORTERM=truecolor`, and
+  `TERM_PROGRAM=WayTerminal`. Explicit per-Run overrides remain authoritative,
+  and the selected non-sensitive values are present in `pty.start.succeeded`
+  diagnostics.
+- Every generic Shell Run also defaults `GROK_SCREEN_MODE=minimal`. This uses
+  Grok's scrollback-native renderer, which prints finalized blocks into xterm
+  history and inherits the terminal foreground/background instead of painting
+  a fullscreen black canvas. The setting is process-local, is included in
+  `pty.start.succeeded`, never writes user/project Grok configuration, and can
+  be overridden by an explicit per-Run environment.
+
+This does not manufacture semantic history that a TUI erased in place and
+never placed in xterm scrollback. Cross-Renderer terminal snapshots or a
+structured Agent transcript remain separate future work.
+
+The dark Codex composer strip shown in the light WayTerminal theme has a
+different cause. Codex itself emits `ESC[48;2;41;41;41m` for that local input
+surface. `COLORFGBG=0;15` does not change it; only `NO_COLOR` removes all Codex
+color styling. WayTerminal deliberately does not rewrite application-owned
+truecolor ANSI sequences, because doing so would corrupt contrast and syntax
+colors. This is not the same failure as Grok's fullscreen canvas.
+
+> Superseded in part by "Codex second pass" below. The conclusion that the
+> styling is application-owned holds. What was not known then: Codex *asks*
+> WayTerminal for the terminal colours and then ignores the answer, and there
+> is no Codex-side equivalent of `GROK_SCREEN_MODE` to recover from it.
+
+## Real Grok/Codex PTY diagnosis
+
+The installed binaries were launched through node-pty at 120x40 with the same
+terminal capability environment as WayTerminal. Initial output was inspected
+only for control sequences; prompt/response content was not logged.
+
+| Probe | Alternate enter | Mouse enable | Explicit background | Result |
+|---|---:|---:|---|---|
+| `grok` | 0 | 0 | `48;2;20;20;20` | fullscreen redraw in normal buffer |
+| `grok` + `COLORFGBG=0;15` | 0 | 0 | `48;2;20;20;20` | light hint does not change Grok theme |
+| `grok --minimal` | 0 | 0 | none | terminal-native palette and history |
+| `grok` + `GROK_SCREEN_MODE=minimal` | 0 | 0 | none | same compatibility outcome without config writes |
+| `codex` | 0 | 0 | `48;2;41;41;41` | application-owned composer styling |
+| `codex` (light/dark/no OSC 11 reply) | 0 | 0 | `48;2;41;41;41` | identical bytes: Codex ignores the reported colour |
+| `codex --no-alt-screen` | 0 | 0 | `48;2;41;41;41` | flag is a no-op on ConPTY; still zero scrollback |
+
+`GROK_SCREEN_MODE=fullscreen` restored the explicit dark background, and an
+invalid mode returned to the same fullscreen behavior. This makes the
+environment value observable and regression-testable rather than relying on a
+CSS guess. Existing PTYs retain the environment they started with; validation
+of the new behavior requires starting a new Run.
+
+## Codex second pass (2026-07-27)
+
+Reported symptoms: the Codex composer and banner are illegible in the light
+WayTerminal theme, and a large Codex conversation cannot be scrolled back.
+
+Method: `codex.exe` v0.145.0 was driven through node-pty/ConPTY with
+WayTerminal's terminal capability environment, and the captured byte stream was
+replayed through `@xterm/headless@6.0.0` — the same parser core as the shipped
+`@xterm/xterm@6.0.0`. Only control sequences and the rendered grid were
+inspected; prompt and response content was never logged. An earlier
+hand-written VT model reported ~519 scrollback lines for the same capture and
+was wrong; the xterm core is the authority used below.
+
+### Styling: Codex queries the terminal colour and ignores the reply
+
+Codex emits `OSC 10;?` and `OSC 11;?` roughly 278–627 ms after start. Three
+runs — replying with a light background, replying with a dark background, and
+never replying — produced a byte-identical palette: background
+`48;2;41;41;41`, foregrounds including `187;187;187` and `144;144;144`. Those
+mid-greys are what disappear against the light theme's `#fbfbf8`.
+
+xterm.js 6.0 does implement the OSC 10/11 query and report path, so this is not
+a missing WayTerminal capability. A binary scan of `codex.exe` found
+`tui.resume_cwd`, `tui.keymap`, and `tui.log` but **no `tui.theme`** and no
+`CODEX_*` colour variable: v0.145.0 is dark-only and unconfigurable.
+
+Because nothing WayTerminal reports can change Codex's palette, the Session now
+owns the pane palette instead — see "Delivered behavior (second pass)".
+
+### Scrollback: Codex emits no scrollback at all
+
+| Capture | rows | `buffer.normal.baseY` |
+|---|---:|---:|
+| 12 interactive slash commands | 20 | 0 |
+| same, with `--no-alt-screen` | 20 | 0 |
+| `/help` + `/status` | 30 | 0 |
+
+`buffer.length === rows` in every interactive capture. Codex never enters the
+alternate screen (`ESC[?1049h` count 0), emits exactly one `ESC[2J` at startup,
+uses no DECSTBM scroll region, and repaints in place via absolute CUP. The
+documented `--no-alt-screen` flag ("preserving terminal scrollback history") is
+a no-op on Windows/ConPTY — verified, not assumed.
+
+Codex also never enables mouse tracking (`?1000/1002/1003/1006` all absent); it
+enables only `?1004h` (focus) and `?2004h` (bracketed paste). So both paths are
+dead: xterm has no history to scroll, and the wheel never reaches Codex.
+WayTerminal's TUI wheel handler is correctly inert here — `usesTuiWheelInput()`
+is false, and it hands the event back to native xterm scrolling.
+
+Codex's own history navigation does work through WayTerminal. Driving the keys
+and replaying the frames confirmed:
+
+- `Ctrl+T` opens the TRANSCRIPT pager (`↑/↓ scroll · pgup/pgdn page ·
+  home/end jump · q quit`);
+- `PageUp` inside the pager reaches 0% and the first banner;
+- `Shift+Up` / `Shift+Down` scroll the chat view.
+
+`handleTerminalKeyEvent` in `App.vue` intercepts only `Ctrl/Cmd+V`,
+`Shift+Insert`, and `Ctrl/Cmd+C` with a selection, so those keys pass straight
+through.
+
+WayTerminal cannot manufacture history Codex never emitted. What it can stop
+doing is advertising a gesture that provably does nothing.
+
+## Delivered behavior (second pass)
+
+- A Session owns a persisted **pane palette** (`follow-app`, `dark`, `light`;
+  schema v5, `sessions.terminal_appearance`, defaulted to `follow-app` with a
+  `CHECK` constraint). It is presentation-only, so unlike the shell profile it
+  applies to a live xterm and never requires stopping a Run. Pinning a Codex
+  Session to `dark` removes the illegible-grey and dark-composer-strip
+  symptoms without WayTerminal rewriting application-owned ANSI.
+- The status bar no longer claims `Shift+wheel history` unconditionally. It
+  reads `Shift+wheel scrollback` only when the focused pane's xterm actually
+  holds scrollback, and otherwise reads `app owns history` with a tooltip
+  naming Codex's `Ctrl+T` / `Shift+Up` / `Shift+Down`. Availability is tracked
+  from `Terminal.onLineFeed` on the `baseY > 0` edge, which flips at most once
+  per pane.
+
+Wheel-to-key translation was considered and rejected: in Codex's chat view a
+bare `Up` recalls prompt history, which would clobber a Prompt Draft.
+
+## Evidence
+
+Commands:
+
+```text
+pnpm exec vitest run --config vitest.config.ts apps/desktop/tests/terminal-tui-wheel.test.ts apps/desktop/tests/pty-environment.test.ts
+pnpm test
+pnpm lint
+pnpm typecheck
+pnpm build
+node apps/desktop/scripts/validate-wp45-electron.mjs
+```
+
+Results:
+
+- focused wheel/environment contracts: 12/12
+- complete automated suite (first pass): 253/253, 38 files
+- complete automated suite (after the Codex second pass): 260/260, 39 files
+- lint: pass
+- typecheck: pass
+- Electron Vite production build: pass
+- source Electron matrix: 19/19 for the wheel/input-routing pass; **not** rerun
+  for the Codex second pass, which is covered by unit contracts only
+
+Source Electron report:
+
+```text
+C:\Users\11918\AppData\Local\Temp\wayterminal-wp45-validation-20260727094726\report.json
+```
+
+A repeat attempt after the final rebuild reached the native active-Run close
+confirmation during the validation harness's restart phase and timed out. It
+did not produce a pass and is not counted above. The exact validation process
+tree was identified and terminated; its retained diagnostics are under:
+
+```text
+C:\Users\11918\AppData\Local\Temp\wayterminal-wp45-validation-20260727095212
+```
+
+The timeout occurred after the harness left an automatically started Run live
+before `Browser.close`; it did not expose a wheel, PTY environment, build, or
+test failure. The earlier complete 19-check report remains the source Electron
+evidence for the wheel/input-routing pass. After adding the process-local Grok
+minimal-mode environment, the focused contracts, complete automated suite,
+lint, typecheck, and production build were rerun and passed; the source
+Electron matrix was not rerun for that final environment-only change.
+
+The packaged `win-unpacked` and installed Preview matrices were not rerun for
+this follow-up pass, so this record makes no packaged-artifact claim.
+
+## Regression contracts
+
+`apps/desktop/tests/terminal-tui-wheel.test.ts` covers:
+
+- one small physical notch producing one immediate line-mode report;
+- fractional trackpad accumulation and direction changes;
+- accelerated mouse-wheel distance carry and pathological burst capping;
+- mouse-reporting normal-buffer TUI input;
+- raw alternate-screen TUI input without mouse tracking;
+- `Shift+wheel` host-history ownership and native normal-buffer ownership when
+  mouse tracking is off;
+- normal-buffer pin preservation during output and resize.
+
+`apps/desktop/tests/pty-environment.test.ts` covers:
+
+- replacement of stale inherited terminal capability values;
+- process-local Grok scrollback-native default;
+- explicit per-Run override precedence.
+
+`apps/desktop/tests/terminal-appearance.test.ts` covers:
+
+- `follow-app` tracking the app theme and explicit palettes overriding it;
+- `follow-app` as the default, so migrated Sessions keep prior behaviour;
+- rejection of a palette the pane registry cannot render;
+- the update result never carrying `ACTIVE_RUN_EXISTS` — restyling a pane
+  cannot require stopping a Run;
+- the status bar no longer hardcoding `Shift+wheel history`.
+
+`apps/desktop/tests/database.test.ts` additionally covers migration 5:
+`terminal_appearance` backfilling existing Sessions to `follow-app`, accepting
+`dark`, and rejecting an unknown palette at the database boundary.

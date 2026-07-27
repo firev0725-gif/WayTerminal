@@ -16,7 +16,8 @@ export const sessionChannels = {
   start: 'session:start',
   stop: 'session:stop',
   close: 'session:close',
-  updateShellProfile: 'session:updateShellProfile'
+  updateShellProfile: 'session:updateShellProfile',
+  updateTerminalAppearance: 'session:updateTerminalAppearance'
 } as const;
 
 export const runStatusSchema = z.enum([
@@ -40,6 +41,25 @@ export const agentTypeSchema = z.enum([
 ]);
 
 export type AgentType = z.infer<typeof agentTypeSchema>;
+
+/**
+ * Palette a Session's terminal pane renders with.
+ *
+ * `follow-app` tracks the application theme. The explicit values exist because
+ * some agent CLIs hardcode their own palette and ignore the OSC 10/11 colour
+ * the terminal reports — Codex is the verified case: it queries both and paints
+ * `48;2;41;41;41` regardless of the answer. Nothing WayTerminal reports back
+ * can change that, so the Session gets to pin a matching pane palette instead.
+ */
+export const terminalAppearanceSchema = z.enum([
+  'follow-app',
+  'dark',
+  'light'
+]);
+
+export type TerminalAppearance = z.infer<typeof terminalAppearanceSchema>;
+
+export const DEFAULT_TERMINAL_APPEARANCE: TerminalAppearance = 'follow-app';
 
 export const persistenceErrorCodes = [
   'UNKNOWN_SESSION',
@@ -106,6 +126,7 @@ export const sessionSchema = z
     command: z.string().nullable(),
     args: z.array(z.string()).nullable(),
     agentType: agentTypeSchema,
+    terminalAppearance: terminalAppearanceSchema,
     createdAt: z.string().min(1),
     updatedAt: z.string().min(1)
   })
@@ -637,6 +658,50 @@ export type SessionUpdateShellProfileResult = z.infer<
   typeof sessionUpdateShellProfileResultSchema
 >;
 
+export const sessionUpdateTerminalAppearanceRequestSchema = z
+  .object({
+    sessionId: z.uuid(),
+    terminalAppearance: terminalAppearanceSchema
+  })
+  .strict();
+
+export type SessionUpdateTerminalAppearanceRequest = z.infer<
+  typeof sessionUpdateTerminalAppearanceRequestSchema
+>;
+
+/**
+ * Unlike the shell profile, the pane palette is presentation-only and takes
+ * effect on the live xterm, so an active Run is not a reason to refuse.
+ */
+export const sessionUpdateTerminalAppearanceResultSchema =
+  z.discriminatedUnion('ok', [
+    z
+      .object({
+        ok: z.literal(true),
+        value: sessionSchema
+      })
+      .strict(),
+    z
+      .object({
+        ok: z.literal(false),
+        error: z
+          .object({
+            code: z.enum([
+              'INVALID_REQUEST',
+              'UNKNOWN_SESSION',
+              'INTERNAL_ERROR'
+            ]),
+            message: z.string().min(1)
+          })
+          .strict()
+      })
+      .strict()
+  ]);
+
+export type SessionUpdateTerminalAppearanceResult = z.infer<
+  typeof sessionUpdateTerminalAppearanceResultSchema
+>;
+
 export interface WorkspaceApi {
   bootstrap(): Promise<WorkspaceCatalogResult>;
   create(request: WorkspaceCreateRequest): Promise<WorkspaceCatalogResult>;
@@ -654,4 +719,8 @@ export interface SessionApi {
   updateShellProfile(
     request: SessionUpdateShellProfileRequest
   ): Promise<SessionUpdateShellProfileResult>;
+  /** Pins (or unpins) the pane palette for this Session. Safe during a Run. */
+  updateTerminalAppearance(
+    request: SessionUpdateTerminalAppearanceRequest
+  ): Promise<SessionUpdateTerminalAppearanceResult>;
 }

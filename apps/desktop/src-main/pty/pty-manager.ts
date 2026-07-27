@@ -13,6 +13,17 @@ import {
 const execFileAsync = promisify(execFile);
 const PROCESS_EXIT_TIMEOUT_MS = 5_000;
 const PROCESS_TREE_INSPECTION_TIMEOUT_MS = 5_000;
+const DEFAULT_TERMINAL_ENVIRONMENT = {
+  TERM: 'xterm-256color',
+  COLORTERM: 'truecolor',
+  TERM_PROGRAM: 'WayTerminal',
+  // Grok's Windows fullscreen renderer owns an in-memory conversation view
+  // but does not advertise mouse tracking through ConPTY. Its official
+  // scrollback-native mode lets xterm own history and inherits the terminal
+  // palette, which keeps both wheel input and light/dark themes coherent.
+  // This is process-local; WayTerminal never writes the user's Grok config.
+  GROK_SCREEN_MODE: 'minimal'
+} as const;
 const WINDOWS_PROCESS_TREE_SCRIPT = `
 $ErrorActionPreference = 'Stop'
 $rootProcessId = [int]$env:WAYTERMINAL_PROCESS_TREE_ROOT_PID
@@ -377,6 +388,18 @@ export class PtyManager {
         cwd: request.cwd,
         cols: request.cols,
         rows: request.rows,
+        term:
+          request.env?.TERM ??
+          DEFAULT_TERMINAL_ENVIRONMENT.TERM,
+        colorTerm:
+          request.env?.COLORTERM ??
+          DEFAULT_TERMINAL_ENVIRONMENT.COLORTERM,
+        termProgram:
+          request.env?.TERM_PROGRAM ??
+          DEFAULT_TERMINAL_ENVIRONMENT.TERM_PROGRAM,
+        grokScreenMode:
+          request.env?.GROK_SCREEN_MODE ??
+          DEFAULT_TERMINAL_ENVIRONMENT.GROK_SCREEN_MODE,
         pid: process.pid
       },
       error: undefined
@@ -1218,7 +1241,7 @@ function spawnPty(request: StartPtyRequest): PtyProcessBoundary {
     cwd: request.cwd,
     cols: request.cols,
     rows: request.rows,
-    env: mergeProcessEnv(request.env)
+    env: createPtyEnvironment(request.env)
   });
 }
 
@@ -1290,7 +1313,14 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-function mergeProcessEnv(
+/**
+ * node-pty sets TERM from `name` on Unix, but its Windows backend only uses
+ * `name` internally and passes the supplied environment through unchanged.
+ * Declare the emulator capabilities and process-local TUI compatibility
+ * defaults explicitly so every Windows Run sees the same contract. A caller
+ * may still deliberately override any value.
+ */
+export function createPtyEnvironment(
   overrides?: Record<string, string>
 ): Record<string, string> {
   const env: Record<string, string> = {};
@@ -1299,6 +1329,7 @@ function mergeProcessEnv(
       env[key] = value;
     }
   }
+  Object.assign(env, DEFAULT_TERMINAL_ENVIRONMENT);
   if (overrides !== undefined) {
     Object.assign(env, overrides);
   }

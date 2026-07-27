@@ -832,6 +832,7 @@ p {
 }
 
 .terminal-heading {
+  grid-row: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -883,6 +884,7 @@ p {
 }
 
 .terminal-surface {
+  grid-row: 2;
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -892,6 +894,7 @@ p {
 }
 
 .prompt-composer {
+  grid-row: 3;
   min-width: 0;
   padding: 8px 10px 9px;
   border-top: 1px solid var(--border-paper);
@@ -1275,6 +1278,7 @@ p {
 }
 
 .terminal-statusbar {
+  grid-row: 4;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1316,6 +1320,24 @@ p {
 
 .text-button:hover {
   background: var(--subtle-hover);
+}
+
+.text-button.prompt-toggle {
+  border: 1px solid var(--border);
+  color: var(--text-soft);
+  background: var(--control);
+}
+
+.text-button.prompt-toggle:hover {
+  border-color: var(--create-border-hover);
+  color: var(--create-text-hover);
+  background: var(--create-bg-hover);
+}
+
+.text-button.prompt-toggle[aria-expanded='true'] {
+  border-color: var(--create-border);
+  color: var(--create-text);
+  background: var(--create-bg);
 }
 
 .text-button.danger {

@@ -2,6 +2,14 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal, type ITheme } from '@xterm/xterm';
 
 import type { AppTheme } from '../../src-shared/ui-contract';
+import {
+  DEFAULT_TERMINAL_APPEARANCE,
+  type TerminalAppearance
+} from '../../src-shared/persistence-contract';
+import {
+  attachTerminalTuiWheelHandler,
+  type TerminalWheelDiagnostic
+} from '../terminal/terminal-tui-wheel';
 
 import type {
   TerminalCommandError,
@@ -27,6 +35,8 @@ export interface SessionPane {
   lastDimensions: string;
   opened: boolean;
   inputBound: boolean;
+  /** Persisted per-Session palette pin; `follow-app` tracks the app theme. */
+  terminalAppearance: TerminalAppearance;
 }
 
 /**
@@ -82,6 +92,14 @@ const terminalThemes: Record<AppTheme, ITheme> = {
   }
 };
 
+/** Resolves the concrete xterm palette for one pane. */
+export function resolvePanePalette(
+  theme: AppTheme,
+  appearance: TerminalAppearance
+): AppTheme {
+  return appearance === 'follow-app' ? theme : appearance;
+}
+
 /** One xterm + lifecycle state per Session so multiple Runs can stay alive. */
 export class SessionPaneRegistry {
   readonly #panes = new Map<string, SessionPane>();
@@ -91,7 +109,27 @@ export class SessionPaneRegistry {
     { sessionId: string; exitCode: number }
   >();
   readonly #confirmedStops = new Map<string, string>();
+  readonly #appearances = new Map<string, TerminalAppearance>();
   #theme: AppTheme = 'light';
+  #onPaneStateChanged: (() => void) | null = null;
+
+  /**
+   * Lets the Renderer re-render when a pane fact changes outside a lifecycle
+   * event — currently only host scrollback becoming available.
+   */
+  observePaneState(listener: () => void): void {
+    this.#onPaneStateChanged = listener;
+  }
+
+  /**
+   * True once this pane's xterm owns replayable history. Fullscreen TUIs that
+   * repaint a fixed viewport (verified: Codex) never produce any, so the
+   * host-scrollback wheel gesture has nothing to scroll.
+   */
+  hasHostScrollback(sessionId: string): boolean {
+    const pane = this.#panes.get(sessionId);
+    return pane !== undefined && pane.terminal.buffer.active.baseY > 0;
+  }
 
   ensure(sessionId: string): SessionPane {
     const existing = this.#panes.get(sessionId);
@@ -99,6 +137,8 @@ export class SessionPaneRegistry {
       return existing;
     }
 
+    const appearance =
+      this.#appearances.get(sessionId) ?? DEFAULT_TERMINAL_APPEARANCE;
     const terminal = new Terminal({
       cursorBlink: true,
       cursorStyle: 'bar',
@@ -107,10 +147,27 @@ export class SessionPaneRegistry {
       fontSize: 14,
       lineHeight: 1.28,
       scrollback: 10_000,
-      theme: { ...terminalThemes[this.#theme] }
+      theme: {
+        ...terminalThemes[resolvePanePalette(this.#theme, appearance)]
+      }
     });
     const fitAddon = new FitAddon();
     terminal.loadAddon(fitAddon);
+    const wheelDiagnosticSink =
+      createTerminalWheelDiagnosticSink(sessionId);
+    attachTerminalTuiWheelHandler(terminal, {
+      onDiagnostic: wheelDiagnosticSink
+    });
+    // Fires per line, not per byte. The scrollback flag only ever flips once
+    // per pane, so notify the Renderer on that edge and stay quiet after.
+    let hadScrollback = false;
+    terminal.onLineFeed(() => {
+      const nowHasScrollback = terminal.buffer.active.baseY > 0;
+      if (nowHasScrollback !== hadScrollback) {
+        hadScrollback = nowHasScrollback;
+        this.#onPaneStateChanged?.();
+      }
+    });
 
     const pane: SessionPane = {
       sessionId,
@@ -122,7 +179,8 @@ export class SessionPaneRegistry {
       exitCode: null,
       lastDimensions: '',
       opened: false,
-      inputBound: false
+      inputBound: false,
+      terminalAppearance: appearance
     };
     this.#panes.set(sessionId, pane);
     return pane;
@@ -136,8 +194,36 @@ export class SessionPaneRegistry {
   setTheme(theme: AppTheme): void {
     this.#theme = theme;
     for (const pane of this.#panes.values()) {
-      pane.terminal.options.theme = { ...terminalThemes[theme] };
+      this.#applyPalette(pane);
     }
+  }
+
+  /**
+   * Pins this Session's pane palette. Applied to the live xterm immediately so
+   * an agent that hardcodes its own colours stops fighting the app theme
+   * without interrupting its Run.
+   */
+  setTerminalAppearance(
+    sessionId: string,
+    appearance: TerminalAppearance
+  ): void {
+    this.#appearances.set(sessionId, appearance);
+    const pane = this.#panes.get(sessionId);
+    if (pane === undefined) {
+      // Hydration runs for every Session in the Workspace; a pane that has not
+      // been mounted yet must not be forced into existence just to be styled.
+      return;
+    }
+    pane.terminalAppearance = appearance;
+    this.#applyPalette(pane);
+  }
+
+  #applyPalette(pane: SessionPane): void {
+    pane.terminal.options.theme = {
+      ...terminalThemes[
+        resolvePanePalette(this.#theme, pane.terminalAppearance)
+      ]
+    };
   }
 
   /**
@@ -522,4 +608,48 @@ export class SessionPaneRegistry {
     }
     return pane;
   }
+}
+
+function createTerminalWheelDiagnosticSink(
+  sessionId: string
+): (diagnostic: TerminalWheelDiagnostic) => void {
+  const sampleIntervalMs = 1_000;
+  let lastLoggedAt = Number.NEGATIVE_INFINITY;
+  let sampledEvents = 0;
+  let sampledReports = 0;
+
+  return (diagnostic) => {
+    sampledEvents += 1;
+    sampledReports += Math.abs(diagnostic.reportCount);
+    const now = performance.now();
+    if (
+      diagnostic.event !== 'terminal.tui_wheel.cancelled' &&
+      now - lastLoggedAt < sampleIntervalMs
+    ) {
+      return;
+    }
+
+    console.info(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        level: 'info',
+        component: 'renderer-terminal',
+        event: diagnostic.event,
+        sessionId,
+        context: {
+          mouseTrackingMode: diagnostic.mouseTrackingMode,
+          reportCount: diagnostic.reportCount,
+          sampledEvents,
+          sampledReports,
+          deltaMode: diagnostic.deltaMode,
+          bufferType: diagnostic.bufferType,
+          viewportY: diagnostic.viewportY,
+          baseY: diagnostic.baseY
+        }
+      })
+    );
+    lastLoggedAt = now;
+    sampledEvents = 0;
+    sampledReports = 0;
+  };
 }

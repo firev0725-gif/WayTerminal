@@ -88,7 +88,6 @@ let cdp;
 let focusLease;
 const liveSessionIds = new Set();
 let validationError;
-let cwdProbeSequence = 0;
 
 function record(name, evidence) {
   report.checks.push({ name, result: 'pass', evidence });
@@ -552,6 +551,7 @@ async function selectReadableSessionInUi(client, sessionId) {
 }
 
 async function setPromptDraftInUi(client, content) {
+  await ensurePromptComposerOpen(client);
   await waitFor(
     async () =>
       (await client.evaluate(`
@@ -588,6 +588,7 @@ async function setPromptDraftInUi(client, content) {
 }
 
 async function waitForPromptDraftInUi(client, expected) {
+  await ensurePromptComposerOpen(client);
   await waitFor(
     async () =>
       (await client.evaluate(`
@@ -602,6 +603,39 @@ async function waitForPromptDraftInUi(client, expected) {
       `)) === true,
     'Prompt Composer draft hydration',
     20_000
+  );
+}
+
+async function ensurePromptComposerOpen(client) {
+  await client.evaluate(`
+    (() => {
+      const button = document.querySelector(
+        'button[aria-controls="prompt-composer"]'
+      );
+      if (!(button instanceof HTMLButtonElement)) {
+        throw new Error('Prompt Composer toggle is missing');
+      }
+      if (button.getAttribute('aria-expanded') !== 'true') {
+        button.click();
+      }
+      return true;
+    })()
+  `);
+  await waitFor(
+    async () =>
+      (await client.evaluate(`
+        (() => {
+          const button = document.querySelector(
+            'button[aria-controls="prompt-composer"]'
+          );
+          const panel = document.querySelector('#prompt-composer');
+          return button instanceof HTMLButtonElement &&
+            button.getAttribute('aria-expanded') === 'true' &&
+            panel instanceof HTMLElement &&
+            getComputedStyle(panel).display !== 'none';
+        })()
+      `)) === true,
+    'expanded Prompt Composer'
   );
 }
 
@@ -641,6 +675,28 @@ async function clickButton(client, text, selector = 'button') {
   `);
 }
 
+async function waitForEnabledButton(
+  client,
+  text,
+  selector = 'button'
+) {
+  await waitFor(
+    async () =>
+      (await client.evaluate(`
+        (() => {
+          const button = [...document.querySelectorAll(
+            ${JSON.stringify(selector)}
+          )].find((candidate) =>
+            candidate.textContent?.replace(/\\s+/gu, ' ').trim()
+              .includes(${JSON.stringify(text)})
+          );
+          return button instanceof HTMLButtonElement && !button.disabled;
+        })()
+      `)) === true,
+    `enabled button containing "${text}"`
+  );
+}
+
 async function assertPrimaryActionAffordances(client) {
   const result = await client.evaluate(`
     (() => {
@@ -661,6 +717,7 @@ async function assertPrimaryActionAffordances(client) {
           rect.top + rect.height / 2
         );
         return {
+          className: button.className,
           width: Math.round(rect.width),
           labelFits: button.scrollWidth <= button.clientWidth,
           inViewport:
@@ -669,7 +726,13 @@ async function assertPrimaryActionAffordances(client) {
             rect.top >= 0 &&
             rect.bottom <= window.innerHeight,
           hitTarget: hit !== null && button.contains(hit),
-          visibleBorder: Number.parseFloat(style.borderTopWidth) >= 1,
+          borderTopWidth: style.borderTopWidth,
+          borderTopStyle: style.borderTopStyle,
+          borderTopColor: style.borderTopColor,
+          visibleBorder:
+            Number.parseFloat(style.borderTopWidth) > 0 &&
+            style.borderTopStyle !== 'none' &&
+            style.borderTopColor !== 'rgba(0, 0, 0, 0)',
           visibleBackground:
             style.backgroundColor !== 'rgba(0, 0, 0, 0)'
         };
@@ -699,6 +762,17 @@ async function assertPrimaryActionAffordances(client) {
       return {
         newWorkspace: measure(findButton('New Workspace')),
         newSession: measure(findButton('New session')),
+        promptToggle: measure(findButton('Prompt')),
+        promptDefaultCollapsed: (() => {
+          const button = document.querySelector(
+            'button[aria-controls="prompt-composer"]'
+          );
+          const panel = document.querySelector('#prompt-composer');
+          return button instanceof HTMLButtonElement &&
+            button.getAttribute('aria-expanded') === 'false' &&
+            panel instanceof HTMLElement &&
+            getComputedStyle(panel).display === 'none';
+        })(),
         titlebarAlignment:
           titlebarRect === undefined ||
           titlebarCenter === null ||
@@ -720,7 +794,11 @@ async function assertPrimaryActionAffordances(client) {
       };
     })()
   `);
-  const { titlebarAlignment, ...actions } = result;
+  const {
+    titlebarAlignment,
+    promptDefaultCollapsed,
+    ...actions
+  } = result;
   for (const [name, measurement] of Object.entries(actions)) {
     assert.notEqual(measurement, null, `${name} button is missing`);
     assert.equal(
@@ -751,6 +829,11 @@ async function assertPrimaryActionAffordances(client) {
   }
   assert.notEqual(titlebarAlignment, null, 'titlebar items are missing');
   assert.equal(
+    promptDefaultCollapsed,
+    true,
+    'Prompt Composer is not collapsed by default'
+  );
+  assert.equal(
     titlebarAlignment.allInside,
     true,
     `titlebar items overflow their row: ${JSON.stringify(titlebarAlignment)}`
@@ -768,6 +851,7 @@ async function createSessionFromUi(client) {
   const beforeIds = new Set(
     before.activeWorkspace.sessions.map((item) => item.session.id)
   );
+  await waitForEnabledButton(client, 'New session');
   await clickButton(client, 'New session');
   const created = await waitFor(
     async () => {
@@ -790,6 +874,11 @@ async function splitFromUi(client, direction) {
   const beforeIds = new Set(
     before.activeWorkspace.sessions.map((item) => item.session.id)
   );
+  await waitForEnabledButton(
+    client,
+    label,
+    '.terminal-controls button'
+  );
   await clickButton(client, label, '.terminal-controls button');
   const created = await waitFor(
     async () => {
@@ -806,9 +895,7 @@ async function splitFromUi(client, direction) {
   return created.session.id;
 }
 
-async function startSelectedFromUi(client, sessionId) {
-  await waitForSessionHost(client, sessionId);
-  await clickButton(client, 'Start', '.terminal-controls button');
+async function waitForStartedSession(client, sessionId, label) {
   const outcome = await waitFor(
     async () => {
       const snapshot = await bootstrap(client);
@@ -825,7 +912,7 @@ async function startSelectedFromUi(client, sessionId) {
       `);
       return error === null ? null : { error };
     },
-    `Run start for Session ${sessionId}`,
+    `${label} for Session ${sessionId}`,
     20_000
   );
   if (outcome.error !== undefined) {
@@ -835,7 +922,70 @@ async function startSelectedFromUi(client, sessionId) {
   }
   const { live } = outcome;
   liveSessionIds.add(sessionId);
+  await waitForRendererRunning(client, sessionId);
+  await waitForPowerShellPrompt(client, live.run.id);
   return live;
+}
+
+async function waitForRendererRunning(client, sessionId) {
+  await waitFor(
+    async () => {
+      const snapshot = await bootstrap(client);
+      if (
+        snapshot.activeWorkspace?.layout?.activeSessionId !== sessionId
+      ) {
+        return false;
+      }
+      return await client.evaluate(`
+        (() => {
+          const rowStatus = document.querySelector(
+            '.session-row.active .session-state code'
+          )?.textContent?.trim();
+          const stop = [...document.querySelectorAll(
+            '.terminal-controls button'
+          )].find((button) =>
+            button.textContent?.replace(/\\s+/gu, ' ').trim() === 'Stop'
+          );
+          return rowStatus === 'running' &&
+            stop instanceof HTMLButtonElement &&
+            !stop.disabled;
+        })()
+      `);
+    },
+    `Renderer running state for Session ${sessionId}`,
+    20_000
+  );
+}
+
+async function waitForPowerShellPrompt(client, runId, afterText) {
+  await waitFor(
+    async () => {
+      const events = await client.evaluate(
+        'window.__wp45DataEvents ?? []'
+      );
+      const text = compactTerminalText(
+        events
+          .filter((event) => event.runId === runId)
+          .map((event) => event.data)
+          .join('')
+      );
+      const afterIndex =
+        afterText === undefined ? 0 : text.lastIndexOf(afterText);
+      if (afterIndex === -1) {
+        return false;
+      }
+      const promptStart = text.indexOf(
+        'PS ',
+        afterIndex + (afterText?.length ?? 0)
+      );
+      return (
+        promptStart !== -1 &&
+        text.indexOf('>', promptStart + 3) !== -1
+      );
+    },
+    `PowerShell prompt for Run ${runId}`,
+    20_000
+  );
 }
 
 async function waitForSessionHost(client, sessionId, title) {
@@ -852,12 +1002,6 @@ async function waitForSessionHost(client, sessionId, title) {
           const activeTitle = document.querySelector(
             '.session-row.active strong'
           )?.textContent?.trim();
-          const start = [...document.querySelectorAll(
-            '.terminal-controls button'
-          )].find((button) =>
-            button.textContent?.replace(/\\s+/gu, ' ').trim()
-              .includes('Start')
-          );
           const powershell = document.querySelector(
             'select[aria-label="Shell profile"] ' +
             'option[value="powershell-7"]'
@@ -876,9 +1020,7 @@ async function waitForSessionHost(client, sessionId, title) {
                 host.querySelectorAll(':scope > .xterm').length === 1
             ) &&
             powershell instanceof HTMLOptionElement &&
-            !powershell.disabled &&
-            start instanceof HTMLButtonElement &&
-            !start.disabled;
+            !powershell.disabled;
         })()
       `);
     },
@@ -907,12 +1049,12 @@ async function stopSession(client, sessionId) {
 
 async function assertRunCwd(client, live, expectedRoot, marker) {
   await client.evaluate('window.__wp45DataEvents = []');
-  const probeToken = (++cwdProbeSequence).toString(36);
-  const prefix = `__WT${probeToken}=`;
-  const suffix = '=WT__';
+  const expectedSignature = Buffer.from(expectedRoot, 'utf8').toString(
+    'base64'
+  );
   const command =
-    `Write-Output ('${prefix}' + (Get-Location).Path + ` +
-    `'${suffix}')\r`;
+    `[Convert]::ToBase64String(` +
+    `[Text.Encoding]::UTF8.GetBytes((Get-Location).Path))\r`;
   expectOk(
     await client.evaluate(`
       window.wayterminal.terminal.write(${JSON.stringify({
@@ -922,9 +1064,8 @@ async function assertRunCwd(client, live, expectedRoot, marker) {
     `),
     `terminal.write(${marker})`
   );
-  let actualCwd;
   try {
-    actualCwd = await waitFor(
+    await waitFor(
       async () => {
         const events = await client.evaluate(
           'window.__wp45DataEvents ?? []'
@@ -933,11 +1074,7 @@ async function assertRunCwd(client, live, expectedRoot, marker) {
           .filter((event) => event.runId === live.run.id)
           .map((event) => event.data)
           .join('');
-        return (
-          collectDelimitedCandidates(text, prefix, suffix).find(
-            (candidate) => path.win32.isAbsolute(candidate)
-          ) ?? null
-        );
+        return compactTerminalText(text).includes(expectedSignature);
       },
       `${marker} output`,
       20_000
@@ -952,78 +1089,22 @@ async function assertRunCwd(client, live, expectedRoot, marker) {
     const text = matchingEvents
       .map((event) => event.data)
       .join('');
-    const prefixIndex = text.indexOf(prefix);
-    const suffixIndex =
-      prefixIndex === -1
-        ? -1
-        : text.indexOf(suffix, prefixIndex + prefix.length);
-    const delimitedValue =
-      prefixIndex === -1 || suffixIndex === -1
-        ? null
-        : text.slice(
-            prefixIndex + prefix.length,
-            suffixIndex
-          );
-    const withoutFormatting =
-      delimitedValue === null
-        ? null
-        : delimitedValue
-            .replaceAll(ansiCsiPattern, '')
-            .replaceAll(/\r\n|\n|\r/gu, '')
-            .trim();
+    const compact = compactTerminalText(text);
+    const decodedPaths = collectBase64WindowsPaths(compact);
     const diagnostics = {
       matchingEventCount: matchingEvents.length,
       receivedByteLength: Buffer.byteLength(text, 'utf8'),
-      prefixSeen: prefixIndex !== -1,
-      suffixAfterPrefixSeen: suffixIndex !== -1,
-      lineBreakCountWithinDelimitedValue:
-        delimitedValue?.match(/\r\n|\n|\r/gu)?.length ?? 0,
-      expectedCwdAfterRemovingFormatting:
-        withoutFormatting === null
-          ? false
-          : normalizeWindowsPath(withoutFormatting) ===
-            normalizeWindowsPath(expectedRoot),
-      delimitedCandidateCount: collectDelimitedCandidates(
-        text,
-        prefix,
-        suffix
-      ).length,
-      absolutePathCandidateCount: collectDelimitedCandidates(
-        text,
-        prefix,
-        suffix
-      ).filter((candidate) => path.win32.isAbsolute(candidate))
-        .length,
-      expectedPathCandidateCount: collectDelimitedCandidates(
-        text,
-        prefix,
-        suffix
-      ).filter(
-        (candidate) =>
-          path.win32.isAbsolute(candidate) &&
-          normalizeWindowsPath(candidate) ===
-            normalizeWindowsPath(expectedRoot)
-      ).length,
-      sanitizedAbsolutePathCandidates:
-        collectDelimitedCandidates(text, prefix, suffix)
-          .filter((candidate) => path.win32.isAbsolute(candidate))
-          .map((candidate) =>
-            candidate.replaceAll(
-              validationDirectory,
-              '<validation>'
-            )
-          )
+      expectedSignatureSeen: compact.includes(expectedSignature),
+      decodedPathCandidates: decodedPaths.map((candidate) =>
+        candidate.replaceAll(validationDirectory, '<validation>')
+      )
     };
     throw new Error(
       `${marker} output diagnostics: ${JSON.stringify(diagnostics)}`,
       { cause }
     );
   }
-  assert.equal(
-    normalizeWindowsPath(actualCwd),
-    normalizeWindowsPath(expectedRoot),
-    `${marker} reported CWD ${JSON.stringify(actualCwd)}, expected exact Workspace Root ${JSON.stringify(expectedRoot)}`
-  );
+  await waitForPowerShellPrompt(client, live.run.id, expectedSignature);
 }
 
 async function assertPromptDeliveredOnce(
@@ -1238,11 +1319,13 @@ async function assertClipboardPasteDeliveredOnce(
       const events = await client.evaluate(
         'window.__wp45DataEvents ?? []'
       );
-      return events
-        .filter((event) => event.runId === live.run.id)
-        .map((event) => event.data)
-        .join('')
-        .includes(clipboardText);
+      const output = compactTerminalText(
+        events
+          .filter((event) => event.runId === live.run.id)
+          .map((event) => event.data)
+          .join('')
+      );
+      return output.includes(clipboardText);
     },
     'clipboard paste PTY echo',
     5_000
@@ -1251,11 +1334,12 @@ async function assertClipboardPasteDeliveredOnce(
   const events = await client.evaluate(
     'window.__wp45DataEvents ?? []'
   );
-  const output = events
-    .filter((event) => event.runId === live.run.id)
-    .map((event) => event.data)
-    .join('')
-    .replaceAll(ansiCsiPattern, '');
+  const output = compactTerminalText(
+    events
+      .filter((event) => event.runId === live.run.id)
+      .map((event) => event.data)
+      .join('')
+  );
   const occurrences = output.split(clipboardText).length - 1;
   assert.equal(
     occurrences,
@@ -1492,8 +1576,22 @@ function collectDelimitedCandidates(text, prefix, suffix) {
   return candidates;
 }
 
-function normalizeWindowsPath(value) {
-  return path.win32.normalize(value).toUpperCase();
+function compactTerminalText(text) {
+  return text
+    .replaceAll(ansiOscPattern, '')
+    .replaceAll(ansiCsiPattern, '')
+    .replaceAll(/\r\n|\n|\r/gu, '');
+}
+
+function collectBase64WindowsPaths(text) {
+  const paths = new Set();
+  for (const token of text.match(/[A-Za-z0-9+/]{16,}={0,2}/gu) ?? []) {
+    const decoded = Buffer.from(token, 'base64').toString('utf8');
+    if (path.win32.isAbsolute(decoded)) {
+      paths.add(decoded);
+    }
+  }
+  return [...paths];
 }
 
 class CdpClient {
@@ -1625,10 +1723,14 @@ try {
   const actionAffordances = await assertPrimaryActionAffordances(cdp);
   record(
     'primary action affordances',
-    `New Workspace ${actionAffordances.newWorkspace.width}px and New session ${actionAffordances.newSession.width}px; both unclipped, uncovered, bordered, and filled; titlebar groups share one centered row`
+    `New Workspace ${actionAffordances.newWorkspace.width}px, New session ${actionAffordances.newSession.width}px, and collapsed Prompt ${actionAffordances.promptToggle.width}px; all unclipped, uncovered, bordered, and filled; titlebar groups share one centered row`
   );
   const newSessionId = await createSessionFromUi(cdp);
-  let live = await startSelectedFromUi(cdp, newSessionId);
+  let live = await waitForStartedSession(
+    cdp,
+    newSessionId,
+    'automatic New Session Run start'
+  );
   await assertRunCwd(cdp, live, allInOneRoot, 'WP45_NEW_SESSION_CWD');
   await assertClipboardPasteDeliveredOnce(
     cdp,
@@ -1764,9 +1866,10 @@ try {
   );
 
   const allInOneSplitSessionId = await splitFromUi(cdp, 'horizontal');
-  const allInOneLive = await startSelectedFromUi(
+  const allInOneLive = await waitForStartedSession(
     cdp,
-    allInOneSplitSessionId
+    allInOneSplitSessionId,
+    'automatic Split Run start'
   );
   await assertRunCwd(
     cdp,
@@ -1778,9 +1881,10 @@ try {
 
   await openWorkspaceInUi(cdp, deployId);
   const deploySplitSessionId = await splitFromUi(cdp, 'vertical');
-  const deployLive = await startSelectedFromUi(
+  const deployLive = await waitForStartedSession(
     cdp,
-    deploySplitSessionId
+    deploySplitSessionId,
+    'automatic Split Run start'
   );
   await assertRunCwd(
     cdp,

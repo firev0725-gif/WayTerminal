@@ -10,6 +10,7 @@ import {
   MIGRATION_3_APP_STATE_SQL,
   MIGRATION_3_WORKSPACES_REBUILD_SQL,
   MIGRATION_4_SQL,
+  MIGRATION_5_SQL,
   SCHEMA_VERSION
 } from './migrations';
 import { normalizeRootPathKey } from './path-normalization';
@@ -151,6 +152,24 @@ function migrate(db: SqliteDatabase): void {
         db.prepare(
           'INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)'
         ).run(4, new Date().toISOString());
+      });
+      apply();
+    }
+
+    const afterV4 = (
+      db
+        .prepare(
+          'SELECT MAX(version) AS version FROM schema_migrations'
+        )
+        .get() as { version: number | null }
+    ).version ?? 0;
+
+    if (afterV4 < 5) {
+      const apply = db.transaction(() => {
+        db.exec(MIGRATION_5_SQL);
+        db.prepare(
+          'INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)'
+        ).run(5, new Date().toISOString());
       });
       apply();
     }

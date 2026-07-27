@@ -12,6 +12,7 @@ import {
   PhArrowClockwise,
   PhCaretDown,
   PhCaretRight,
+  PhCaretUp,
   PhCircle,
   PhFile,
   PhFileCode,
@@ -52,8 +53,13 @@ import type {
   SessionDto,
   SessionSummaryDto,
   RunStatus,
+  TerminalAppearance,
   WorkspaceDto,
   WorkspaceSummaryDto
+} from '../src-shared/persistence-contract';
+import {
+  DEFAULT_TERMINAL_APPEARANCE,
+  terminalAppearanceSchema
 } from '../src-shared/persistence-contract';
 import type { LayoutRendererInvariant } from '../src-shared/layout-contract';
 import {
@@ -243,6 +249,8 @@ const createWorkspaceName = ref('');
 const createWorkspaceRoot = ref('');
 const renameWorkspaceOpen = ref(false);
 const renameWorkspaceName = ref('');
+const promptComposerOpen = ref(false);
+const promptComposerInput = ref<HTMLTextAreaElement | null>(null);
 /** Bumps when any pane lifecycle changes so computed status stays fresh. */
 const paneTick = ref(0);
 const paneRegistry = new SessionPaneRegistry();
@@ -429,6 +437,96 @@ watch(selectedSessionId, (sessionId) => {
   void promptController.activate(sessionId);
 });
 
+const selectedTerminalAppearance = computed<TerminalAppearance>(
+  () =>
+    selectedPersistedSession.value?.terminalAppearance ??
+    DEFAULT_TERMINAL_APPEARANCE
+);
+
+/**
+ * The wheel can only replay history the host terminal actually holds. A
+ * fullscreen TUI that repaints a fixed viewport (verified: Codex) never emits
+ * a scrollback line and never enables mouse tracking, so the gesture is inert
+ * and the status bar must say so instead of advertising it.
+ */
+const terminalHistoryHint = computed(() => {
+  void paneTick.value;
+  if (selectedSessionId.value === null) {
+    return 'Shift+wheel scrollback';
+  }
+  return paneRegistry.hasHostScrollback(selectedSessionId.value)
+    ? 'Shift+wheel scrollback'
+    : 'app owns history';
+});
+
+const terminalHistoryHintDetail = computed(() =>
+  terminalHistoryHint.value === 'app owns history'
+    ? 'This pane has no terminal scrollback: the foreground application repaints a fixed viewport and keeps its own history. Use the application’s own keys — Codex: Ctrl+T for the transcript pager, Shift+Up/Shift+Down to scroll.'
+    : 'Shift+wheel scrolls this pane’s terminal scrollback.'
+);
+
+async function onTerminalAppearanceChange(event: Event): Promise<void> {
+  const sessionId = selectedSessionId.value;
+  if (sessionId === null) {
+    return;
+  }
+  const target = event.target;
+  if (!(target instanceof HTMLSelectElement)) {
+    throw new Error('Pane palette change fired without a select target');
+  }
+  const parsed = terminalAppearanceSchema.safeParse(target.value);
+  if (!parsed.success) {
+    throw new Error(`Unsupported pane palette: ${target.value}`);
+  }
+  const terminalAppearance = parsed.data;
+
+  // Apply locally first so the live xterm restyles without waiting on IPC;
+  // a rejected write is surfaced and the persisted value re-syncs the pane.
+  paneRegistry.setTerminalAppearance(sessionId, terminalAppearance);
+  try {
+    const result =
+      await window.wayterminal.session.updateTerminalAppearance({
+        sessionId,
+        terminalAppearance
+      });
+    if (!result.ok) {
+      // Roll the optimistic restyle back to whatever persistence still holds.
+      paneRegistry.setTerminalAppearance(
+        sessionId,
+        selectedTerminalAppearance.value
+      );
+      failSession(sessionId, {
+        code: 'INTERNAL_ERROR',
+        message: `${result.error.code}: ${result.error.message}`
+      });
+      return;
+    }
+    patchSession(result.value);
+  } catch (cause) {
+    failSession(sessionId, {
+      code: 'INTERNAL_ERROR',
+      message: `Pane palette update failed: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    });
+  }
+}
+
+// Single sync point for the persisted pane palette so bootstrap, Workspace
+// switch, create, and update all land the same way.
+watch(
+  sessionSummaries,
+  (summaries) => {
+    for (const summary of summaries) {
+      paneRegistry.setTerminalAppearance(
+        summary.session.id,
+        summary.session.terminalAppearance
+      );
+    }
+  },
+  { deep: true, immediate: true }
+);
+
 const visibleProjectEntries = computed(() => {
   const query = fileQuery.value.trim().toLocaleLowerCase();
   if (query.length > 0) {
@@ -447,6 +545,7 @@ let resizeFrame: number | null = null;
 const surfaceHost = ref<HTMLElement | null>(null);
 
 onMounted(async () => {
+  paneRegistry.observePaneState(bumpPanes);
   window.addEventListener('focus', onRendererFocus);
   document.addEventListener(
     'visibilitychange',
@@ -1193,16 +1292,25 @@ async function loadShellProfiles(): Promise<boolean> {
   }
 }
 
-async function startTerminal(): Promise<void> {
-  if (!bootstrapReady.value || selectedSessionId.value === null) {
-    failSelected({
+async function startTerminal(
+  sessionId: string | null = selectedSessionId.value
+): Promise<void> {
+  if (!bootstrapReady.value || sessionId === null) {
+    failContext(sessionId, {
       code: 'INTERNAL_ERROR',
       message: 'Cannot start until workspace sessions are bootstrapped'
     });
     return;
   }
+  if (selectedSessionId.value !== sessionId) {
+    failSession(sessionId, {
+      code: 'INTERNAL_ERROR',
+      message: `Cannot start Session ${sessionId} because it is no longer the Active Pane`
+    });
+    return;
+  }
   if (rootUnavailable.value) {
-    failSelected({
+    failSession(sessionId, {
       code: 'INTERNAL_ERROR',
       message:
         rootUnavailableDetail.value ??
@@ -1211,7 +1319,7 @@ async function startTerminal(): Promise<void> {
     return;
   }
   if (!shellProfilesReady.value) {
-    failSelected({
+    failSession(sessionId, {
       code: 'INTERNAL_ERROR',
       message:
         'Cannot start a shell until shell profiles have been listed successfully'
@@ -1219,23 +1327,21 @@ async function startTerminal(): Promise<void> {
     return;
   }
 
-  const sessionId = selectedSessionId.value;
-  const sessionWorkspaceId =
-    selectedPersistedSession.value?.workspaceId;
-  if (sessionWorkspaceId === undefined) {
+  const persistedSession = sessionSummaries.value.find(
+    (item) => item.session.id === sessionId
+  )?.session;
+  if (persistedSession === undefined) {
     failSession(sessionId, {
       code: 'INTERNAL_ERROR',
-      message: `Session ${sessionId} has no owning Workspace metadata`
+      message: `Session ${sessionId} has no persisted metadata`
     });
     return;
   }
+  const sessionWorkspaceId = persistedSession.workspaceId;
   const shellProfileId = selectedShellProfileId.value;
   let markedStarting = false;
   try {
-    if (
-      selectedPersistedSession.value !== null &&
-      selectedPersistedSession.value.shellProfileId !== shellProfileId
-    ) {
+    if (persistedSession.shellProfileId !== shellProfileId) {
       const update =
         await window.wayterminal.session.updateShellProfile({
           sessionId,
@@ -1437,6 +1543,14 @@ async function splitActivePane(direction: SplitDirection): Promise<void> {
     });
     return;
   }
+  if (!shellProfilesReady.value) {
+    failSelected({
+      code: 'INTERNAL_ERROR',
+      message:
+        'Cannot split and start a Session until shell profiles have been listed successfully'
+    });
+    return;
+  }
   if (!(await flushPromptBeforeContextChange('split Pane'))) {
     return;
   }
@@ -1475,6 +1589,7 @@ async function splitActivePane(direction: SplitDirection): Promise<void> {
     await nextTick();
     fitAndResize();
     await confirmSelectedPaneReadable();
+    await startTerminal(result.value.session.id);
   } catch (cause) {
     failSession(targetSessionId, {
       code: 'INTERNAL_ERROR',
@@ -1726,6 +1841,19 @@ function onPromptInput(event: Event): void {
   promptController.updateDraft(target.value);
 }
 
+function togglePromptComposer(): void {
+  promptComposerOpen.value = !promptComposerOpen.value;
+  if (!promptComposerOpen.value) {
+    return;
+  }
+  void nextTick(() => {
+    const input = promptComposerInput.value;
+    if (input !== null && !input.disabled) {
+      input.focus();
+    }
+  });
+}
+
 async function sendPrompt(): Promise<void> {
   if (!canSendPrompt.value) {
     return;
@@ -1874,7 +2002,7 @@ async function restartTerminal(): Promise<void> {
   paneRegistry.resetIdle(sessionId);
   bumpPanes();
   await nextTick();
-  await startTerminal();
+  await startTerminal(sessionId);
 }
 
 async function createSessionTab(): Promise<void> {
@@ -1887,6 +2015,14 @@ async function createSessionTab(): Promise<void> {
       message:
         rootUnavailableDetail.value ??
         'Workspace root is unavailable; cannot create a Session'
+    });
+    return;
+  }
+  if (!shellProfilesReady.value) {
+    failSelected({
+      code: 'INTERNAL_ERROR',
+      message:
+        'Cannot create and start a Session until shell profiles have been listed successfully'
     });
     return;
   }
@@ -1927,7 +2063,7 @@ async function createSessionTab(): Promise<void> {
     selectedShellProfileId.value = created.shellProfileId;
 
     // If the new Session is already the sole (re-seeded) pane, focus it.
-    // Otherwise bind it into the active pane so Start has a mounted host.
+    // Otherwise bind it into the active pane before its automatic start.
     if (
       layoutContainsSession(result.value.layout.root, created.id)
     ) {
@@ -1936,10 +2072,14 @@ async function createSessionTab(): Promise<void> {
       await nextTick();
       fitAndResize();
       await confirmSelectedPaneReadable();
+      await startTerminal(created.id);
       return;
     }
 
     await selectSession(created.id);
+    if (selectedSessionId.value === created.id) {
+      await startTerminal(created.id);
+    }
   } catch (cause) {
     failContext(contextSessionId, {
       code: 'INTERNAL_ERROR',
@@ -2336,7 +2476,9 @@ function iconForEntry(entry: ProjectEntry): Component {
           <button
             class="new-session-button"
             type="button"
-            :disabled="rootUnavailable || !bootstrapReady"
+            :disabled="
+              rootUnavailable || !bootstrapReady || !shellProfilesReady
+            "
             @click="createSessionTab"
           >
             <PhPlus
@@ -2506,6 +2648,32 @@ function iconForEntry(entry: ProjectEntry): Component {
                 aria-hidden="true"
               />
             </label>
+            <label class="shell-picker">
+              <span class="sr-only">Pane palette</span>
+              <select
+                :value="selectedTerminalAppearance"
+                :disabled="selectedPersistedSession === null"
+                aria-label="Pane palette"
+                title="Pin this Session's terminal palette. Agents that hardcode their own colours (Codex) stay legible when pinned to Dark."
+                @change="onTerminalAppearanceChange"
+              >
+                <component
+                  :is="'button'"
+                  class="shell-picker-button"
+                >
+                  <selectedcontent />
+                </component>
+                <option value="follow-app">Palette: App theme</option>
+                <option value="dark">Palette: Dark</option>
+                <option value="light">Palette: Light</option>
+              </select>
+              <PhCaretDown
+                class="picker-caret"
+                :size="12"
+                weight="bold"
+                aria-hidden="true"
+              />
+            </label>
             <span class="encoding">UTF-8 · xterm-256color</span>
           </div>
         </header>
@@ -2550,7 +2718,11 @@ function iconForEntry(entry: ProjectEntry): Component {
             <button
               class="text-button"
               type="button"
-              :disabled="rootUnavailable || !bootstrapReady"
+              :disabled="
+                rootUnavailable ||
+                  !bootstrapReady ||
+                  !shellProfilesReady
+              "
               @click="createSessionTab"
             >
               New session
@@ -2608,6 +2780,8 @@ function iconForEntry(entry: ProjectEntry): Component {
         </div>
 
         <section
+          v-show="promptComposerOpen"
+          id="prompt-composer"
           class="prompt-composer"
           aria-label="Prompt Composer"
         >
@@ -2659,6 +2833,7 @@ function iconForEntry(entry: ProjectEntry): Component {
           <div class="prompt-composer-body">
             <textarea
               id="prompt-composer-input"
+              ref="promptComposerInput"
               :value="promptState.draft"
               :disabled="
                 selectedSessionId === null ||
@@ -2717,7 +2892,38 @@ function iconForEntry(entry: ProjectEntry): Component {
           </div>
 
           <div class="terminal-controls">
-            <span>Ctrl+C copy/interrupt · Ctrl+V paste</span>
+            <span :title="terminalHistoryHintDetail">
+              Ctrl+C copy/interrupt · Ctrl+V paste ·
+              {{ terminalHistoryHint }}
+            </span>
+            <button
+              class="text-button prompt-toggle"
+              type="button"
+              :title="
+                promptComposerOpen
+                  ? 'Hide Prompt Composer'
+                  : 'Show Prompt Composer'
+              "
+              aria-controls="prompt-composer"
+              :aria-expanded="promptComposerOpen"
+              @click="togglePromptComposer"
+            >
+              <PhPaperPlaneRight
+                :size="13"
+                weight="fill"
+              />
+              Prompt
+              <PhCaretDown
+                v-if="promptComposerOpen"
+                :size="11"
+                weight="bold"
+              />
+              <PhCaretUp
+                v-else
+                :size="11"
+                weight="bold"
+              />
+            </button>
             <button
               class="text-button"
               type="button"
@@ -2725,6 +2931,7 @@ function iconForEntry(entry: ProjectEntry): Component {
               aria-label="Split horizontally"
               :disabled="
                 rootUnavailable ||
+                  !shellProfilesReady ||
                   workspaceLayout === null ||
                   selectedSessionId === null
               "
@@ -2743,6 +2950,7 @@ function iconForEntry(entry: ProjectEntry): Component {
               aria-label="Split vertically"
               :disabled="
                 rootUnavailable ||
+                  !shellProfilesReady ||
                   workspaceLayout === null ||
                   selectedSessionId === null
               "

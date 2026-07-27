@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 /** Applied only when schema_migrations has no version 1 row. */
 export const MIGRATION_1_SQL = `
@@ -126,4 +126,15 @@ CREATE TABLE prompt_history (
 
 CREATE INDEX idx_prompt_history_session_created
   ON prompt_history(session_id, created_at DESC, id DESC);
+`;
+
+/**
+ * Per-Session terminal pane palette. Existing Sessions keep the previous
+ * behaviour by defaulting to `follow-app`; the CHECK keeps an unknown value
+ * out of the database instead of letting the Renderer discover it later.
+ */
+export const MIGRATION_5_SQL = `
+ALTER TABLE sessions
+  ADD COLUMN terminal_appearance TEXT NOT NULL DEFAULT 'follow-app'
+  CHECK (terminal_appearance IN ('follow-app', 'dark', 'light'));
 `;

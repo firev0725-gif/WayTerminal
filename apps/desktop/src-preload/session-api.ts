@@ -28,6 +28,8 @@ import {
   sessionStopResultSchema,
   sessionUpdateShellProfileRequestSchema,
   sessionUpdateShellProfileResultSchema,
+  sessionUpdateTerminalAppearanceRequestSchema,
+  sessionUpdateTerminalAppearanceResultSchema,
   workspaceChannels,
   workspaceCreateRequestSchema,
   workspaceOpenRequestSchema,
@@ -189,6 +191,16 @@ export function createSessionApi(
         payload
       );
       return sessionUpdateShellProfileResultSchema.parse(response);
+    },
+
+    async updateTerminalAppearance(request) {
+      const payload =
+        sessionUpdateTerminalAppearanceRequestSchema.parse(request);
+      const response = await ipcRenderer.invoke(
+        sessionChannels.updateTerminalAppearance,
+        payload
+      );
+      return sessionUpdateTerminalAppearanceResultSchema.parse(response);
     }
   };
 }

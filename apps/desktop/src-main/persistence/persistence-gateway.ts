@@ -17,6 +17,7 @@ import {
   type WorkspaceLayout
 } from '../../src-shared/layout-tree';
 import { DEFAULT_SHELL_PROFILE_ID } from '../../src-shared/shell-profiles';
+import { DEFAULT_TERMINAL_APPEARANCE } from '../../src-shared/persistence-contract';
 import type {
   AgentType,
   RunStatus,
@@ -24,6 +25,7 @@ import type {
   RootHealth,
   SessionDto,
   SessionSummaryDto,
+  TerminalAppearance,
   TerminalRunRecordDto,
   WorkspaceDto,
   WorkspaceSnapshotDto,
@@ -800,6 +802,7 @@ export class PersistenceGateway {
     cwd: string;
     shellProfileId: ShellProfileId;
     agentType?: AgentType;
+    terminalAppearance?: TerminalAppearance;
     command?: string | null;
     args?: string[] | null;
   }): SessionDto {
@@ -831,6 +834,7 @@ export class PersistenceGateway {
     cwd: string;
     shellProfileId: ShellProfileId;
     agentType?: AgentType;
+    terminalAppearance?: TerminalAppearance;
     command?: string | null;
     args?: string[] | null;
   }): SessionDto {
@@ -845,6 +849,8 @@ export class PersistenceGateway {
       command: input.command ?? null,
       args: input.args ?? null,
       agentType: input.agentType ?? 'none',
+      terminalAppearance:
+        input.terminalAppearance ?? DEFAULT_TERMINAL_APPEARANCE,
       createdAt: timestamp,
       updatedAt: timestamp
     };
@@ -852,8 +858,9 @@ export class PersistenceGateway {
     this.#db
       .prepare(
         `INSERT INTO sessions (
-          id, workspace_id, title, cwd, shell_profile_id, command, args_json, agent_type, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          id, workspace_id, title, cwd, shell_profile_id, command, args_json, agent_type,
+          terminal_appearance, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         session.id,
@@ -864,6 +871,7 @@ export class PersistenceGateway {
         session.command,
         session.args === null ? null : JSON.stringify(session.args),
         session.agentType,
+        session.terminalAppearance,
         session.createdAt,
         session.updatedAt
       );
@@ -986,6 +994,31 @@ export class PersistenceGateway {
          WHERE id = ?`
       )
       .run(shellProfileId, updatedAt, sessionId);
+    if (result.changes === 0) {
+      throw new PersistenceError(
+        'UNKNOWN_SESSION',
+        `Unknown session: ${sessionId}`
+      );
+    }
+    return this.getSession(sessionId);
+  }
+
+  /**
+   * Pane palette is presentation-only, so unlike the shell profile this is
+   * allowed while a Run is live — the Renderer restyles the existing xterm.
+   */
+  updateSessionTerminalAppearance(
+    sessionId: string,
+    terminalAppearance: TerminalAppearance
+  ): SessionDto {
+    const updatedAt = nowIso();
+    const result = this.#db
+      .prepare(
+        `UPDATE sessions
+         SET terminal_appearance = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(terminalAppearance, updatedAt, sessionId);
     if (result.changes === 0) {
       throw new PersistenceError(
         'UNKNOWN_SESSION',
@@ -1352,6 +1385,7 @@ interface SessionRow {
   command: string | null;
   args_json: string | null;
   agent_type: string;
+  terminal_appearance: string;
   created_at: string;
   updated_at: string;
 }
@@ -1395,6 +1429,7 @@ function mapSession(row: SessionRow): SessionDto {
         ? null
         : (JSON.parse(row.args_json) as string[]),
     agentType: row.agent_type as AgentType,
+    terminalAppearance: row.terminal_appearance as TerminalAppearance,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };

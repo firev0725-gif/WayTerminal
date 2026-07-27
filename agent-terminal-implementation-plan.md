@@ -4,7 +4,7 @@
 >
 > 执行模型从 [`docs/implementation/execution-roadmap.md`](docs/implementation/execution-roadmap.md) 开始；本文保存完整设计依据。
 
-实施状态（2026-07-26）：WP0–WP4.5、Windows x64 Preview Distribution 与主题系统已完成、验证并合入本地 `main`；验收证据见 [`wp45-validation.md`](docs/implementation/wp45-validation.md) 和 [`preview-packaging-validation.md`](docs/implementation/preview-packaging-validation.md)，Preview 门禁不等于完成最终 WP11。WP5 已在 `feat/wp5-interaction-state` 实现并通过 240 项测试、lint、typecheck、生产构建，以及源码、`win-unpacked`、已安装 Preview 各 19 项 Electron 检查；设计见 [`2026-07-26-wp5-interaction-state-design.md`](docs/design/2026-07-26-wp5-interaction-state-design.md)，证据见 [`wp5-validation.md`](docs/implementation/wp5-validation.md)。WP6 Agent Adapter 基础设施尚未开始。IDEA 风格 Git 工作台是可选后续，不阻塞 V1。
+实施状态（2026-07-27）：WP0–WP4.5、Windows x64 Preview Distribution 与主题系统已完成、验证并合入本地 `main`；验收证据见 [`wp45-validation.md`](docs/implementation/wp45-validation.md) 和 [`preview-packaging-validation.md`](docs/implementation/preview-packaging-validation.md)，Preview 门禁不等于完成最终 WP11。WP5 已在 `feat/wp5-interaction-state` 实现并通过原始 240 项测试、lint、typecheck、生产构建，以及源码、`win-unpacked`、已安装 Preview 各 19 项 Electron 检查；设计见 [`2026-07-26-wp5-interaction-state-design.md`](docs/design/2026-07-26-wp5-interaction-state-design.md)，证据见 [`wp5-validation.md`](docs/implementation/wp5-validation.md)。同分支后续完成终端 TUI 滚动加固：保留物理滚轮/触控板距离、覆盖 raw alternate-screen、提供 `Shift+wheel` 宿主历史，显式声明 Windows PTY 终端能力，并让通用 Shell 中手动启动的 Grok 默认进入进程级 scrollback-native 模式；该模式不修改 Grok 配置，也不等同于一等 Adapter。验证证据见 [`terminal-tui-scroll-validation.md`](docs/implementation/terminal-tui-scroll-validation.md)，尚未重跑打包产物矩阵。WP6 Agent Adapter 基础设施尚未开始。IDEA 风格 Git 工作台是可选后续，不阻塞 V1。
 
 ---
 
@@ -57,6 +57,7 @@ V1 采用 Windows-first 策略：
 - “一等 Adapter”表示具备版本检测、capabilities、Integration Health、结构化事件契约测试和显式降级，不表示四个 Agent 功能完全对齐
 - Agent Status 必须拆分为 Activity、Attention 和 Integration Health，并显示 Adapter capabilities
 - 未纳入一等集成的任何 CLI 都不得通过终端文本解析伪造状态
+- 通用 Shell Run 默认向子进程提供 `GROK_SCREEN_MODE=minimal`，只解决手动启动 Grok 时的终端原生滚动与配色兼容；它不写 `~/.grok`/项目配置、不绑定 Grok Conversation ID，也不取代后续 Grok Adapter
 
 ---
 
@@ -177,6 +178,7 @@ WP4.5 锁定规则：
 - 等价的 Windows 路径只能注册一次；名称可以重复，UI 同时显示路径
 - 创建 Workspace 时原子创建一个 idle `Shell` Session 和单 Pane 布局，但不创建 PTY 或 Run
 - 新建和分屏创建的 Session 默认把 Workspace Root 保存为 Session Launch Directory
+- 用户通过 `New session` 或 Split 显式创建的 Session，在权威 Session/Layout 提交且 Pane 挂载后自动启动精确的新 Session；Workspace 的初始 idle Session、应用启动、Renderer reload、Workspace open 和选择已有 idle Session 都不得触发自动 Run
 - Root 缺失或不可访问时明确失败，不回退到 `process.cwd()`、其他 Workspace 或应用启动目录
 - 新安装允许零 Workspace，并显示显式创建/选择目录空态
 - 旧数据库保留原 Workspace 身份，并一次性迁移为 Active Workspace
@@ -370,7 +372,7 @@ export interface AgentStatusSnapshot {
 
 1. 左侧 Workspace 和 Session 列表
 2. 中间终端分屏区域
-3. 底部长 Prompt Composer
+3. 底部默认折叠、由 `Prompt` 按钮展开的长 Prompt Composer
 4. 顶部工作区和命令入口
 
 WP4.5 的 Workspace selector 必须显示自定义名称和 Root，支持创建、重命名、打开与切换。每个 Workspace 显示活跃 Run 数量；切换后中间区域使用该 Workspace 的权威 Session/Layout 快照，隐藏 Workspace 的 Main-owned Run 继续运行。

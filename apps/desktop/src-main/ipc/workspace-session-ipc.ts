@@ -43,6 +43,7 @@ import {
   sessionStartRequestSchema,
   sessionStopRequestSchema,
   sessionUpdateShellProfileRequestSchema,
+  sessionUpdateTerminalAppearanceRequestSchema,
   workspaceChannels,
   workspaceCreateRequestSchema,
   workspaceOpenRequestSchema,
@@ -54,6 +55,7 @@ import {
   type SessionStopResult,
   type SessionSummaryDto,
   type SessionUpdateShellProfileResult,
+  type SessionUpdateTerminalAppearanceResult,
   type WorkspaceCatalogSnapshot,
   type WorkspaceSelectRootResult
 } from '../../src-shared/persistence-contract';
@@ -106,6 +108,7 @@ export function registerWorkspaceSessionIpcHandlers({
     sessionChannels.stop,
     sessionChannels.close,
     sessionChannels.updateShellProfile,
+    sessionChannels.updateTerminalAppearance,
     layoutChannels.split,
     layoutChannels.splitCreate,
     layoutChannels.closePane,
@@ -574,6 +577,25 @@ export function registerWorkspaceSessionIpcHandlers({
           const session = persistence.updateSessionShellProfile(
             request.sessionId,
             request.shellProfileId
+          );
+          return { ok: true as const, value: session };
+        }
+      )
+  );
+
+  ipcMain.handle(
+    sessionChannels.updateTerminalAppearance,
+    async (event, payload): Promise<SessionUpdateTerminalAppearanceResult> =>
+      await handleRequest(
+        sessionChannels.updateTerminalAppearance,
+        event,
+        payload,
+        sessionUpdateTerminalAppearanceRequestSchema,
+        logSink,
+        (request) => {
+          const session = persistence.updateSessionTerminalAppearance(
+            request.sessionId,
+            request.terminalAppearance
           );
           return { ok: true as const, value: session };
         }

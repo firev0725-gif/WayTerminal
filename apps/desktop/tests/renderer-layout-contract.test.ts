@@ -68,7 +68,23 @@ describe('renderer terminal layout contract', () => {
     );
   });
 
-  test('disables Session creation, split, and Run start when Root is unavailable', () => {
+  test('auto-starts only Sessions created by explicit New session or Split actions', () => {
+    const source = readAppSource();
+    const createSession = readFunction(source, 'createSessionTab');
+    const splitSession = readFunction(source, 'splitActivePane');
+
+    expect(
+      createSession.match(/await startTerminal\(created\.id\);/g)
+    ).toHaveLength(2);
+    expect(splitSession).toContain(
+      'await startTerminal(result.value.session.id);'
+    );
+    expect(readFunction(source, 'applyCatalogSnapshot')).not.toContain(
+      'startTerminal'
+    );
+  });
+
+  test('disables Session creation, split, and Run start when prerequisites are unavailable', () => {
     const template = readAppTemplate();
 
     const newSessionButtons = findAllButtonAttributes(
@@ -78,13 +94,13 @@ describe('renderer terminal layout contract', () => {
     expect(newSessionButtons).toHaveLength(2);
     for (const attributes of newSessionButtons) {
       expect(attributes).toContain('rootUnavailable');
+      expect(attributes).toContain('shellProfilesReady');
     }
-    expect(findButtonAttributes(template, 'Split H')).toContain(
-      'rootUnavailable'
-    );
-    expect(findButtonAttributes(template, 'Split V')).toContain(
-      'rootUnavailable'
-    );
+    for (const label of ['Split H', 'Split V']) {
+      const attributes = findButtonAttributes(template, label);
+      expect(attributes).toContain('rootUnavailable');
+      expect(attributes).toContain('shellProfilesReady');
+    }
     const startAttributes = findButtonAttributes(template, "'Start'");
     expect(startAttributes).toContain('rootUnavailable');
     expect(startAttributes).toContain('shellProfilesReady');

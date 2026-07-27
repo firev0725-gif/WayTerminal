@@ -803,6 +803,12 @@ describe('PtyManager', () => {
           typeof entry.durationMs === 'number'
       )
     ).toBe(true);
+    expect(logs[0]?.context).toMatchObject({
+      term: 'xterm-256color',
+      colorTerm: 'truecolor',
+      termProgram: 'WayTerminal',
+      grokScreenMode: 'minimal'
+    });
     expect(JSON.stringify(logs)).not.toContain(secret);
   });
 

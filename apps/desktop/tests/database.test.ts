@@ -6,6 +6,7 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, test } from 'vitest';
 
 import { openDatabase } from '../src-main/persistence/database';
+import { SCHEMA_VERSION } from '../src-main/persistence/migrations';
 
 const temporaryDirectories: string[] = [];
 
@@ -45,7 +46,7 @@ describe('persistence database', () => {
       .all() as Array<{ name: string }>;
     database.close();
 
-    expect(version.version).toBe(4);
+    expect(version.version).toBe(SCHEMA_VERSION);
     expect(tables).toEqual([
       { name: 'prompt_drafts' },
       { name: 'prompt_history' }
@@ -157,7 +158,7 @@ describe('persistence database', () => {
       .get() as { version: number };
     upgraded.close();
 
-    expect(version.version).toBe(4);
+    expect(version.version).toBe(SCHEMA_VERSION);
     expect(identity).toEqual({
       workspace_id: workspaceId,
       session_id: sessionId,
@@ -165,6 +166,62 @@ describe('persistence database', () => {
       layout_json: layoutJson,
       active_workspace_id: workspaceId
     });
+  });
+
+  test('migration 5 adds terminal_appearance defaulting existing Sessions to follow-app', () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'wayterminal-appearance-migration-')
+    );
+    temporaryDirectories.push(directory);
+    const databasePath = path.join(directory, 'wayterminal.sqlite');
+
+    const seeded = openDatabase(databasePath);
+    const workspaceId = '44444444-4444-4444-8444-444444444444';
+    const sessionId = '55555555-5555-4555-8555-555555555555';
+    seeded
+      .prepare(
+        `INSERT INTO workspaces (
+           id, name, cwd, root_path_key, default_shell_profile_id,
+           default_agent_type, created_at, updated_at
+         ) VALUES (?, 'w', ?, ?, NULL, NULL, '2026-07-25T00:00:00.000Z', '2026-07-25T00:00:00.000Z')`
+      )
+      .run(workspaceId, directory, directory.toLowerCase());
+    seeded
+      .prepare(
+        `INSERT INTO sessions (
+           id, workspace_id, title, cwd, shell_profile_id, command, args_json,
+           agent_type, created_at, updated_at
+         ) VALUES (?, ?, 't', ?, 'powershell-7', NULL, NULL, 'none',
+                   '2026-07-25T00:00:00.000Z', '2026-07-25T00:00:00.000Z')`
+      )
+      .run(sessionId, workspaceId, directory);
+    const backfilled = seeded
+      .prepare(
+        'SELECT terminal_appearance FROM sessions WHERE id = ?'
+      )
+      .get(sessionId) as { terminal_appearance: string };
+
+    // The CHECK must reject an unknown palette instead of letting the
+    // Renderer discover it at hydration time.
+    expect(() =>
+      seeded
+        .prepare(
+          'UPDATE sessions SET terminal_appearance = ? WHERE id = ?'
+        )
+        .run('solarized', sessionId)
+    ).toThrow();
+    seeded
+      .prepare('UPDATE sessions SET terminal_appearance = ? WHERE id = ?')
+      .run('dark', sessionId);
+    const pinned = seeded
+      .prepare(
+        'SELECT terminal_appearance FROM sessions WHERE id = ?'
+      )
+      .get(sessionId) as { terminal_appearance: string };
+    seeded.close();
+
+    expect(backfilled.terminal_appearance).toBe('follow-app');
+    expect(pinned.terminal_appearance).toBe('dark');
   });
 
   test('migration 4 rolls back atomically without deleting schema-v3 data', () => {
@@ -331,7 +388,7 @@ describe('persistence database', () => {
       .get() as { active_workspace_id: string };
     upgraded.close();
 
-    expect(version.version).toBe(4);
+    expect(version.version).toBe(SCHEMA_VERSION);
     expect(layoutCount.count).toBe(1);
     expect(JSON.parse(layout.layout_json)).toEqual({
       root: { type: 'pane', sessionId },

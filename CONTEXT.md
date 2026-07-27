@@ -48,6 +48,14 @@ _Avoid_: auto-resume、restart、从数据库 PID 猜测进程仍存活、静默
 Main 进程内按 Session 保存的布尔交互状态；只有输出发生时该 Session 不是同一已连接 Renderer 中已提交、已渲染且窗口可见聚焦的 Active Pane，才从 false 变为 true。它不持久化终端内容，也不表示 Agent Activity 或 Attention。
 _Avoid_: 未读行数、PTY 文本状态推断、应用重启后恢复 unread、Renderer 自行清除
 
+**Session Terminal Appearance**:
+按 Session 持久保存的终端面板配色意图（`follow-app`／`dark`／`light`，存于 SQLite migration 5 的 `sessions.terminal_appearance`，默认 `follow-app`）。它只影响 xterm 调色板，不改写应用自己发出的 ANSI 序列，也不需要停止 Run 即可生效。它存在是因为部分 Agent CLI 硬编码自身配色并忽略终端通过 OSC 10/11 报告的颜色（已验证：Codex v0.145.0），此时只能由 Session 反过来钉住面板配色。
+_Avoid_: 全局主题、Workspace 主题、改写应用 ANSI、`NO_COLOR` 兜底、按 Agent 类型自动猜测
+
+**Host Scrollback**:
+xterm 自身持有、可回滚重放的历史行。只有应用真正把行推出视口时才会增长；在固定视口内原地重绘的全屏 TUI（已验证：Codex v0.145.0 在 ConPTY 下 `baseY` 恒为 0）不产生任何 Host Scrollback，其历史由应用自身拥有并用应用自己的按键浏览。WayTerminal 不得声称可以滚动它并不持有的历史。
+_Avoid_: 终端历史 = 会话历史、从 PTY 文本重建 transcript、把滚轮翻译成应用按键、假装 `Shift+wheel` 总能回滚
+
 **Prompt Draft**:
 一个持久 Session 独占的可编辑用户输入；Main 将它保存在 SQLite migration 4 的 `prompt_drafts` 中，Renderer 在上下文切换前串行 flush。Session 可以在没有活跃 Run 时编辑 Draft，但只有精确可读的 Active Pane 和已验证 running Run 才能发送。
 _Avoid_: Renderer-only 草稿、Workspace 共享草稿、切换 Session 时复制文本、保存失败后继续切换
@@ -91,6 +99,10 @@ _Avoid_: Agent State、Session Status、PTY Status、根据终端输出猜测的
 **First-class Agent Adapter**:
 V1 明确支持的结构化 Agent 集成，必须具备版本检测、capabilities、Integration Health、结构化事件契约测试和事件源失效时的显式降级；它不表示每个 Agent 都能观测相同状态轴。V1 范围固定为 Codex、OpenCode、Pi 和 Grok Build。
 _Avoid_: 功能完全对齐、通过终端文本猜测状态、把普通 CLI 启动等同于一等集成
+
+**Generic Grok Scrollback Compatibility**:
+通用 Shell Run 通过只对子进程生效的 `GROK_SCREEN_MODE=minimal` 默认值，让用户手动执行的 Grok 使用终端原生 scrollback 和终端配色；它不写用户/项目 Grok 配置、不建立 Agent Conversation Binding，也不表示该 Run 已进入 First-class Adapter。
+_Avoid_: 自动改写用户命令、ANSI 颜色替换、把通用 Shell 中的 `grok` 当作结构化 Agent Run、用该兼容默认值代替 Grok Adapter
 
 **Agent Observation Bridge**:
 由 First-class Agent Adapter 为单个 Run 建立的本地结构化事件旁路；它必须能把事件绑定到明确的 Run 和 Agent Session，并与 PTY 输出通道完全分离。Grok Build V1 通过每次启动注入的内置插件连接该旁路。
