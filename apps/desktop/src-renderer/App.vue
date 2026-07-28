@@ -24,6 +24,7 @@ import {
   PhFolderOpen,
   PhMagnifyingGlass,
   PhMoon,
+  PhPaintBrushBroad,
   PhPaperPlaneRight,
   PhPlay,
   PhPlus,
@@ -47,6 +48,7 @@ import {
   themeLabels
 } from './composables/app-theme';
 import { LayoutRatioPersistence } from './composables/layout-ratio-persistence';
+import { PaneRepaintController } from './composables/pane-repaint';
 import { PromptComposerController } from './composables/prompt-composer-controller';
 import { SessionPaneRegistry } from './composables/session-pane-registry';
 import { SessionTerminalIo } from './composables/session-terminal-io';
@@ -268,6 +270,17 @@ const terminalIo = new SessionTerminalIo(
   paneRegistry,
   bumpPanes
 );
+const paneRepaints = new PaneRepaintController({
+  resize: async (sessionId, runId, cols, rows) =>
+    await terminalIo.resize(sessionId, runId, cols, rows),
+  recoverGeometry: (sessionId) => {
+    paneRegistry.forgetDeliveredDimensions(sessionId);
+    deliverPaneGeometry(sessionId);
+  },
+  scheduleRestore: (restore, delayMs) => {
+    window.setTimeout(restore, delayMs);
+  }
+});
 const globalError = ref<{ code: string; message: string } | null>(null);
 
 const {
@@ -2026,6 +2039,29 @@ function deliverPaneGeometry(sessionId: string): void {
     });
 }
 
+/**
+ * Bounces the selected pane's PTY geometry by one row and back so a
+ * differentially repainting TUI reflows from its own state — the deliberate
+ * form of the Prompt Composer toggle's accidental repair. Only a live Run has
+ * anything to repaint; the xterm grid, the layout, and `lastDimensions` never
+ * move, so delivered geometry stays truthful throughout.
+ */
+function repaintSelectedPane(): void {
+  const sessionId = selectedSessionId.value;
+  if (sessionId === null) {
+    return;
+  }
+  const pane = paneRegistry.get(sessionId);
+  if (pane === undefined || pane.status !== 'running' || pane.run === null) {
+    return;
+  }
+  paneRepaints.repaint(sessionId, {
+    runId: pane.run.runId,
+    cols: pane.terminal.cols,
+    rows: pane.terminal.rows
+  });
+}
+
 function assertNever(value: never): never {
   throw new Error(`Unhandled terminal status: ${String(value)}`);
 }
@@ -2937,6 +2973,20 @@ function iconForEntry(entry: ProjectEntry): Component {
               Ctrl+C copy/interrupt · Ctrl+V paste ·
               {{ terminalHistoryHint }}
             </span>
+            <button
+              class="text-button"
+              type="button"
+              title="Force the application to redraw this pane — repairs a spliced or stale Codex display"
+              aria-label="Repaint pane"
+              :disabled="!isRunning"
+              @click="repaintSelectedPane"
+            >
+              <PhPaintBrushBroad
+                :size="13"
+                weight="bold"
+              />
+              Repaint
+            </button>
             <button
               class="text-button prompt-toggle"
               type="button"

@@ -382,3 +382,124 @@ pane in the Workspace, and it is called from `confirmSelectedPaneReadable()`
 new `deliverPaneGeometry(sessionId)` helper that both `fitAndResize()` and
 `focusSelectedPane()` use, restoring the original single-pane blast radius
 while keeping the delivery guarantee.
+
+## Codex fourth pass (2026-07-29) — symptom persists; root cause is upstream
+
+User report: the Preview built from `4b28376` (i.e. containing the delivered
+pane geometry fix) was used intensively for several hours across Claude Code,
+Grok Build, and Codex. Grok Build and Claude Code render correctly. The Codex
+splice — tail of the first answer stitched onto the head of the second, middle
+rows missing, Prompt Composer toggle restoring a correct screen — **still
+reproduces**. Delivered geometry is therefore validated as not the (whole)
+cause, and the investigation was reopened once, by explicit user request, to
+look for remaining options.
+
+### Conclusion: two upstream Codex defects, neither fixable at the emulator
+
+The remaining symptom is fully explained by two known upstream issues whose
+mechanisms are specific to Codex's inline-viewport renderer — which is exactly
+why Grok Build and Claude Code are unaffected:
+
+1. **[openai/codex#27644](https://github.com/openai/codex/issues/27644)** —
+   Codex pushes finished transcript rows into host scrollback with a DECSTBM
+   region scroll (`ESC[1;{B}r ESC[{k}S ESC[r`). iTerm2 and kitty append
+   region-scrolled rows to scrollback; **xterm.js appends only for full-screen
+   scrolls and deletes region-scrolled rows outright**, so every Codex history
+   insert permanently deletes rows in every xterm.js host (VS Code's terminal
+   reproduces it too). Codex never repaints those rows, so the gaps persist.
+2. **[openai/codex#30745](https://github.com/openai/codex/issues/30745)** —
+   app-internal inline viewport height changes (stream finalization, slash
+   commands) drop already-finalized rows from the terminal document until a
+   real terminal resize forces Codex's transcript-backed reflow. Reproduces
+   even in Windows Terminal, i.e. independent of emulator scrollback policy.
+
+Both are repaired by a real resize because Codex keeps the complete transcript
+and reflows it from source on resize. The Prompt Composer toggle repairs the
+screen precisely because it changes the row count. Related records:
+[xtermjs/xterm.js#5745](https://github.com/xtermjs/xterm.js/issues/5745)
+(scrollback never grows for Codex on Windows xterm.js hosts — the baseY 0–1
+measurements in the second pass above are this), and
+[nano-props/goblin#188](https://github.com/nano-props/goblin/issues/188)
+(the same diagnosis with a Codex-free minimal repro).
+
+### Measured on this machine (2026-07-29), codex.exe v0.145.0
+
+0.145.0 (2026-07-21) is the latest release; both issues are open.
+
+- **No configuration escape exists.** `codex --help` advertises
+  `--no-alt-screen` ("runs the TUI in inline mode"), and the binary contains a
+  `tui.alternate_screen` config key, but driving the real binary through
+  node-pty/ConPTY at 120x30 with WayTerminal's capability environment showed
+  **zero `ESC[?1049h` in every variant**: default,
+  `-c tui.alternate_screen="always"`, `-c tui.alternate_screen="auto"`, and
+  `--no-alt-screen`. `-c tui.alternate_screen=true` is rejected at startup
+  (invalid value). The inline viewport is mandatory on Windows/ConPTY, so the
+  entire lost-rows class cannot be sidestepped by configuration. (Probes log
+  sequence counts only, never content.)
+- **The emulator-side deletion reproduces against the exact parser core
+  WayTerminal ships** (`@xterm/headless@6.0.0`, same core as
+  `@xterm/xterm@6.0.0`). Printing 100 numbered rows followed by one region
+  scroll (`ESC[1;10r ESC[5S ESC[r`) left `baseY` at 81 with only 95 of the 100
+  rows retained: the 5 region-scrolled rows were deleted, confirming #27644's
+  mechanism with no Codex involvement.
+- Binary scan of v0.145.0 additionally shows a
+  `terminal_resize_reflow_max_rows` config key alongside `alternate_screen`,
+  consistent with the resize-reflow repair path being a first-class Codex
+  mechanism.
+
+### Options assessment
+
+- **Manual pane repaint (viable).** Promote the accidental Composer-toggle
+  repair into a deliberate action: bounce the Run's PTY size (rows±1 and back)
+  without touching the xterm grid or layout, forcing Codex's transcript reflow
+  on demand. It repairs both upstream defects, parses no output, rewrites no
+  stream, reuses the existing resize IPC, and remains useful as a generic TUI
+  repaint escape hatch after WP8.
+- **Byte-stream rewriting (rejected).** Goblin's downstream mitigation —
+  rewriting Codex's history-insert region scrolls into full-screen scrolls at
+  the PTY→xterm boundary — prevents only #27644's scrollback gaps, not
+  #30745's visible splice. It also needs reliable Codex detection, which V1
+  cannot provide for a generic shell Session, and it conflicts with this
+  project's standing refusal to rewrite application-owned ANSI. WP8's Codex
+  Adapter deletes whichever part survives.
+- **Wait for upstream / WP8 (the actual fix).** Both issues are tracked
+  upstream; WP8 replaces the visible transcript with a structured one.
+
+### Delivered behavior (fourth pass)
+
+- The status bar gains a user-triggered **Repaint** action (enabled only for a
+  running Run). `PaneRepaintController` bounces the Run's PTY geometry one row
+  down and back (`PANE_REPAINT_RESTORE_DELAY_MS` apart) without touching the
+  xterm grid, the layout, or `lastDimensions`, forcing the foreground
+  application — verified: Codex reflows its transcript from source on every
+  real resize — to repair its own display on demand. It is the deliberate form
+  of the Prompt Composer toggle's accidental repair and covers both upstream
+  defects above.
+- A failed bounce leg re-arms geometry delivery
+  (`forgetDeliveredDimensions` + one `deliverPaneGeometry`), because the PTY
+  may then hold a size `lastDimensions` claims was never delivered — the same
+  invariant the third pass established. Panes under three rows are refused;
+  a second click mid-bounce is a no-op.
+- It parses no output, rewrites no stream, and never fires on a timer or
+  heuristic: it is an explicit user request, so it stays compatible with the
+  rule that Agent state may only come from structured Adapter events.
+
+### Evidence (fourth pass)
+
+```text
+pnpm lint            pass
+pnpm typecheck       pass
+pnpm test            282/282, 40 files (8 new pane-repaint contracts)
+pnpm build           pass
+pnpm validate:wp45:electron   19/19
+```
+
+Regression contracts: `apps/desktop/tests/pane-repaint.test.ts` covers the
+bounce plan and its three-row floor, reduced-then-restored ordering with the
+exact delivered geometry, in-flight dedupe, per-Session independence, and
+geometry re-arming after either leg fails.
+
+Per the decision rule recorded in
+`docs/implementation/pane-geometry-handoff.md`, terminal-layer investigation
+stops here; the observation and the Repaint mitigation above are the record it
+requires.

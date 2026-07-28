@@ -64,6 +64,10 @@ _Avoid_: 终端历史 = 会话历史、从 PTY 文本重建 transcript、把滚�
 Renderer 为每个 Pane 记录的"Main 已经知道的当前 Run 终端尺寸"。fit 会立即改变 xterm 网格,因此这个记录只允许在 resize 真正交付给 Main 之后前进；没有活跃 Run 时必须清空,交付失败时必须撤销。它不是 xterm 当前尺寸,也不是 PTY 尺寸的镜像,而是"已通知"这一事实本身。记录被污染后,后续每次 fit 都会按一个 Main 从未见过的尺寸去重,PTY 停在旧几何上,而差分重绘的 TUI(已验证:Codex v0.145.0 正常输出时零 erase-display,只用绝对 CUP 加逐行擦除,仅在 resize 时发一次 `ESC[2J` 全清)会一直照错误行数作画,直到某次无关的尺寸变化偶然打破去重。
 _Avoid_: 当作 xterm 尺寸缓存、fit 之后无条件写入、没有 Run 时保留记录、resize 失败后继续保留、靠用户改窗口大小自愈
 
+**Pane Repaint**:
+状态栏 `Repaint` 按钮触发的刻意重绘：对选中 Pane 的 Run 把 PTY 尺寸下调一行再弹回（bounce），xterm 网格、布局和 `Delivered Pane Geometry` 全程不动。它利用的是已验证的事实——Codex v0.145.0 持有完整 transcript 且在每次真实 resize 时从源头 reflow，从而修复 openai/codex#27644 与 #30745 两个上游缺陷造成的丢行拼接；Prompt Composer 开关的“刷新”只是同机制的偶然触发。bounce 任何一段失败后必须恢复几何交付（`forgetDeliveredDimensions` + 重新 deliver），因为 PTY 可能停在 `lastDimensions` 声称未交付过的尺寸上。它是用户显式请求的重绘，不是状态推断，也不是内容解析。
+_Avoid_: 改动 xterm 网格或布局、触碰 `lastDimensions`、解析 PTY 输出决定何时重绘、改写字节流、自动定时 bounce、对不足三行的 Pane 下调
+
 **Prompt Draft**:
 一个持久 Session 独占的可编辑用户输入；Main 将它保存在 SQLite migration 4 的 `prompt_drafts` 中，Renderer 在上下文切换前串行 flush。Session 可以在没有活跃 Run 时编辑 Draft，但只有精确可读的 Active Pane 和已验证 running Run 才能发送。
 _Avoid_: Renderer-only 草稿、Workspace 共享草稿、切换 Session 时复制文本、保存失败后继续切换
