@@ -6,6 +6,7 @@ import {
   DEFAULT_TERMINAL_APPEARANCE,
   type TerminalAppearance
 } from '../../src-shared/persistence-contract';
+import { AVAILABLE_THEMES, clampToAvailableTheme } from './app-theme';
 import {
   attachTerminalTuiWheelHandler,
   type TerminalWheelDiagnostic
@@ -68,13 +69,13 @@ const terminalThemes: Record<AppTheme, ITheme> = {
     brightWhite: '#ffffff'
   },
   dark: {
-    background: '#2d2f27',
-    foreground: '#dcded6',
+    background: '#2e2e2e',
+    foreground: '#dcdcdc',
     cursor: '#45b87f',
-    cursorAccent: '#2d2f27',
+    cursorAccent: '#2e2e2e',
     selectionBackground: '#5cc4ea4d',
-    black: '#1e201c',
-    brightBlack: '#6f726a',
+    black: '#1f1f1f',
+    brightBlack: '#6f6f6f',
     green: '#4cb585',
     brightGreen: '#66c99c',
     cyan: '#4fb3d3',
@@ -87,17 +88,25 @@ const terminalThemes: Record<AppTheme, ITheme> = {
     brightYellow: '#e0b268',
     magenta: '#a98fd0',
     brightMagenta: '#bfa6de',
-    white: '#c9cbc2',
-    brightWhite: '#f2f3ee'
+    white: '#cacaca',
+    brightWhite: '#f2f2f2'
   }
 };
 
-/** Resolves the concrete xterm palette for one pane. */
+/**
+ * Resolves the concrete xterm palette for one pane. A Session pinned to a
+ * theme this build no longer ships still has to render, so the pin is clamped
+ * onto an available palette rather than left to paint an unshipped one.
+ */
 export function resolvePanePalette(
   theme: AppTheme,
-  appearance: TerminalAppearance
+  appearance: TerminalAppearance,
+  available: readonly AppTheme[] = AVAILABLE_THEMES
 ): AppTheme {
-  return appearance === 'follow-app' ? theme : appearance;
+  return clampToAvailableTheme(
+    appearance === 'follow-app' ? theme : appearance,
+    available
+  );
 }
 
 /** One xterm + lifecycle state per Session so multiple Runs can stay alive. */
@@ -110,7 +119,7 @@ export class SessionPaneRegistry {
   >();
   readonly #confirmedStops = new Map<string, string>();
   readonly #appearances = new Map<string, TerminalAppearance>();
-  #theme: AppTheme = 'light';
+  #theme: AppTheme = clampToAvailableTheme('light');
   #onPaneStateChanged: (() => void) | null = null;
 
   /**

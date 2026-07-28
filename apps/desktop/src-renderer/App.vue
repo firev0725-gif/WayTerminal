@@ -41,7 +41,11 @@ import {
 import '@xterm/xterm/css/xterm.css';
 
 import LayoutTreeView from './components/LayoutTreeView.vue';
-import { createAppTheme } from './composables/app-theme';
+import {
+  AVAILABLE_THEMES,
+  createAppTheme,
+  themeLabels
+} from './composables/app-theme';
 import { LayoutRatioPersistence } from './composables/layout-ratio-persistence';
 import { PromptComposerController } from './composables/prompt-composer-controller';
 import { SessionPaneRegistry } from './composables/session-pane-registry';
@@ -270,6 +274,7 @@ const {
   theme,
   isApplying: themeIsApplying,
   failure: themeFailure,
+  canToggleTheme,
   toggleTheme,
   retryTheme,
   dismissFailure: dismissThemeFailure
@@ -437,11 +442,30 @@ watch(selectedSessionId, (sessionId) => {
   void promptController.activate(sessionId);
 });
 
-const selectedTerminalAppearance = computed<TerminalAppearance>(
-  () =>
+/**
+ * Palette pins this build still offers. The persisted contract keeps accepting
+ * every palette so Sessions pinned by an earlier build stay readable, but a
+ * withdrawn one is not offered again and shows as the default it now renders
+ * as — see `resolvePanePalette`, which clamps the pin the same way.
+ */
+const paletteOptions = computed<
+  { value: TerminalAppearance; label: string }[]
+>(() => [
+  { value: DEFAULT_TERMINAL_APPEARANCE, label: 'Palette: App theme' },
+  ...AVAILABLE_THEMES.map((value) => ({
+    value,
+    label: `Palette: ${themeLabels[value]}`
+  }))
+]);
+
+const selectedTerminalAppearance = computed<TerminalAppearance>(() => {
+  const pinned =
     selectedPersistedSession.value?.terminalAppearance ??
-    DEFAULT_TERMINAL_APPEARANCE
-);
+    DEFAULT_TERMINAL_APPEARANCE;
+  return paletteOptions.value.some((option) => option.value === pinned)
+    ? pinned
+    : DEFAULT_TERMINAL_APPEARANCE;
+});
 
 /**
  * The wheel can only replay history the host terminal actually holds. A
@@ -2331,6 +2355,7 @@ function iconForEntry(entry: ProjectEntry): Component {
         aria-label="Workspace panels"
       >
         <button
+          v-if="canToggleTheme"
           class="icon-button"
           type="button"
           :title="
@@ -2518,7 +2543,7 @@ function iconForEntry(entry: ProjectEntry): Component {
           />
           <span>
             <strong>Implementation plan</strong>
-            <small>WP4.5 · Multi-Workspace</small>
+            <small>WP5 · Interaction State</small>
           </span>
         </div>
       </aside>
@@ -2663,9 +2688,13 @@ function iconForEntry(entry: ProjectEntry): Component {
                 >
                   <selectedcontent />
                 </component>
-                <option value="follow-app">Palette: App theme</option>
-                <option value="dark">Palette: Dark</option>
-                <option value="light">Palette: Light</option>
+                <option
+                  v-for="option in paletteOptions"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ option.label }}
+                </option>
               </select>
               <PhCaretDown
                 class="picker-caret"

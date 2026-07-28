@@ -118,14 +118,13 @@ revive this without solving that.
 
 ## Not done — pick up here
 
-1. **Electron and packaged matrices were not rerun** for the Codex pass. Only
-   unit contracts cover it. To close that:
-   ```
-   pnpm validate:wp45:electron
-   pnpm validate:preview:package
-   pnpm validate:preview:installer
-   ```
-   The last source Electron matrix (19/19) predates both passes on this branch.
+1. ~~**Electron and packaged matrices were not rerun** for the Codex pass.~~
+   **Closed 2026-07-28.** All three matrices were rerun on the branch head by
+   the later light-shell withdrawal pass and pass 19/19 each, with 3/3
+   install/uninstall outer checks. Evidence:
+   `docs/implementation/theme-withdrawal-validation.md`. That record also
+   documents three packaged-matrix false positives caused by low free RAM —
+   read it before debugging a red packaged run.
 2. **The commit is one commit, not two.** It contains both the earlier TUI
    wheel / PTY-capability hardening and the Codex work, because they interleave
    in `App.vue`, `session-pane-registry.ts`, and `CONTEXT.md`. A single verified

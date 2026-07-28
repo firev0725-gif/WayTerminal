@@ -10,7 +10,20 @@ export const titleBarOverlays: Record<
   { color: string; symbolColor: string; height: number }
 > = {
   light: { color: '#efeee9', symbolColor: '#62655f', height: 42 },
-  dark: { color: '#22241f', symbolColor: '#b6b9b0', height: 42 }
+  dark: { color: '#232323', symbolColor: '#b7b7b7', height: 42 }
+};
+
+/**
+ * The theme Main paints before the Renderer reports its own. It must match the
+ * Renderer's boot theme or the window flashes the other shell; the Renderer
+ * rolls an unsynchronized boot theme back to this same baseline.
+ */
+export const BOOT_THEME: AppTheme = 'dark';
+
+/** Mirrors --canvas for the matching boot theme. */
+const bootBackgrounds: Record<AppTheme, string> = {
+  light: '#d9dde1',
+  dark: '#1a1a1a'
 };
 
 export function createMainWindow(): BrowserWindow {
@@ -21,10 +34,10 @@ export function createMainWindow(): BrowserWindow {
     minHeight: 520,
     show: false,
     autoHideMenuBar: true,
-    backgroundColor: '#d9dde1',
+    backgroundColor: bootBackgrounds[BOOT_THEME],
     title: 'WayTerminal',
     titleBarStyle: 'hidden',
-    titleBarOverlay: titleBarOverlays.light,
+    titleBarOverlay: titleBarOverlays[BOOT_THEME],
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,

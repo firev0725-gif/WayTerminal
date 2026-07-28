@@ -2,6 +2,8 @@ import { effectScope } from 'vue';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import {
+  AVAILABLE_THEMES,
+  clampToAvailableTheme,
   createAppTheme,
   readStoredThemeChoice,
   resolveTheme,
@@ -28,6 +30,110 @@ describe('resolveTheme', () => {
     expect(resolveTheme('solarized', true)).toBe('dark');
     expect(resolveTheme('solarized', false)).toBe('light');
     expect(readStoredThemeChoice('solarized')).toBeNull();
+  });
+});
+
+/**
+ * The light shell is withdrawn while agent TUIs hardcode dark palettes and
+ * ignore the OSC 10/11 background reply. These lock the withdrawal down so it
+ * cannot be half-applied — a reachable toggle or an OS preference that still
+ * paints light would put the illegible combination back in front of the user.
+ */
+describe('shipped theme availability', () => {
+  test('ships the dark shell only', () => {
+    expect(AVAILABLE_THEMES).toEqual(['dark']);
+  });
+
+  test('clamps a withdrawn theme onto one this build ships', () => {
+    expect(clampToAvailableTheme('light')).toBe('dark');
+    expect(clampToAvailableTheme('dark')).toBe('dark');
+    expect(clampToAvailableTheme('light', ['light', 'dark'])).toBe('light');
+  });
+
+  test('refuses to resolve a theme when nothing is available', () => {
+    expect(() => clampToAvailableTheme('dark', [])).toThrow(
+      'No application theme is available'
+    );
+  });
+});
+
+describe('app theme controller with the light shell withdrawn', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  test('boots dark despite a stored light choice and a light OS preference', async () => {
+    const harness = createHarness({
+      storedTheme: 'light',
+      prefersDark: false,
+      responses: [{ ok: true }],
+      availableThemes: AVAILABLE_THEMES
+    });
+    await flushThemeQueue();
+
+    expect(harness.controller.theme.value).toBe('dark');
+    expect(harness.appliedTerminalThemes).toEqual(['dark']);
+    expect(harness.requestedThemes).toEqual(['dark']);
+    expect(harness.controller.failure.value).toBeNull();
+  });
+
+  test('reports no toggle and stays dark when one is attempted anyway', async () => {
+    const harness = createHarness({
+      storedTheme: 'dark',
+      prefersDark: true,
+      responses: [{ ok: true }],
+      availableThemes: AVAILABLE_THEMES
+    });
+    await flushThemeQueue();
+
+    expect(harness.controller.canToggleTheme).toBe(false);
+
+    await harness.controller.toggleTheme();
+
+    expect(harness.controller.theme.value).toBe('dark');
+    // A second applyTheme would have thrown: the harness has one response.
+    expect(harness.requestedThemes).toEqual(['dark']);
+  });
+
+  test('ignores an OS switch to the light preference', async () => {
+    const harness = createHarness({
+      storedTheme: null,
+      prefersDark: true,
+      responses: [{ ok: true }],
+      availableThemes: AVAILABLE_THEMES
+    });
+    await flushThemeQueue();
+
+    harness.media.dispatch(false);
+    await flushThemeQueue();
+
+    expect(harness.controller.theme.value).toBe('dark');
+    expect(harness.requestedThemes).toEqual(['dark']);
+  });
+
+  test('rolls an unsynchronized boot theme back to the dark baseline', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const harness = createHarness({
+      storedTheme: 'dark',
+      prefersDark: false,
+      responses: [
+        {
+          ok: false,
+          error: {
+            code: 'WINDOW_UNAVAILABLE',
+            message: 'window unavailable'
+          }
+        }
+      ],
+      availableThemes: AVAILABLE_THEMES
+    });
+    await flushThemeQueue();
+
+    // Main boots the dark chrome, so there is no light baseline to fall to.
+    expect(harness.controller.theme.value).toBe('dark');
+    expect(harness.appliedTerminalThemes).toEqual(['dark']);
+    expect(harness.controller.failure.value).not.toBeNull();
   });
 });
 
@@ -140,6 +246,7 @@ function createHarness(options: {
   storedTheme: string | null;
   prefersDark: boolean;
   responses: UiApplyThemeResult[];
+  availableThemes?: readonly AppTheme[];
 }): {
   controller: ReturnType<typeof createAppTheme>;
   storage: MemoryStorage;
@@ -178,7 +285,11 @@ function createHarness(options: {
 
   const scope = effectScope();
   const controller = scope.run(() =>
-    createAppTheme(ui, (theme) => appliedTerminalThemes.push(theme))
+    createAppTheme(ui, (theme) => appliedTerminalThemes.push(theme), {
+      // These cases exercise the theme engine itself, which still implements
+      // both themes; the shipped availability list is asserted separately.
+      availableThemes: options.availableThemes ?? ['light', 'dark']
+    })
   );
   if (controller === undefined) {
     throw new Error('Theme controller was not created');

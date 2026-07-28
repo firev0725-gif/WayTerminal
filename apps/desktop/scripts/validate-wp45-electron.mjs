@@ -1761,64 +1761,76 @@ try {
     'Ctrl+V and Shift+Insert each reached the PTY exactly once'
   );
 
+  /*
+   * The light shell is withdrawn — see AVAILABLE_THEMES in
+   * src-renderer/composables/app-theme.ts. A half-applied withdrawal is the
+   * real risk here: a reachable toggle, an unclamped stored choice, or a
+   * native overlay left on the other theme would each put the illegible
+   * light-shell-plus-dark-agent-TUI combination back in front of the user.
+   * This check proves the withdrawal holds across a real Renderer reload,
+   * and that the shipped dark surfaces stay achromatic.
+   */
+  const themeToggleSelector = '.window-actions button[title$="theme"]';
+  const shippedTheme = 'dark';
   const themeBefore = await cdp.evaluate(`
     (() => ({
       theme: document.documentElement.dataset['theme'] ?? null,
+      toggles: document.querySelectorAll(
+        ${JSON.stringify(themeToggleSelector)}
+      ).length,
+      paper: getComputedStyle(document.documentElement)
+        .getPropertyValue('--paper')
+        .trim(),
       xtermBackground: getComputedStyle(
         document.querySelector('.xterm-scrollable-element')
       ).backgroundColor
     }))()
   `);
-  assert.match(
+  assert.equal(
     themeBefore.theme,
-    /^(light|dark)$/u,
-    'boot theme is missing'
+    shippedTheme,
+    `boot theme must be the shipped ${shippedTheme} shell`
   );
-  const toggledTheme = themeBefore.theme === 'dark' ? 'light' : 'dark';
-  const themeToggleSelector = '.window-actions button[title$="theme"]';
+  assert.equal(
+    themeBefore.toggles,
+    0,
+    'a withdrawn theme must not be reachable from a toggle'
+  );
+  assert.equal(
+    themeBefore.paper,
+    '#2e2e2e',
+    'the dark shell --paper must stay the neutral grey the xterm palette mirrors'
+  );
+  const xtermChannels =
+    /^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/u.exec(themeBefore.xtermBackground);
+  assert.ok(
+    xtermChannels !== null &&
+      xtermChannels[1] === xtermChannels[2] &&
+      xtermChannels[2] === xtermChannels[3],
+    `xterm background must be achromatic, got ${themeBefore.xtermBackground}`
+  );
+
+  // A choice stored by an earlier build must clamp, never paint a light shell.
   await cdp.evaluate(`
-    document.querySelector(${JSON.stringify(themeToggleSelector)}).click()
-  `);
-  await waitFor(
-    async () =>
-      (await cdp.evaluate(`
-        document.documentElement.dataset['theme'] === ${JSON.stringify(toggledTheme)} &&
-        localStorage.getItem('wayterminal.theme') === ${JSON.stringify(toggledTheme)} &&
-        getComputedStyle(
-          document.querySelector('.xterm-scrollable-element')
-        ).backgroundColor !== ${JSON.stringify(themeBefore.xtermBackground)}
-      `)) === true,
-    'theme toggle propagation to document, storage, and xterm'
-  );
-  const toggledXtermBackground = await cdp.evaluate(`
-    getComputedStyle(
-      document.querySelector('.xterm-scrollable-element')
-    ).backgroundColor
+    localStorage.setItem('wayterminal.theme', 'light')
   `);
   await reloadRenderer(cdp);
   await waitFor(
     async () =>
       (await cdp.evaluate(`
-        document.documentElement.dataset['theme'] === ${JSON.stringify(toggledTheme)} &&
-        getComputedStyle(
-          document.querySelector('.xterm-scrollable-element')
-        ).backgroundColor === ${JSON.stringify(toggledXtermBackground)}
-      `)) === true,
-    'theme persistence across Renderer reload'
-  );
-  await cdp.evaluate(`
-    document.querySelector(${JSON.stringify(themeToggleSelector)}).click()
-  `);
-  await waitFor(
-    async () =>
-      (await cdp.evaluate(`
-        document.documentElement.dataset['theme'] === ${JSON.stringify(themeBefore.theme)} &&
+        document.documentElement.dataset['theme'] === ${JSON.stringify(shippedTheme)} &&
+        document.querySelectorAll(
+          ${JSON.stringify(themeToggleSelector)}
+        ).length === 0 &&
         getComputedStyle(
           document.querySelector('.xterm-scrollable-element')
         ).backgroundColor === ${JSON.stringify(themeBefore.xtermBackground)}
       `)) === true,
-    'theme restore round trip'
+    'stored light choice clamped to the shipped shell after Renderer reload'
   );
+  await cdp.evaluate(`
+    localStorage.removeItem('wayterminal.theme')
+  `);
   await waitFor(
     () => {
       const appliedThemes = [
@@ -1829,16 +1841,16 @@ try {
           /"event":"ui\.theme\.applied".*?"theme":"(light|dark)"/gu
         )
       ].map((match) => match[1]);
-      return appliedThemes.includes('light') &&
-        appliedThemes.includes('dark')
+      return appliedThemes.length > 0 &&
+        appliedThemes.every((theme) => theme === shippedTheme)
         ? true
         : null;
     },
     'native title bar overlay application in Main logs'
   );
   record(
-    'theme toggle is applied, persisted, and mirrored natively',
-    `${themeBefore.theme} → ${toggledTheme} → ${themeBefore.theme}; document, xterm, and localStorage switched together; the choice survived a Renderer reload; Main logged ui.theme.applied for both themes`
+    'withdrawn light shell stays withdrawn end to end',
+    `boot theme ${shippedTheme} with no reachable toggle and achromatic surfaces (--paper ${themeBefore.paper}, xterm ${themeBefore.xtermBackground}); a stored light choice clamped back across a Renderer reload; Main logged ui.theme.applied only for ${shippedTheme}`
   );
   await stopSession(cdp, newSessionId);
   const firstRunId = live.run.id;

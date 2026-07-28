@@ -18,10 +18,19 @@ import { resolvePanePalette } from '../src-renderer/composables/session-pane-reg
  */
 describe('Session terminal appearance', () => {
   test('follow-app tracks the app theme and explicit values override it', () => {
-    expect(resolvePanePalette('light', 'follow-app')).toBe('light');
+    const both = ['light', 'dark'] as const;
+    expect(resolvePanePalette('light', 'follow-app', both)).toBe('light');
+    expect(resolvePanePalette('dark', 'follow-app', both)).toBe('dark');
+    expect(resolvePanePalette('light', 'dark', both)).toBe('dark');
+    expect(resolvePanePalette('dark', 'light', both)).toBe('light');
+  });
+
+  test('clamps a pin this build no longer ships onto an available palette', () => {
+    // The persisted contract still accepts `light`, so a Session pinned by an
+    // earlier build must keep rendering rather than paint an unshipped shell.
+    expect(resolvePanePalette('dark', 'light')).toBe('dark');
     expect(resolvePanePalette('dark', 'follow-app')).toBe('dark');
-    expect(resolvePanePalette('light', 'dark')).toBe('dark');
-    expect(resolvePanePalette('dark', 'light')).toBe('light');
+    expect(resolvePanePalette('dark', 'dark')).toBe('dark');
   });
 
   test('defaults to follow-app so existing Sessions keep prior behaviour', () => {

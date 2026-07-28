@@ -49,8 +49,12 @@ Main 进程内按 Session 保存的布尔交互状态；只有输出发生时该
 _Avoid_: 未读行数、PTY 文本状态推断、应用重启后恢复 unread、Renderer 自行清除
 
 **Session Terminal Appearance**:
-按 Session 持久保存的终端面板配色意图（`follow-app`／`dark`／`light`，存于 SQLite migration 5 的 `sessions.terminal_appearance`，默认 `follow-app`）。它只影响 xterm 调色板，不改写应用自己发出的 ANSI 序列，也不需要停止 Run 即可生效。它存在是因为部分 Agent CLI 硬编码自身配色并忽略终端通过 OSC 10/11 报告的颜色（已验证：Codex v0.145.0），此时只能由 Session 反过来钉住面板配色。
+按 Session 持久保存的终端面板配色意图（`follow-app`／`dark`／`light`，存于 SQLite migration 5 的 `sessions.terminal_appearance`，默认 `follow-app`）。它只影响 xterm 调色板，不改写应用自己发出的 ANSI 序列，也不需要停止 Run 即可生效。它存在是因为部分 Agent CLI 硬编码自身配色并忽略终端通过 OSC 10/11 报告的颜色（已验证：Codex v0.145.0），此时只能由 Session 反过来钉住面板配色。当前构建暂时只交付 dark shell（见 **Shipped Theme**），因此 `light` 不再出现在选择器中，早先钉为 `light` 的 Session 会被 clamp 成可用配色渲染——持久化契约仍然接受 `light`，不做数据迁移。
 _Avoid_: 全局主题、Workspace 主题、改写应用 ANSI、`NO_COLOR` 兜底、按 Agent 类型自动猜测
+
+**Shipped Theme**:
+当前构建实际交付给用户的应用主题集合（`AVAILABLE_THEMES`）。主题引擎始终完整实现 light 与 dark 两套，但 shipped 集合决定了哪些能被解析、切换和钉选；不在集合内的主题一律 clamp 到集合内，而不是画一套没有配色支撑的界面。light shell 目前被撤下，因为已验证的 Agent TUI（Codex v0.145.0、Grok）硬编码深色配色且无视 OSC 10/11 回复，在浅色 shell 下产生不可读的灰字与重绘接缝。恢复方式是把 `AVAILABLE_THEMES` 改回两项，不需要改动引擎、契约或数据库。
+_Avoid_: 删除 light 实现、迁移掉已持久化的 `light`、用 CSS 覆盖应用自己的 RGB、按 Agent 猜测主题
 
 **Host Scrollback**:
 xterm 自身持有、可回滚重放的历史行。只有应用真正把行推出视口时才会增长；在固定视口内原地重绘的全屏 TUI（已验证：Codex v0.145.0 在 ConPTY 下 `baseY` 恒为 0）不产生任何 Host Scrollback，其历史由应用自身拥有并用应用自己的按键浏览。WayTerminal 不得声称可以滚动它并不持有的历史。

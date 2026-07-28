@@ -123,25 +123,32 @@
   --empty-tree-text: #a0a19c;
 }
 
+/*
+ * The dark shell is deliberately achromatic: surfaces, borders and the text
+ * ramp are neutral greys (R=G=B) so nothing tints the pane, and only the
+ * semantic accents below carry hue. Agent TUIs paint their own near-neutral
+ * greys, so any cast in these tokens shows up as a colour clash inside the
+ * terminal card. Keep the luminance order paper > sidebar > chrome > canvas.
+ */
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --canvas: #191b18;
-  --chrome: #22241f;
-  --sidebar: #262822;
-  --paper: #2d2f27;
-  --raised: #363830;
-  --control: #2a2c24;
-  --border: #3a3c33;
-  --border-soft: #31332b;
-  --border-pane: #3d3f34;
-  --border-paper: #37392e;
-  --text-strong: #eef0e9;
-  --text: #e2e4dc;
-  --text-soft: #b6b9b0;
-  --muted: #8c8e86;
-  --quiet: #6e7067;
-  --hover: #34362c;
-  --hover-soft: #2f3128;
+  --canvas: #1a1a1a;
+  --chrome: #232323;
+  --sidebar: #272727;
+  --paper: #2e2e2e;
+  --raised: #373737;
+  --control: #2b2b2b;
+  --border: #3b3b3b;
+  --border-soft: #323232;
+  --border-pane: #3e3e3e;
+  --border-paper: #383838;
+  --text-strong: #efefef;
+  --text: #e3e3e3;
+  --text-soft: #b7b7b7;
+  --muted: #8d8d8d;
+  --quiet: #6f6f6f;
+  --hover: #353535;
+  --hover-soft: #303030;
   --cyan: #5cc4ea;
   --green: #45b87f;
   --amber: #d08c46;
@@ -177,7 +184,7 @@
   --shadow-card: 0 1px 1px rgb(0 0 0 / 35%);
   --shadow-pane: 0 1px 2px rgb(0 0 0 / 35%);
   --shadow-error: 0 16px 36px rgb(0 0 0 / 45%);
-  --scrollbar: #4a4d43;
+  --scrollbar: #4b4b4b;
   --splitter-hover: #4fa9cc;
   --window-title-text: var(--text-soft);
   --brand-hover: var(--hover);
