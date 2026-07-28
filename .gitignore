@@ -10,3 +10,4 @@ release/
 .electron-vite/
 .DS_Store
 Thumbs.db
+.idea/
