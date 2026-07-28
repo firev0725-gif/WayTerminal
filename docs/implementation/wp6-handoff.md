@@ -1,0 +1,151 @@
+# Handoff: WayTerminal — WP6 Adapter Infrastructure, ready to implement
+
+Date: 2026-07-29
+Repo: `D:\Work\WayTerminal`
+Written for a fresh session. Read `AGENTS.md` first — its engineering rules
+and Sources of Truth are binding, not advisory.
+
+---
+
+## Git state
+
+| | |
+|---|---|
+| `main` | `3ff75c2`, synced with `origin/main` |
+| Working branch | `feat/wp6-adapter-infrastructure`, local only, **1 commit, not pushed** |
+| Working tree | clean |
+
+```
+78b7a2a docs: design wp6 adapter infrastructure
+```
+
+## How we got here (compressed history of the previous session)
+
+1. The Codex "splice" defect (tail of answer 1 stitched to head of answer 2,
+   middle missing) survived the delivered-pane-geometry fix. Reopened
+   investigation proved the remainder is **upstream**, not WayTerminal:
+   - [openai/codex#27644](https://github.com/openai/codex/issues/27644) —
+     Codex pushes history via DECSTBM region scrolls; xterm.js deletes
+     region-scrolled rows instead of appending them to scrollback
+     (iTerm2/kitty append). Verified locally against `@xterm/headless@6.0.0`:
+     100 rows + `ESC[1;10r ESC[5S ESC[r` → only 95 retained.
+   - [openai/codex#30745](https://github.com/openai/codex/issues/30745) —
+     inline viewport height changes drop finalized rows until a real resize
+     triggers Codex's transcript-backed reflow. Reproduces even in Windows
+     Terminal.
+   - Both are repaired by a real resize (why the Prompt Composer toggle
+     "fixed" the screen). Measured: codex.exe v0.145.0 cannot be forced into
+     the alternate screen under ConPTY (`tui.alternate_screen="always"`,
+     `"auto"`, default, `--no-alt-screen` all emit zero `ESC[?1049h`), so no
+     config escape exists.
+2. Shipped the mitigation: status bar **Repaint** action
+   (`PaneRepaintController`, `apps/desktop/src-renderer/composables/pane-repaint.ts`)
+   bounces the Run's PTY geometry one row down and back without touching the
+   xterm grid, layout, or `lastDimensions`; failed legs re-arm geometry
+   delivery; panes under three rows refused. Commit `d295db8` on main.
+   User verified in a fully restarted dev instance: symptom gone.
+3. Merged `fix/pane-geometry-delivery` → main, pushed, deleted the remote
+   branch. Full evidence: `terminal-tui-scroll-validation.md`,
+   "Codex fourth pass (2026-07-29)". New domain term **Pane Repaint** in
+   `CONTEXT.md`; new invariant in `AGENTS.md`.
+4. Started WP6 on `feat/wp6-adapter-infrastructure`.
+
+## WP6 current state
+
+- **Design doc committed**: `docs/design/2026-07-29-wp6-adapter-infrastructure-design.md`
+  (commit `78b7a2a`). It is the plan of record — Goal, Locked semantics,
+  Non-goals, domain ownership, five deep modules, contracts, observability,
+  TDD seams, acceptance matrix, ordered implementation.
+- **Spec published**: GitHub issue
+  [#1 "WP6: Agent Adapter Infrastructure"](https://github.com/firev0725-gif/WayTerminal/issues/1),
+  label `ready-for-agent` (label created in the repo). Same content as the
+  design plus 30 user stories; local copy at
+  `.scratch/wp6-adapter-infrastructure/spec.md` (scratch, untracked).
+- **BLOCKED on one user decision**: the five Pre-agreed TDD seams in the
+  design doc await user confirmation (repo convention from WP5: no test is
+  written before that confirmation). The seams: (1) AdapterRegistry,
+  (2) AdapterEventPipeline, (3) AgentStatusModel, (4) test-only reference
+  Adapter, (5) Renderer store. Once confirmed, implement in the design doc's
+  §Ordered implementation order: contract schemas → reference Adapter +
+  Registry → pipeline + five contract cases → status model → SessionRuntime
+  seam → IPC + Renderer store → gates.
+
+## What WP6 must deliver (roadmap §12, one paragraph)
+
+Adapter Registry with version probing and typed compatibility outcomes
+(`not_installed` / `version_detection_failed` / `contract_version_mismatch`);
+the `prepareLaunch` / `observe` / `dispose` lifecycle with an immutable
+launch input; a per-Run AdapterEventPipeline (authenticate → validate →
+version-gate → correlate → dedupe → order) as the only path events may take
+into state; a Main-owned AgentStatusModel composing the three orthogonal,
+capability-gated axes (Agent Activity / Attention / Integration Health) into
+the revisioned Agent Status Snapshot; contract tests for disconnect,
+missing, out-of-order, duplicate, and incompatible-version streams against a
+test-only reference Adapter. **No agent-specific Adapter, no notifications,
+no UI chrome, no persistence migration** — those are WP7+.
+
+Acceptance invariants to keep red-lined: status facts only from official
+structured events; capability absence ≠ integration failure; Adapter failure
+→ axes `unknown` + health with reason + PTY unaffected; Run exit never
+fabricates `turn_finished` (axes go `unknown` with `run_ended`);
+`turn_finished` never rendered as business success; with no registered
+Adapter every WP1–WP5 behavior is bit-identical.
+
+## Environment changes made this session (they persist)
+
+- **gh CLI installed** (`C:\Program Files\GitHub CLI\gh.exe`) and
+  authenticated as `firev0725-gif` (repo scope, ssh git protocol). GitHub
+  issue/PR tooling now works; `issue://` / `pr://` internal URLs too.
+- **SSH to GitHub goes through port 443** (`~/.ssh/config` created earlier:
+  `ssh.github.com:443`) because the LAN/proxy blocks github.com:22. Do not
+  "fix" this back.
+- This machine's user profile is `Admin`; codex.exe lives at
+  `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` (v0.145.0).
+- Preview installer artifact at
+  `release/preview/WayTerminal-0.1.0-preview.1-x64-setup.exe` was rebuilt
+  from `d295db8` (contains Repaint); it is gitignored and does not travel
+  between machines.
+
+## Traps the previous sessions hit — worth not repeating
+
+- **Packaged-matrix timing false positives.** Before believing a red
+  packaged/Electron run, read the run's `report.json` and
+  `initial-std{out,err}.log` under `%TEMP%\wayterminal-*validation*`: N
+  checks passed + a bare 20 s `waitFor` timeout + zero error-level Main
+  events + clean `app.shutdown.succeeded` = false positive, rerun. Never
+  relax a check to make the matrix green.
+- **Probe hygiene.** node-pty probes leave `OpenConsole.exe`/codex.exe
+  orphans that lock scratch directories — check `tasklist` and kill by
+  creation time before `rm -rf`. Installing scratch deps with
+  `pnpm --dir .scratch add` **leaks into the workspace lockfile** — revert
+  `pnpm-lock.yaml` afterward. Probes log control-sequence counts and grids
+  only, never prompt/response content (hard rule).
+- **Testing any fix:** a hot-reloading `pnpm dev` instance is not a valid
+  test — fully restart it. Preview and dev use separate Application Data
+  Profiles and can run side by side.
+
+## Standing constraints (from `AGENTS.md` / repo rules)
+
+- Never push, open a PR, or touch `origin` without explicit per-task
+  authorization. (Pushing main and deleting the merged branch WAS
+  authorized for the pane-geometry work; that authorization does not carry
+  over.)
+- Never log PTY content, prompt content, or credentials.
+- Agent status only from official structured Adapter events — never PTY
+  text, exit codes, or silence. This governs all of WP6.
+- Fail fast, fail visibly; no silent fallbacks, no invented exit codes.
+- Large changes on a feature branch (current: `feat/wp6-adapter-infrastructure`).
+- If a change deviates from a decision recorded in the docs, update the docs
+  first.
+- Do not spawn subagents unless the user asks.
+- Gates for WP6 completion: focused contract suites, full `pnpm test`,
+  lint, typecheck, production build, the 19-check source Electron matrix,
+  and a validation record under `docs/implementation/`.
+
+## Suggested skills
+
+- **`tdd`** — WP6's acceptance is largely the five contract cases; write
+  them first at the pipeline seam.
+- **`implement`** — the work package is specified and gated, which is what
+  this skill is for.
+- **`code-review`** — before merging WP6 (user-triggered).
