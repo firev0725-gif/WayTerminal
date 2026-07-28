@@ -104,9 +104,9 @@ _Avoid_: Agent State、Session Status、PTY Status、根据终端输出猜测的
 V1 明确支持的结构化 Agent 集成，必须具备版本检测、capabilities、Integration Health、结构化事件契约测试和事件源失效时的显式降级；它不表示每个 Agent 都能观测相同状态轴。V1 范围固定为 Codex、OpenCode、Pi 和 Grok Build。
 _Avoid_: 功能完全对齐、通过终端文本猜测状态、把普通 CLI 启动等同于一等集成
 
-**Generic Grok Scrollback Compatibility**:
-通用 Shell Run 通过只对子进程生效的 `GROK_SCREEN_MODE=minimal` 默认值，让用户手动执行的 Grok 使用终端原生 scrollback 和终端配色；它不写用户/项目 Grok 配置、不建立 Agent Conversation Binding，也不表示该 Run 已进入 First-class Adapter。
-_Avoid_: 自动改写用户命令、ANSI 颜色替换、把通用 Shell 中的 `grok` 当作结构化 Agent Run、用该兼容默认值代替 Grok Adapter
+**PTY Capability Environment**:
+WayTerminal 为每个 Run 声明的终端能力集（`TERM=xterm-256color`、`COLORTERM=truecolor`、`TERM_PROGRAM=WayTerminal`），它只回答"这是什么终端"，不替任何子进程挑选渲染模式。继承自父进程的值和显式的 per-Run 覆盖都原样透传。曾经存在的 `GROK_SCREEN_MODE=minimal` 进程级默认值已于 2026-07-28 撤除：它会静默盖掉用户自己为 Grok 配置的模式，而它当初的主要动机——Grok 硬编码的深色帧与浅色 shell 冲突——随 light shell 撤下（见 **Shipped Theme**）已经消失。Agent 的渲染模式属于用户或 First-class Adapter 的决定。
+_Avoid_: 替 Agent 预选渲染模式、自动改写用户命令、ANSI 颜色替换、用兼容默认值代替 Grok Adapter
 
 **Agent Observation Bridge**:
 由 First-class Agent Adapter 为单个 Run 建立的本地结构化事件旁路；它必须能把事件绑定到明确的 Run 和 Agent Session，并与 PTY 输出通道完全分离。Grok Build V1 通过每次启动注入的内置插件连接该旁路。

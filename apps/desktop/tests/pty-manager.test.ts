@@ -806,9 +806,11 @@ describe('PtyManager', () => {
     expect(logs[0]?.context).toMatchObject({
       term: 'xterm-256color',
       colorTerm: 'truecolor',
-      termProgram: 'WayTerminal',
-      grokScreenMode: 'minimal'
+      termProgram: 'WayTerminal'
     });
+    // WayTerminal declares emulator capabilities only, so there is no
+    // agent-specific renderer mode of its own left to report.
+    expect(logs[0]?.context).not.toHaveProperty('grokScreenMode');
     expect(JSON.stringify(logs)).not.toContain(secret);
   });
 

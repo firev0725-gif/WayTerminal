@@ -54,12 +54,16 @@ patch was added.
   `TERM_PROGRAM=WayTerminal`. Explicit per-Run overrides remain authoritative,
   and the selected non-sensitive values are present in `pty.start.succeeded`
   diagnostics.
-- Every generic Shell Run also defaults `GROK_SCREEN_MODE=minimal`. This uses
-  Grok's scrollback-native renderer, which prints finalized blocks into xterm
-  history and inherits the terminal foreground/background instead of painting
-  a fullscreen black canvas. The setting is process-local, is included in
-  `pty.start.succeeded`, never writes user/project Grok configuration, and can
-  be overridden by an explicit per-Run environment.
+- ~~Every generic Shell Run also defaults `GROK_SCREEN_MODE=minimal`.~~
+  **Withdrawn 2026-07-28 — the measurements below stand, the default does
+  not.** It used Grok's scrollback-native renderer, which prints finalized
+  blocks into xterm history and inherits the terminal foreground/background
+  instead of painting a fullscreen black canvas. Two reasons it was removed:
+  a process-local default silently overrides whatever the user configured for
+  Grok, and its palette motivation disappeared when the light shell was
+  withdrawn — Grok's `rgb(20,20,20)` frame now sits on a `#2e2e2e` shell
+  rather than `#fbfbf8`. WayTerminal now declares emulator capabilities only.
+  See `docs/implementation/theme-withdrawal-validation.md`.
 
 This does not manufacture semantic history that a TUI erased in place and
 never placed in xterm scrollback. Cross-Renderer terminal snapshots or a

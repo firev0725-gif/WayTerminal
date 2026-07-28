@@ -13,16 +13,15 @@ import {
 const execFileAsync = promisify(execFile);
 const PROCESS_EXIT_TIMEOUT_MS = 5_000;
 const PROCESS_TREE_INSPECTION_TIMEOUT_MS = 5_000;
+/**
+ * Emulator capabilities only. WayTerminal declares what the terminal is and
+ * lets every child pick its own renderer from that; it does not preselect a
+ * mode on any agent's behalf. A caller may still override these per Run.
+ */
 const DEFAULT_TERMINAL_ENVIRONMENT = {
   TERM: 'xterm-256color',
   COLORTERM: 'truecolor',
-  TERM_PROGRAM: 'WayTerminal',
-  // Grok's Windows fullscreen renderer owns an in-memory conversation view
-  // but does not advertise mouse tracking through ConPTY. Its official
-  // scrollback-native mode lets xterm own history and inherits the terminal
-  // palette, which keeps both wheel input and light/dark themes coherent.
-  // This is process-local; WayTerminal never writes the user's Grok config.
-  GROK_SCREEN_MODE: 'minimal'
+  TERM_PROGRAM: 'WayTerminal'
 } as const;
 const WINDOWS_PROCESS_TREE_SCRIPT = `
 $ErrorActionPreference = 'Stop'
@@ -397,9 +396,6 @@ export class PtyManager {
         termProgram:
           request.env?.TERM_PROGRAM ??
           DEFAULT_TERMINAL_ENVIRONMENT.TERM_PROGRAM,
-        grokScreenMode:
-          request.env?.GROK_SCREEN_MODE ??
-          DEFAULT_TERMINAL_ENVIRONMENT.GROK_SCREEN_MODE,
         pid: process.pid
       },
       error: undefined

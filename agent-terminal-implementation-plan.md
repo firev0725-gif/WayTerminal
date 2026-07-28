@@ -57,7 +57,7 @@ V1 采用 Windows-first 策略：
 - “一等 Adapter”表示具备版本检测、capabilities、Integration Health、结构化事件契约测试和显式降级，不表示四个 Agent 功能完全对齐
 - Agent Status 必须拆分为 Activity、Attention 和 Integration Health，并显示 Adapter capabilities
 - 未纳入一等集成的任何 CLI 都不得通过终端文本解析伪造状态
-- 通用 Shell Run 默认向子进程提供 `GROK_SCREEN_MODE=minimal`，只解决手动启动 Grok 时的终端原生滚动与配色兼容；它不写 `~/.grok`/项目配置、不绑定 Grok Conversation ID，也不取代后续 Grok Adapter
+- 通用 Shell Run 只声明终端能力（`TERM`/`COLORTERM`/`TERM_PROGRAM`），不替任何 Agent 预选渲染模式。曾经的 `GROK_SCREEN_MODE=minimal` 默认值已于 2026-07-28 撤除（会静默盖掉用户自己的 Grok 配置，且其配色动机随 light shell 撤下而消失）；渲染模式交回用户或后续 Grok Adapter 决定
 
 ---
 
