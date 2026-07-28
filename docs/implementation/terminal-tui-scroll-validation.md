@@ -499,6 +499,16 @@ bounce plan and its three-row floor, reduced-then-restored ordering with the
 exact delivered geometry, in-flight dedupe, per-Session independence, and
 geometry re-arming after either leg fails.
 
+### User acceptance (2026-07-29)
+
+Verified by the user in a fully restarted `pnpm dev` instance at `d295db8`
+(the valid-test form the handoff required, not a hot-reloading instance): a
+real multi-turn Codex conversation that previously spliced no longer does, the
+status bar reads `Shift+wheel scrollback` with host scrollback present, and
+the Repaint action is available in the status bar. The decision rule in
+`docs/implementation/pane-geometry-handoff.md` resolves to **symptom gone**:
+merge, push, and move to WP6.
+
 Per the decision rule recorded in
 `docs/implementation/pane-geometry-handoff.md`, terminal-layer investigation
 stops here; the observation and the Repaint mitigation above are the record it

@@ -70,7 +70,18 @@ Preview and `pnpm dev` use separate Application Data Profiles (`WayTerminal` vs
 
 ## The one open question, and the decision rule already agreed with the user
 
-**The user has not yet confirmed whether the fix removes the symptom.** Every
+**Resolved 2026-07-29.** The geometry fix alone did not remove the symptom
+(hours of Preview use across Claude Code, Grok Build, and Codex; only Codex
+spliced). The reopened investigation traced the remaining splice to two
+upstream Codex defects — openai/codex#27644 and #30745 — whose common repair
+is a resize-triggered transcript reflow, and shipped the status bar **Repaint**
+action (`PaneRepaintController`, commit `d295db8`) as the deliberate form of
+the Composer-toggle repair. The user then verified in a fully restarted
+`pnpm dev` instance that the symptom is gone. **Symptom gone → merge, push,
+move to WP6.** Full record: `terminal-tui-scroll-validation.md`, "Codex
+fourth pass (2026-07-29)".
+
+~~**The user has not yet confirmed whether the fix removes the symptom.**~~ Every
 observation so far came from a build without it, or from a `pnpm dev` instance
 that had been hot-reloading across the edits — neither is a valid test.
 
