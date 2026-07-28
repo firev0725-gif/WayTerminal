@@ -60,6 +60,10 @@ _Avoid_: 删除 light 实现、迁移掉已持久化的 `light`、用 CSS 覆盖
 xterm 自身持有、可回滚重放的历史行。只有应用真正把行推出视口时才会增长；在固定视口内原地重绘的全屏 TUI（已验证：Codex v0.145.0 在 ConPTY 下 `baseY` 恒为 0）不产生任何 Host Scrollback，其历史由应用自身拥有并用应用自己的按键浏览。WayTerminal 不得声称可以滚动它并不持有的历史。
 _Avoid_: 终端历史 = 会话历史、从 PTY 文本重建 transcript、把滚轮翻译成应用按键、假装 `Shift+wheel` 总能回滚
 
+**Delivered Pane Geometry**:
+Renderer 为每个 Pane 记录的"Main 已经知道的当前 Run 终端尺寸"。fit 会立即改变 xterm 网格,因此这个记录只允许在 resize 真正交付给 Main 之后前进；没有活跃 Run 时必须清空,交付失败时必须撤销。它不是 xterm 当前尺寸,也不是 PTY 尺寸的镜像,而是"已通知"这一事实本身。记录被污染后,后续每次 fit 都会按一个 Main 从未见过的尺寸去重,PTY 停在旧几何上,而差分重绘的 TUI(已验证:Codex v0.145.0 正常输出时零 erase-display,只用绝对 CUP 加逐行擦除,仅在 resize 时发一次 `ESC[2J` 全清)会一直照错误行数作画,直到某次无关的尺寸变化偶然打破去重。
+_Avoid_: 当作 xterm 尺寸缓存、fit 之后无条件写入、没有 Run 时保留记录、resize 失败后继续保留、靠用户改窗口大小自愈
+
 **Prompt Draft**:
 一个持久 Session 独占的可编辑用户输入；Main 将它保存在 SQLite migration 4 的 `prompt_drafts` 中，Renderer 在上下文切换前串行 flush。Session 可以在没有活跃 Run 时编辑 Draft，但只有精确可读的 Active Pane 和已验证 running Run 才能发送。
 _Avoid_: Renderer-only 草稿、Workspace 共享草稿、切换 Session 时复制文本、保存失败后继续切换

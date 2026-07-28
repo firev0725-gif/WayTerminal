@@ -293,6 +293,51 @@ export class SessionPaneRegistry {
     return { cols: pane.terminal.cols, rows: pane.terminal.rows };
   }
 
+  /**
+   * Fits this pane to its host and reports the resize that still has to reach
+   * Main, or null when there is nothing to deliver.
+   *
+   * `lastDimensions` records the geometry Main was told about for the current
+   * Run, so it may only advance when a resize is actually deliverable. Fitting
+   * resizes the xterm grid immediately; recording a geometry the PTY was never
+   * given would make every later fit dedupe against a size Main never saw, and
+   * a TUI that repaints differentially (verified: Codex v0.145.0 paints with
+   * absolute CUP plus erase-in-line and never clears except on resize) would
+   * keep painting to the stale row count until an unrelated size change
+   * happened to break the tie.
+   */
+  fitForDelivery(
+    sessionId: string
+  ): { runId: string; cols: number; rows: number } | null {
+    const dims = this.fit(sessionId);
+    if (dims === null) {
+      return null;
+    }
+    const pane = this.#panes.get(sessionId);
+    if (pane === undefined) {
+      return null;
+    }
+    if (pane.status !== 'running' || pane.run === null) {
+      // No Run to deliver to, so nothing may stay recorded as delivered.
+      pane.lastDimensions = '';
+      return null;
+    }
+    const dimensions = `${dims.cols}x${dims.rows}`;
+    if (dimensions === pane.lastDimensions) {
+      return null;
+    }
+    pane.lastDimensions = dimensions;
+    return { runId: pane.run.runId, cols: dims.cols, rows: dims.rows };
+  }
+
+  /** Drops the delivered-geometry record after a resize failed to reach Main. */
+  forgetDeliveredDimensions(sessionId: string): void {
+    const pane = this.#panes.get(sessionId);
+    if (pane !== undefined) {
+      pane.lastDimensions = '';
+    }
+  }
+
   markStarting(sessionId: string): void {
     const pane = this.ensure(sessionId);
     if (

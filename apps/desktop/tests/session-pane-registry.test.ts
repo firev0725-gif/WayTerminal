@@ -309,3 +309,128 @@ describe('SessionPaneRegistry', () => {
     registry.disposeAll();
   });
 });
+
+/**
+ * `lastDimensions` is the geometry Main was told about for the current Run.
+ * Advancing it without delivering a resize silently desynchronises the xterm
+ * grid from the PTY: every later fit dedupes against a size Main never saw, so
+ * a differentially repainting TUI keeps drawing to the stale row count.
+ */
+describe('SessionPaneRegistry delivered-geometry record', () => {
+  function mountPane(registry: SessionPaneRegistry, sessionId: string) {
+    const pane = registry.ensure(sessionId);
+    pane.opened = true;
+    vi.spyOn(pane.fitAddon, 'fit').mockImplementation(() => {
+      // The real FitAddon resizes the grid; the test drives cols/rows directly.
+    });
+    return pane;
+  }
+
+  function setGrid(
+    pane: ReturnType<SessionPaneRegistry['ensure']>,
+    cols: number,
+    rows: number
+  ): void {
+    Object.defineProperty(pane.terminal, 'cols', {
+      configurable: true,
+      get: () => cols
+    });
+    Object.defineProperty(pane.terminal, 'rows', {
+      configurable: true,
+      get: () => rows
+    });
+  }
+
+  test('reports the resize that has to reach Main and records it once', () => {
+    const registry = new SessionPaneRegistry();
+    const sessionId = crypto.randomUUID();
+    const run = { runId: crypto.randomUUID(), pid: 7 };
+    const pane = mountPane(registry, sessionId);
+    registry.markStarting(sessionId);
+    registry.markRunning(sessionId, run);
+
+    setGrid(pane, 120, 40);
+    expect(registry.fitForDelivery(sessionId)).toEqual({
+      runId: run.runId,
+      cols: 120,
+      rows: 40
+    });
+    // Same geometry: Main already has it.
+    expect(registry.fitForDelivery(sessionId)).toBeNull();
+
+    setGrid(pane, 120, 32);
+    expect(registry.fitForDelivery(sessionId)).toEqual({
+      runId: run.runId,
+      cols: 120,
+      rows: 32
+    });
+    registry.disposeAll();
+  });
+
+  test('a fit without a Run never leaves geometry recorded as delivered', () => {
+    const registry = new SessionPaneRegistry();
+    const sessionId = crypto.randomUUID();
+    const run = { runId: crypto.randomUUID(), pid: 7 };
+    const pane = mountPane(registry, sessionId);
+
+    // Fitting while idle resizes the grid but has no PTY to inform.
+    setGrid(pane, 120, 40);
+    expect(registry.fitForDelivery(sessionId)).toBeNull();
+    expect(pane.lastDimensions).toBe('');
+
+    // The Run goes live at that same geometry. Main still has to be told.
+    registry.markStarting(sessionId);
+    registry.markRunning(sessionId, run);
+    expect(registry.fitForDelivery(sessionId)).toEqual({
+      runId: run.runId,
+      cols: 120,
+      rows: 40
+    });
+    registry.disposeAll();
+  });
+
+  test('a fit while starting does not mask the reconciliation after markRunning', () => {
+    const registry = new SessionPaneRegistry();
+    const sessionId = crypto.randomUUID();
+    const run = { runId: crypto.randomUUID(), pid: 7 };
+    const pane = mountPane(registry, sessionId);
+
+    // Start captured 120x40 and spawned the PTY with it.
+    setGrid(pane, 120, 40);
+    registry.markStarting(sessionId);
+    pane.lastDimensions = '120x40';
+
+    // The host is refitted while `session.start` is still in flight.
+    setGrid(pane, 120, 30);
+    expect(registry.fitForDelivery(sessionId)).toBeNull();
+
+    registry.markRunning(sessionId, run);
+    expect(registry.fitForDelivery(sessionId)).toEqual({
+      runId: run.runId,
+      cols: 120,
+      rows: 30
+    });
+    registry.disposeAll();
+  });
+
+  test('forgetDeliveredDimensions re-arms delivery after a failed resize', () => {
+    const registry = new SessionPaneRegistry();
+    const sessionId = crypto.randomUUID();
+    const run = { runId: crypto.randomUUID(), pid: 7 };
+    const pane = mountPane(registry, sessionId);
+    registry.markStarting(sessionId);
+    registry.markRunning(sessionId, run);
+
+    setGrid(pane, 120, 40);
+    expect(registry.fitForDelivery(sessionId)).not.toBeNull();
+    expect(registry.fitForDelivery(sessionId)).toBeNull();
+
+    registry.forgetDeliveredDimensions(sessionId);
+    expect(registry.fitForDelivery(sessionId)).toEqual({
+      runId: run.runId,
+      cols: 120,
+      rows: 40
+    });
+    registry.disposeAll();
+  });
+});

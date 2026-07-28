@@ -810,13 +810,11 @@ function focusSelectedPane(): void {
   if (selectedSessionId.value === null) {
     return;
   }
-  const dims = paneRegistry.fit(selectedSessionId.value);
-  if (dims !== null) {
-    const pane = paneRegistry.get(selectedSessionId.value);
-    if (pane !== undefined) {
-      pane.lastDimensions = `${dims.cols}x${dims.rows}`;
-    }
-  }
+  // The pane may have been unmeasurable when the last fit ran — a hidden
+  // Session, a minimized window — so measure it again here. It has to go
+  // through fitAndResize: fitting on its own resizes the xterm grid without
+  // telling Main, which leaves the Run's PTY on the old geometry.
+  fitAndResize();
   paneRegistry.get(selectedSessionId.value)?.terminal.focus();
 }
 
@@ -1418,6 +1416,10 @@ async function startTerminal(
       registerLiveRun(result.value.runId, sessionWorkspaceId);
     }
     bumpPanes();
+    // The pane can be refitted while `session.start` is in flight, and the PTY
+    // was created with the pre-await geometry. Reconcile now that there is a
+    // Run to deliver a resize to.
+    fitAndResize();
     if (
       becameRunning &&
       selectedSessionId.value === sessionId
@@ -1990,27 +1992,25 @@ function fitAndResize(): void {
         ];
 
   for (const sessionId of sessionIds) {
-    const dims = paneRegistry.fit(sessionId);
-    if (dims === null) {
+    const delivery = paneRegistry.fitForDelivery(sessionId);
+    if (delivery === null) {
       continue;
     }
-    const pane = paneRegistry.get(sessionId);
-    if (pane === undefined) {
-      continue;
-    }
-    const dimensions = `${dims.cols}x${dims.rows}`;
-    if (dimensions === pane.lastDimensions) {
-      continue;
-    }
-    pane.lastDimensions = dimensions;
-    if (pane.status === 'running' && pane.run !== null) {
-      void terminalIo.resize(
+    void terminalIo
+      .resize(
         sessionId,
-        pane.run.runId,
-        dims.cols,
-        dims.rows
-      );
-    }
+        delivery.runId,
+        delivery.cols,
+        delivery.rows
+      )
+      .then((delivered) => {
+        if (!delivered) {
+          // Main never took this geometry, so it must not stay recorded as
+          // delivered or the next fit would dedupe against a size the PTY
+          // does not have.
+          paneRegistry.forgetDeliveredDimensions(sessionId);
+        }
+      });
   }
 }
 

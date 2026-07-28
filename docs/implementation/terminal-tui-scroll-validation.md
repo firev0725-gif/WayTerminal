@@ -254,6 +254,15 @@ this follow-up pass, so this record makes no packaged-artifact claim.
 - process-local Grok scrollback-native default;
 - explicit per-Run override precedence.
 
+`apps/desktop/tests/session-pane-registry.test.ts` covers, for delivered pane
+geometry:
+
+- a fit reporting the resize that must reach Main, and recording it only once;
+- a fit without a Run never leaving geometry recorded as delivered;
+- a fit landing while the pane is `starting` not masking the reconciliation
+  after `markRunning`;
+- `forgetDeliveredDimensions` re-arming delivery after a failed resize.
+
 `apps/desktop/tests/terminal-appearance.test.ts` covers:
 
 - `follow-app` tracking the app theme and explicit palettes overriding it;
@@ -266,3 +275,91 @@ this follow-up pass, so this record makes no packaged-artifact claim.
 `apps/desktop/tests/database.test.ts` additionally covers migration 5:
 `terminal_appearance` backfilling existing Sessions to `follow-app`, accepting
 `dark`, and rejecting an unknown palette at the database boundary.
+
+## Codex third pass (2026-07-28) — delivered pane geometry
+
+User report: with Codex, asking a second question showed the tail of the first
+answer stitched onto the head of the second, with the middle missing and the
+user's own prompt sometimes invisible. Opening and closing the Prompt Composer
+"refreshed" the terminal and restored a correct screen.
+
+### Measured, against the real `codex.exe` v0.145.0
+
+Method as in the second pass: node-pty/ConPTY capture with WayTerminal's
+capability environment, replayed through `@xterm/headless@6.0.0` with the
+resizes applied at the same points in the stream. Grids and sequence counts
+only.
+
+| Phase | bytes | `ED2J` | `CUP` | `EL` | `baseY` |
+|---|---|---|---|---|---|
+| startup | 26733 | 1 | — | — | 1 |
+| interactive typing | 415–5010 | **0** | 736 | 850 | 1 |
+| PTY rows 30 → 22 | 3410 | **1** | 47 | 112 | 1 |
+| PTY rows 22 → 30 | 4360 | **1** | 18 | 102 | 1 |
+
+Two facts follow, and they are the whole diagnosis:
+
+1. **Codex repaints differentially.** In normal operation it emits zero
+   erase-display and paints with absolute CUP plus erase-in-line, touching only
+   the rows its own shadow buffer believes changed. Anything in the xterm grid
+   that Codex does not know about is never rewritten and persists forever.
+2. **Codex fully clears and repaints on every resize.** Each PTY row change
+   produced exactly one `ESC[2J` followed by a complete frame. This is why the
+   Prompt Composer toggle "refreshes" the pane: it changes the row count, which
+   forces the full repaint that erases accumulated divergence.
+
+`baseY` stayed at 1 throughout, confirming the second pass: Codex still emits
+no meaningful Host Scrollback, and this pass changes nothing about that.
+
+### Root cause
+
+`focusSelectedPane()` in `App.vue` called `paneRegistry.fit()` — which resizes
+the xterm grid immediately — and then wrote the result into `pane.lastDimensions`
+**without ever delivering the resize to Main**. `fitAndResize()` dedupes on
+exactly that field, so once it was poisoned every later fit skipped the IPC and
+the PTY kept its old geometry indefinitely. `focusSelectedPane()` runs from
+`confirmSelectedPaneReadable()`, i.e. on window focus, visibility change and
+Session switch, so a pane that was unmeasurable during the previous fit (hidden
+Session, minimized window) reliably ended up with an xterm grid the PTY had
+never been told about.
+
+A differentially repainting TUI then draws a frame sized for the PTY's rows into
+a grid of a different height. Stale rows survive below the frame, and Codex's
+own in-viewport scrolling stops reaching the bottom of the grid, so lines are
+overwritten in place instead of moving — the observed splice. Any later size
+change produces a dimension string that no longer matches the poisoned record,
+the resize is finally delivered, and Codex's resize-triggered `ESC[2J` repaint
+makes the pane correct again.
+
+`fitAndResize()` carried a second instance of the same class: it advanced
+`lastDimensions` before checking whether the pane had a Run, so a refit landing
+while `session.start` was in flight left the same permanent divergence.
+
+The chain from the defect to the reported splice is inference, not measurement:
+reproducing the user's exact screen needs a multi-turn conversation and real
+model calls. The defect itself, and both facts above, are measured.
+
+### Delivered behaviour
+
+`SessionPaneRegistry.fitForDelivery()` now owns the rule that `lastDimensions`
+means "the geometry Main was told about for the current Run". It fits, and then
+either reports a resize that must be delivered, or clears the record when there
+is no Run to deliver to. `forgetDeliveredDimensions()` re-arms delivery when a
+resize fails to reach Main. `focusSelectedPane()` goes through `fitAndResize()`,
+and `startSession()` reconciles once the Run is live.
+
+### Evidence
+
+```text
+pnpm lint            pass
+pnpm typecheck       pass
+pnpm test            274/274, 39 files
+pnpm build           pass
+```
+
+The source Electron, packaged and installed Preview matrices were **not** rerun
+for this pass: free physical memory was 1.72 GB of 15.80 GB, below the ~3 GB
+floor this document records as the cause of three earlier false-positive
+packaged failures. A red or green run at that memory would not be evidence.
+This pass is covered by unit contracts only, and makes no packaged-artifact
+claim.
