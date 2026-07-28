@@ -112,6 +112,10 @@ _Avoid_: Agent State、Session Status、PTY Status、根据终端输出猜测的
 V1 明确支持的结构化 Agent 集成，必须具备版本检测、capabilities、Integration Health、结构化事件契约测试和事件源失效时的显式降级；它不表示每个 Agent 都能观测相同状态轴。V1 范围固定为 Codex、OpenCode、Pi 和 Grok Build。
 _Avoid_: 功能完全对齐、通过终端文本猜测状态、把普通 CLI 启动等同于一等集成
 
+**AgentKind**:
+Adapter 可寻址的一等 Agent 种类，取值为 `codex`、`opencode`、`pi`、`grok`，是 Session 持久化 `AgentType` 的一等子集；`generic` 与 `none` 可启动但永不可观测，因此没有对应 Adapter。字面量沿用既有持久化值（Grok Build 为 `grok`），Adapter 注册、probe、事件信封与启动 hint 共用同一词表。
+_Avoid_: `grok-build` 新字面量、把 `AgentType` 直接当注册键、为 `generic`/`none` 注册 Adapter
+
 **PTY Capability Environment**:
 WayTerminal 为每个 Run 声明的终端能力集（`TERM=xterm-256color`、`COLORTERM=truecolor`、`TERM_PROGRAM=WayTerminal`），它只回答"这是什么终端"，不替任何子进程挑选渲染模式。继承自父进程的值和显式的 per-Run 覆盖都原样透传。曾经存在的 `GROK_SCREEN_MODE=minimal` 进程级默认值已于 2026-07-28 撤除：它会静默盖掉用户自己为 Grok 配置的模式，而它当初的主要动机——Grok 硬编码的深色帧与浅色 shell 冲突——随 light shell 撤下（见 **Shipped Theme**）已经消失。Agent 的渲染模式属于用户或 First-class Adapter 的决定。
 _Avoid_: 替 Agent 预选渲染模式、自动改写用户命令、ANSI 颜色替换、用兼容默认值代替 Grok Adapter

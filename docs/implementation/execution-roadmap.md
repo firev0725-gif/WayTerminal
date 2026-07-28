@@ -1,7 +1,7 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0–WP4.5、Preview Distribution 与主题系统已完成、验证并合入本地 `main`；WP5 已在 `feat/wp5-interaction-state` 实现并通过自动化、源码 Electron、`win-unpacked` 与已安装 Preview 门禁；下一阶段 WP6 尚未开始
-更新日期：2026-07-26
+状态：WP0–WP4.5、Preview Distribution 与主题系统已完成、验证并合入本地 `main`；WP5 已在 `feat/wp5-interaction-state` 实现并通过自动化、源码 Electron、`win-unpacked` 与已安装 Preview 门禁；WP6 已于 2026-07-29 出票（GitHub issues #2–#8，原生 blocking 关系，逐票 PR 与自动审核）并进入实现
+更新日期：2026-07-29
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
 
@@ -364,6 +364,8 @@ pnpm build
 ## 12. Work Package 6：Adapter 基础设施
 
 在此之前不得实现任何 Agent 专属 Adapter。
+
+状态：2026-07-29 已按依赖序出票（#2–#8）并开始逐票交付。WP6-01 共享 Adapter 契约已在 PR #9 交付（待合并）：`AgentKind`（持久化 `AgentType` 的一等子集）、能力声明、类型化 probe/降级原因、严格 `AdapterAgentEvent` 信封（只承载事实，不健康 health 事件必须带类型化 reason 与 detail）、revisioned `AgentStatusSnapshot`、`agentStatus:snapshot`/`agentStatus:updated` 通道、`SessionStartRequest` 可选 agent hint。WP6-02–WP6-07 待交付。
 
 范围：
 

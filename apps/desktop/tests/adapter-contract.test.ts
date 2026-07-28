@@ -137,6 +137,57 @@ describe('adapter agent event envelope', () => {
       }).success
     ).toBe(false);
   });
+
+  test('unhealthy health events require a typed reason and detail', () => {
+    // The Snapshot degradation record requires both fields, so the wire can
+    // never declare an unhealthy event that downstream code would have to
+    // invent metadata for.
+    for (const health of ['degraded', 'unavailable'] as const) {
+      expect(
+        adapterAgentEventSchema.safeParse({
+          ...validEnvelope,
+          payload: { type: 'health', health, detail: 'observer exited' }
+        }).success
+      ).toBe(false);
+      expect(
+        adapterAgentEventSchema.safeParse({
+          ...validEnvelope,
+          payload: { type: 'health', health, reason: 'bridge_disconnected' }
+        }).success
+      ).toBe(false);
+      expect(
+        adapterAgentEventSchema.safeParse({
+          ...validEnvelope,
+          payload: {
+            type: 'health',
+            health,
+            reason: 'bridge_disconnected',
+            detail: 'observer exited'
+          }
+        }).success
+      ).toBe(true);
+    }
+  });
+
+  test('healthy health events carry no degradation metadata', () => {
+    expect(
+      adapterAgentEventSchema.safeParse({
+        ...validEnvelope,
+        payload: { type: 'health', health: 'healthy' }
+      }).success
+    ).toBe(true);
+    expect(
+      adapterAgentEventSchema.safeParse({
+        ...validEnvelope,
+        payload: {
+          type: 'health',
+          health: 'healthy',
+          reason: 'bridge_disconnected',
+          detail: 'recovered'
+        }
+      }).success
+    ).toBe(false);
+  });
 });
 
 const fullyObservedSnapshot = {
