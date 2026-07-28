@@ -1,0 +1,305 @@
+# WP6 Adapter Infrastructure Design
+
+Date: 2026-07-29
+
+Roadmap: `docs/implementation/execution-roadmap.md` §12.
+Binding inputs: ADR-0003, ADR-0004, ADR-0005,
+`docs/research/agent-status-integration-survey.md`,
+`docs/design/2026-07-26-wp5-interaction-state-design.md`.
+
+## Goal
+
+Deliver the agent-integration backbone every first-class Adapter (WP7 Grok
+Build, WP8 Codex, then OpenCode, then Pi) plugs into, without implementing
+any agent-specific Adapter:
+
+- Adapter Registry with version-probing and contract compatibility checks.
+- The `prepareLaunch` / `observe` / `dispose` Adapter lifecycle and its seam
+  into Run creation and teardown.
+- Main-owned Activity, Attention, and Integration Health stores composing the
+  Agent Status Snapshot read model, revisioned like the WP5 interaction
+  model.
+- One event pipeline enforcing dedupe, per-Agent-Session ordering, and
+  Run/Agent-Session correlation before any event may touch a store.
+- Contract tests for disconnect, missing, out-of-order, duplicate, and
+  incompatible-version event streams, executed against a test-only reference
+  Adapter.
+
+## Locked semantics
+
+### Status facts come only from official structured protocols
+
+- An event may move an Activity or Attention axis only if it arrived through
+  the Adapter's Agent Observation Bridge, carries the per-Run authentication
+  token, correlates to a live Run and bound Agent Session, and passes the
+  contract-version check. Everything else is rejected and logged; nothing
+  else — PTY text, ANSI, silence, CPU, exit codes — is read as Agent state
+  (ADR-0003).
+- `turn_finished` reports the end of the current interaction turn only. It is
+  never rendered as business-task success, in the store, in IPC, or in any
+  future UI copy (roadmap acceptance; survey "以上状态都表示当前交互轮次").
+
+### Three orthogonal axes, capability-gated
+
+- Adapter capabilities declare per-axis observability
+  (`activity`, `attention.approval`, `attention.input`). An axis whose
+  capability is `false` reads `unknown` in every Snapshot the Adapter
+  touches; writing `none` for "cannot observe" is a contract violation
+  (ADR-0004, CONTEXT **Agent Attention**).
+- A healthy Adapter lacking a capability is **not** degraded. Degradation is
+  reserved for the integration link: version incompatibility, bridge
+  disconnect, authentication failure, or event-stream violation.
+
+### Failure degrades visibly, never silently
+
+- On bridge disconnect, event-stream violation, or version incompatibility:
+  the affected axes flip to `unknown` immediately, Integration Health records
+  `degraded` or `unavailable` with a typed reason, and the structured log
+  carries adapter kind, probed version, Run ID, Agent Session ID, last
+  accepted event, and the reason (survey 共同约束).
+- The base PTY Run is untouched by Adapter failure in both directions:
+  Adapter failure never stops a Run, and Run exit never fabricates
+  `turn_finished` — an exited Run's axes go `unknown` with reason
+  `run_ended` unless an event already settled them.
+
+### Snapshots are runtime state, never persisted
+
+- Agent Status is not written to SQLite and does not survive restart. On
+  launch, persisted Runs are already marked `interrupted` (WP3); any Agent
+  axis hydrated after a Renderer reload starts at `unknown` until live events
+  re-establish facts. Hydration must reconcile against the same Run ownership
+  the WP5 bootstrap reconciles.
+
+## Non-goals
+
+- Any agent-specific Adapter, Hook, plugin, or launch modification (WP7+).
+- Notification production from Adapter events (WP5 NotificationService stays
+  without a production producer; wiring Adapter intents into it is WP7+).
+- Codex app-server, Grok ACP, Pi RPC (roadmap: not V1).
+- New Renderer chrome for Agent Status. WP6 delivers the read model and the
+  Renderer store; status-bar rendering lands with the first consumer (WP7).
+- Persistence migrations. No schema change.
+
+## Domain ownership
+
+```text
+Run (WP2/WP3)
+  └─ owns PTY lifecycle; knows nothing about Agent state
+
+AgentAdapter (one per agent kind, WP7+; registry only in WP6)
+  └─ owns version probing, capabilities, prepareLaunch, observe, dispose
+
+AgentObservationBridge (per Run, created by observe)
+  └─ owns the local authenticated event side-channel for exactly one Run
+
+AdapterEventPipeline (Main, one per observed Run)
+  └─ owns authentication, contract-version gating, dedupe, ordering,
+     correlation; the only path events may take into a store
+
+AgentStatusModel (Main)
+  └─ owns per-Session Activity/Attention/Integration Health, capabilities,
+     source version, last accepted event, degradation reason, revisions
+
+Renderer AgentStatus store (Pinia, alongside session-interaction-store)
+  └─ hydrates and applies revisioned Snapshots; owns no policy
+```
+
+A Session owns at most one observed Agent Session per Run. Run ownership
+stays exactly as WP3/WP5 define it; the Adapter layer references Runs, it
+never manages them.
+
+## Deep module design
+
+### AdapterRegistry
+
+Main-owned catalog mapping `agentKind → AgentAdapter`. Its interface:
+
+```ts
+interface AdapterRegistry {
+  register(adapter: AgentAdapter): void;          // throws on duplicate kind
+  get(agentKind: AgentKind): AgentAdapter | undefined;
+  list(): readonly RegisteredAdapter[];
+  probe(agentKind: AgentKind): Promise<AdapterProbeResult>;
+}
+```
+
+`probe` runs the Adapter's version detection and contract-compatibility
+check and returns a discriminated result: `compatible` (with probed version
+and capabilities) or `incompatible` / `unavailable` (with typed reason:
+`not_installed`, `version_detection_failed`, `contract_version_mismatch`).
+WP6 registers no production Adapter; the test-only reference Adapter
+exercises every path.
+
+### AgentAdapter lifecycle contract
+
+```ts
+interface AgentAdapter {
+  readonly agentKind: AgentKind;
+  readonly contractVersion: number;               // schema this adapter speaks
+  detectVersion(): Promise<AdapterVersionProbe>;
+  capabilities(): AdapterCapabilities;
+  prepareLaunch(input: AdapterLaunchInput): Promise<PreparedAgentLaunch>;
+  observe(launch: ObservedAgentLaunch, sink: AdapterEventSink): Promise<AgentObservation>;
+}
+```
+
+- `prepareLaunch` receives the Session's resolved launch (command, args, env,
+  cwd, Workspace root) and returns the launch to actually start plus the
+  bridge parameters (loopback port, auth token, correlation IDs). It never
+  writes user or project agent configuration (ADR binding from WP7 scope;
+  the constraint lives on the interface so no Adapter can violate it
+  invisibly: the input is immutable and the output is the only launch).
+- `observe` starts the Agent Observation Bridge for one Run and returns an
+  `AgentObservation` handle exposing `dispose(): Promise<void>`. Disposal is
+  idempotent, bounded, and distinguishes clean teardown from bridge failure.
+- `AdapterEventSink.submit(raw: unknown)` is the single entry for bridge
+  output. It accepts unknown wire data; validation happens in the pipeline,
+  never in the Adapter.
+
+### AdapterEventPipeline
+
+One pipeline per observed Run, constructed by `observe` wiring. Stages, in
+order, each able to reject with a typed reason recorded to the log:
+
+1. **Authenticate** — per-Run random token must match.
+2. **Validate** — Zod schema at the bridge edge produces a typed
+   `AdapterAgentEvent` envelope: `eventId`, `agentKind`, `contractVersion`,
+   `runId`, `agentSessionId`, monotonic `sequence`, `occurredAt`, and a
+   payload union (`activity`, `attention`, `health`, `session_bound`).
+3. **Version-gate** — envelope `contractVersion` must equal the negotiated
+   version from `probe`; mismatch degrades health and rejects.
+4. **Correlate** — `runId` must be the observed Run; `agentSessionId` must be
+   bound to that Run (a `session_bound` event may establish the binding; a
+   binding conflict rejects).
+5. **Dedupe** — `eventId` repeats are dropped and counted, never applied.
+6. **Order** — per `agentSessionId`, `sequence` must advance; stale or gapped
+   events reject as `out_of_order` / `missing` and degrade the affected axes
+   to `unknown`.
+
+Only events passing all six stages reach `AgentStatusModel`. Rejection never
+throws across the bridge; it logs and, where the semantics require, degrades.
+
+### AgentStatusModel
+
+Main-owned, mirroring the WP5 SessionInteractionModel patterns (monotonic
+revisions, composition, push on change). Per Session it holds:
+
+```ts
+interface AgentStatusSnapshot {
+  sessionId: string;
+  runId: string | null;
+  agentKind: AgentKind | null;
+  activity: 'unknown' | 'working' | 'turn_finished';
+  attention: 'unknown' | 'none' | 'approval_required' | 'input_required';
+  integrationHealth: 'healthy' | 'degraded' | 'unavailable';
+  capabilities: AdapterCapabilities | null;
+  source: { adapterVersion: string; contractVersion: number } | null;
+  lastEvent: { eventId: string; kind: string; occurredAt: string } | null;
+  degradation: { reason: AdapterDegradationReason; detail: string } | null;
+  revision: number;
+}
+```
+
+Rules enforced inside the model (not by callers):
+
+- Capability-gated axes are composed to `unknown` at read time and cannot be
+  written by events.
+- `attention` events may only move an axis the capabilities declare; an
+  `input_required` event from an Adapter without `attention.input` is a
+  contract violation, rejected at the pipeline's version/capability stage.
+- Every mutation bumps `revision` and emits one structured log with the
+  traceability fields from Locked semantics.
+- Run lifecycle reconciliation hooks (`runStarted`, `runEnded`) move axes to
+  `unknown` with reason `run_ended` on exit and clear the Snapshot to the
+  unobserved shape when no Adapter observes the new Run.
+
+### Run-lifecycle seam
+
+`SessionRuntime` gains one narrow notification point, not Adapter knowledge:
+after a Run is created and before it is returned, an optional
+`AgentLaunchCoordinator` (Main composition root wiring Registry → pipeline →
+model) may replace the prepared launch; on Run exit/stop it is notified to
+dispose the observation. The runtime's behavior is bit-identical when no
+Adapter is registered, which keeps every WP1–WP5 gate meaningful.
+
+### Renderer AgentStatus store
+
+Pinia store beside `session-interaction-store`. It hydrates the Snapshot
+list with the workspace bootstrap and applies revisioned updates from a new
+IPC event; revisions guard out-of-order delivery exactly as in WP5. It owns
+no policy: capability gating and degradation are computed in Main.
+
+## Shared contracts and Typed IPC
+
+New `src-shared/adapter-contract.ts`, Zod-validated at both edges like the
+WP5 contracts:
+
+- Channel `agentStatus:snapshot` (invoke): Snapshot list for a Workspace.
+- Channel `agentStatus:updated` (event): revisioned Snapshot push.
+- The bridge wire schema (`AdapterAgentEvent` envelope) lives here too, so
+  Main and the WP7+ bridges validate against the same source of truth.
+
+`TerminalStartRequest` gains an optional `agent?: { kind: AgentKind }`
+hint; absent means unobserved, which is every Run in WP6 production.
+
+## Observability
+
+Required structured events (no content, IDs and versions only):
+
+- `agent.adapter.probed` — kind, probed version, compatible/reason.
+- `agent.bridge.opened` / `agent.bridge.closed` / `agent.bridge.failed` —
+  Run, agentSessionId, reason where applicable.
+- `agent.event.rejected` — stage, typed reason, Run, agentSessionId, last
+  accepted eventId.
+- `agent.status.changed` — Session, axes before/after, revision, source
+  version.
+- `agent.health.changed` — health before/after, degradation reason, Run,
+  last accepted event.
+
+## Pre-agreed TDD seams
+
+No test is written until the user confirms these seams:
+
+1. `AdapterRegistry` — duplicate registration throws; `probe` maps each
+   probe outcome to the correct typed reason.
+2. `AdapterEventPipeline` — pure, in-memory; a scripted event list goes in,
+   applied events and typed rejections come out. The five contract cases
+   (disconnect, missing, out-of-order, duplicate, incompatible version) run
+   here first.
+3. `AgentStatusModel` — event-to-Snapshot mapping, capability gating,
+   degradation transitions, `run_ended` reconciliation, revision monotonicity.
+4. Reference Adapter — a test-only in-repo Adapter with controllable version,
+   capabilities, and scripted bridge output; it is the only Adapter WP6
+   ships, and it never registers in production composition.
+5. Renderer store — hydration plus revisioned update application, including
+   stale-revision drops.
+
+## Acceptance matrix
+
+- A Snapshot axis changes only through a pipeline-accepted event; PTY output,
+  silence, and Run exit never move Activity or Attention (exit moves axes to
+  `unknown` with `run_ended`, which is absence of fact, not a fact).
+- Capability `false` reads `unknown`; capability absence never composes as
+  `none`, and a healthy capability-limited Adapter is not degraded.
+- Bridge disconnect, stream violation, or version mismatch flips affected
+  axes to `unknown`, records health and reason, logs the traceability
+  fields, and leaves the PTY Run fully functional.
+- Duplicate `eventId` is dropped; stale/gapped `sequence` rejects; an event
+  for an unknown or foreign Run/Agent Session rejects; an incompatible
+  `contractVersion` rejects and degrades.
+- `turn_finished` appears nowhere as business success.
+- With no registered Adapter, every WP1–WP5 behavior and gate is unchanged.
+
+## Ordered implementation
+
+1. Confirm the TDD seams above.
+2. `adapter-contract.ts` schemas + channel definitions (shared, red seam 5
+   hydration shape).
+3. Reference Adapter + `AdapterRegistry` (red/green seam 1).
+4. `AdapterEventPipeline` + the five contract cases (red/green seam 2).
+5. `AgentStatusModel` (red/green seam 3).
+6. Run-lifecycle seam in `SessionRuntime` + Main composition, proving the
+   no-Adapter path is bit-identical (existing suite stays green).
+7. IPC + Renderer store (red/green seam 5).
+8. Gates: focused contracts, full suite, lint, typecheck, build, source
+   Electron matrix; validation record in `docs/implementation/`.
