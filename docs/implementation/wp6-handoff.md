@@ -61,14 +61,20 @@ and Sources of Truth are binding, not advisory.
   label `ready-for-agent` (label created in the repo). Same content as the
   design plus 30 user stories; local copy at
   `.scratch/wp6-adapter-infrastructure/spec.md` (scratch, untracked).
-- **BLOCKED on one user decision**: the five Pre-agreed TDD seams in the
-  design doc await user confirmation (repo convention from WP5: no test is
-  written before that confirmation). The seams: (1) AdapterRegistry,
-  (2) AdapterEventPipeline, (3) AgentStatusModel, (4) test-only reference
-  Adapter, (5) Renderer store. Once confirmed, implement in the design doc's
-  §Ordered implementation order: contract schemas → reference Adapter +
-  Registry → pipeline + five contract cases → status model → SessionRuntime
-  seam → IPC + Renderer store → gates.
+- **TDD seams CONFIRMED (2026-07-29)**: the user approved the WP6 ticket
+  breakdown, which maps 1:1 onto the five Pre-agreed TDD seams — that
+  approval is the seam confirmation. WP6 is ticketed as GitHub issues with
+  native blocking links (parent spec: #1; staging copies of the bodies:
+  `.scratch/wp6-adapter-infrastructure/issues/`):
+  WP6-01 contracts → #2; WP6-02 Registry + reference Adapter → #3 (blocked
+  by #2); WP6-03 pipeline + five contract cases → #4 (by #3); WP6-04 status
+  model → #5 (by #4); WP6-05 Run-lifecycle seam + composition → #6 (by #5);
+  WP6-06 IPC + Renderer store → #7 (by #6); WP6-07 gates + validation
+  record → #8 (by #2–#7).
+- **Workflow (user-directed 2026-07-29)**: implement tickets one at a time
+  in dependency order; on completing each, push and open a PR immediately —
+  PRs carry automatic review. This is the per-task push/PR authorization
+  for the WP6 tickets only.
 
 ## What WP6 must deliver (roadmap §12, one paragraph)
 
