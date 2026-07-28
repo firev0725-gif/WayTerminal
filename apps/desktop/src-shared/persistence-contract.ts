@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { workspaceLayoutSchema } from './layout-tree';
+import { agentKindSchema } from './adapter-contract';
 import { DEFAULT_SHELL_PROFILE_ID, shellProfileIds } from './shell-profiles';
 
 export const workspaceChannels = {
@@ -486,7 +487,18 @@ export const sessionStartRequestSchema = z
   .object({
     sessionId: z.uuid(),
     cols: z.number().int().min(1).max(1_000),
-    rows: z.number().int().min(1).max(1_000)
+    rows: z.number().int().min(1).max(1_000),
+    /**
+     * Optional first-class Agent observation hint (WP6). Absent means
+     * unobserved; the kind uses the Adapter-addressable vocabulary, which
+     * is the first-class subset of the Session's persisted `AgentType`.
+     */
+    agent: z
+      .object({
+        kind: agentKindSchema
+      })
+      .strict()
+      .optional()
   })
   .strict();
 

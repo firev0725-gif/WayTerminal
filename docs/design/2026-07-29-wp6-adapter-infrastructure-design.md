@@ -239,8 +239,12 @@ WP5 contracts:
 - The bridge wire schema (`AdapterAgentEvent` envelope) lives here too, so
   Main and the WP7+ bridges validate against the same source of truth.
 
-`TerminalStartRequest` gains an optional `agent?: { kind: AgentKind }`
-hint; absent means unobserved, which is every Run in WP6 production.
+`SessionStartRequest` — the request that starts a Run, named
+`TerminalStartRequest` in an earlier draft of this section — gains an
+optional `agent?: { kind: AgentKind }` hint; absent means unobserved, which
+is every Run in WP6 production. `AgentKind` is the Adapter-addressable
+subset of the persisted Session `AgentType` (the four first-class kinds;
+'generic' and 'none' are launchable but never observable).
 
 ## Observability
 

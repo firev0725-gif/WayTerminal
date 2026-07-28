@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'vitest';
 
-import { workspaceCatalogSnapshotSchema } from '../src-shared/persistence-contract';
+import {
+  sessionStartRequestSchema,
+  workspaceCatalogSnapshotSchema
+} from '../src-shared/persistence-contract';
 
 const firstWorkspace = {
   id: '11111111-1111-4111-8111-111111111111',
@@ -60,5 +63,41 @@ describe('Workspace catalog contract', () => {
     });
 
     expect(result.success).toBe(false);
+  });
+});
+
+describe('Session start agent hint', () => {
+  const startRequest = {
+    sessionId: crypto.randomUUID(),
+    cols: 120,
+    rows: 30
+  };
+
+  test('absent hint means unobserved and stays valid', () => {
+    expect(sessionStartRequestSchema.safeParse(startRequest).success).toBe(
+      true
+    );
+  });
+
+  test('accepts an optional first-class agent hint', () => {
+    for (const kind of ['codex', 'opencode', 'pi', 'grok'] as const) {
+      expect(
+        sessionStartRequestSchema.safeParse({
+          ...startRequest,
+          agent: { kind }
+        }).success
+      ).toBe(true);
+    }
+  });
+
+  test('rejects hints that are not adapter-addressable kinds', () => {
+    for (const kind of ['generic', 'none', 'claude']) {
+      expect(
+        sessionStartRequestSchema.safeParse({
+          ...startRequest,
+          agent: { kind }
+        }).success
+      ).toBe(false);
+    }
   });
 });
