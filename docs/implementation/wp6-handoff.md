@@ -1,4 +1,4 @@
-# Handoff: WayTerminal — WP6 Adapter Infrastructure, ready to implement
+# Handoff: WayTerminal — WP6 Adapter Infrastructure, in implementation
 
 Date: 2026-07-29
 Repo: `D:\Work\WayTerminal`
@@ -75,6 +75,12 @@ and Sources of Truth are binding, not advisory.
   in dependency order; on completing each, push and open a PR immediately —
   PRs carry automatic review. This is the per-task push/PR authorization
   for the WP6 tickets only.
+- **Progress (2026-07-29)**: WP6-01 contracts delivered in PR #9 (open;
+  automated-review findings addressed — the health payload is discriminated
+  so unhealthy events require a typed reason + detail, and AGENTS.md /
+  CONTEXT.md / roadmap were synchronized in the same change). WP6-02
+  AdapterRegistry + reference Adapter implemented locally; its PR stacks on
+  the WP6 feature branch until PR #9 merges.
 
 ## What WP6 must deliver (roadmap §12, one paragraph)
 

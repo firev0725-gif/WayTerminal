@@ -86,13 +86,30 @@ export const adapterAgentEventSchema = z
         })
         .strict(),
       z
-        .object({
-          type: z.literal('health'),
-          health: z.enum(['healthy', 'degraded', 'unavailable']),
-          reason: adapterDegradationReasonSchema.optional(),
-          detail: z.string().min(1).optional()
-        })
-        .strict(),
+        .discriminatedUnion('health', [
+          z
+            .object({
+              type: z.literal('health'),
+              health: z.literal('healthy')
+            })
+            .strict(),
+          z
+            .object({
+              type: z.literal('health'),
+              health: z.literal('degraded'),
+              reason: adapterDegradationReasonSchema,
+              detail: z.string().min(1)
+            })
+            .strict(),
+          z
+            .object({
+              type: z.literal('health'),
+              health: z.literal('unavailable'),
+              reason: adapterDegradationReasonSchema,
+              detail: z.string().min(1)
+            })
+            .strict()
+        ]),
       z
         .object({
           type: z.literal('session_bound')
