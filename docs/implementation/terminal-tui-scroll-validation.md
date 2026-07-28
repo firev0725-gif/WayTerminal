@@ -357,9 +357,28 @@ pnpm test            274/274, 39 files
 pnpm build           pass
 ```
 
-The source Electron, packaged and installed Preview matrices were **not** rerun
-for this pass: free physical memory was 1.72 GB of 15.80 GB, below the ~3 GB
-floor this document records as the cause of three earlier false-positive
-packaged failures. A red or green run at that memory would not be evidence.
-This pass is covered by unit contracts only, and makes no packaged-artifact
-claim.
+All three matrices were rerun once memory recovered to 7.26 GB of 15.80 GB:
+
+| Matrix | Result |
+|---|---|
+| source Electron | 19/19 |
+| packaged `win-unpacked` | 19/19 |
+| installed Preview | 19/19, plus 3/3 install/uninstall outer checks |
+
+A fourth false positive occurred on the way there, recorded because it looked
+exactly like a regression in the code this pass touches. The first packaged run
+timed out at check 15 waiting for a rendered Active Pane. It was **not** a
+regression: the report showed 14 checks passed, Main logged no error-level
+event and shut down cleanly, and neither log contained a Renderer invariant or
+an uncaught exception - a bare 20 s timeout. The failure point also wandered
+again (checks 13, 16 and now 15 across four occurrences), which is the
+signature this document already records. The rerun passed check 15.
+
+The suspicion was still worth acting on. `focusSelectedPane()` had been changed
+to call `fitAndResize()`, widening it from fitting one pane to fitting every
+pane in the Workspace, and it is called from `confirmSelectedPaneReadable()`
+**outside** that function's try block - anything it threw would skip
+`layout.setActive` and time out at precisely that check. It was narrowed to a
+new `deliverPaneGeometry(sessionId)` helper that both `fitAndResize()` and
+`focusSelectedPane()` use, restoring the original single-pane blast radius
+while keeping the delivery guarantee.

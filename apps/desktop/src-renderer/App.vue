@@ -811,10 +811,10 @@ function focusSelectedPane(): void {
     return;
   }
   // The pane may have been unmeasurable when the last fit ran — a hidden
-  // Session, a minimized window — so measure it again here. It has to go
-  // through fitAndResize: fitting on its own resizes the xterm grid without
-  // telling Main, which leaves the Run's PTY on the old geometry.
-  fitAndResize();
+  // Session, a minimized window — so measure it again here. Fitting on its own
+  // resizes the xterm grid without telling Main, which would leave the Run's
+  // PTY on the old geometry, so it has to go through the delivering path.
+  deliverPaneGeometry(selectedSessionId.value);
   paneRegistry.get(selectedSessionId.value)?.terminal.focus();
 }
 
@@ -1992,26 +1992,38 @@ function fitAndResize(): void {
         ];
 
   for (const sessionId of sessionIds) {
-    const delivery = paneRegistry.fitForDelivery(sessionId);
-    if (delivery === null) {
-      continue;
-    }
-    void terminalIo
-      .resize(
-        sessionId,
-        delivery.runId,
-        delivery.cols,
-        delivery.rows
-      )
-      .then((delivered) => {
-        if (!delivered) {
-          // Main never took this geometry, so it must not stay recorded as
-          // delivered or the next fit would dedupe against a size the PTY
-          // does not have.
-          paneRegistry.forgetDeliveredDimensions(sessionId);
-        }
-      });
+    deliverPaneGeometry(sessionId);
   }
+}
+
+/**
+ * Fits one pane and delivers the resulting geometry to Main.
+ *
+ * Fitting and telling Main are one operation: the fit resizes the xterm grid
+ * immediately, so a geometry that never reaches the PTY leaves the Run drawing
+ * to the wrong row count until an unrelated size change happens to break the
+ * dedupe.
+ */
+function deliverPaneGeometry(sessionId: string): void {
+  const delivery = paneRegistry.fitForDelivery(sessionId);
+  if (delivery === null) {
+    return;
+  }
+  void terminalIo
+    .resize(
+      sessionId,
+      delivery.runId,
+      delivery.cols,
+      delivery.rows
+    )
+    .then((delivered) => {
+      if (!delivered) {
+        // Main never took this geometry, so it must not stay recorded as
+        // delivered or the next fit would dedupe against a size the PTY
+        // does not have.
+        paneRegistry.forgetDeliveredDimensions(sessionId);
+      }
+    });
 }
 
 function assertNever(value: never): never {
