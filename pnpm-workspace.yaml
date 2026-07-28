@@ -5,5 +5,11 @@ allowBuilds:
   electron: true
   esbuild: true
   node-pty: true
-  better-sqlite3: true
+  # better-sqlite3 declares `install: node-gyp rebuild`, an unconditional
+  # source build with no prebuild guard. Its tarball already ships the
+  # N-API `prebuilds/win32-x64.node` that `lib/binding.js` actually loads,
+  # and that is the artifact `verify:native-prebuilds` asserts on. Running
+  # the script only adds a redundant compile that fails on machines without
+  # MSVC and produces `build/Release/*.node` nothing ever requires.
+  better-sqlite3: false
   electron-winstaller: false
