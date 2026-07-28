@@ -1,0 +1,224 @@
+import { z } from 'zod';
+
+/**
+ * Adapter-addressable agent kinds: the first-class Agent Adapters of V1
+ * (Grok Build, Codex, OpenCode, Pi). This is deliberately a subset of the
+ * persisted Session `AgentType` — 'generic' and 'none' Sessions are
+ * launchable but can never be observed, so they have no Adapter kind.
+ */
+export const agentKindSchema = z.enum(['codex', 'opencode', 'pi', 'grok']);
+
+export type AgentKind = z.infer<typeof agentKindSchema>;
+
+/**
+ * Per-axis observability an Adapter declares. An axis whose capability is
+ * `false` reads `unknown` in every Snapshot — it is never an integration
+ * failure and never composes as `none`.
+ */
+export const adapterCapabilitiesSchema = z
+  .object({
+    activity: z.boolean(),
+    attention: z
+      .object({
+        approval: z.boolean(),
+        input: z.boolean()
+      })
+      .strict()
+  })
+  .strict();
+
+export type AdapterCapabilities = z.infer<typeof adapterCapabilitiesSchema>;
+
+/** Typed reasons a version probe can fail to establish compatibility. */
+export const adapterProbeFailureReasonSchema = z.enum([
+  'not_installed',
+  'version_detection_failed',
+  'contract_version_mismatch'
+]);
+
+export type AdapterProbeFailureReason = z.infer<
+  typeof adapterProbeFailureReasonSchema
+>;
+
+/**
+ * Typed reasons Integration Health can degrade. `run_ended` is the absence
+ * of fact (the Run exited; nothing is known), never a fabricated
+ * `turn_finished`.
+ */
+export const adapterDegradationReasonSchema = z.enum([
+  'run_ended',
+  'bridge_disconnected',
+  'authentication_failed',
+  'event_stream_violation',
+  'contract_version_mismatch'
+]);
+
+export type AdapterDegradationReason = z.infer<
+  typeof adapterDegradationReasonSchema
+>;
+
+/**
+ * The Agent Observation Bridge wire envelope. Bridges submit unknown wire
+ * data through `AdapterEventSink.submit`; this schema is the validation edge
+ * shared by Main and every WP7+ bridge. Events assert facts only: `unknown`
+ * is absence of fact and is therefore never representable on the wire.
+ */
+export const adapterAgentEventSchema = z
+  .object({
+    eventId: z.string().min(1),
+    agentKind: agentKindSchema,
+    contractVersion: z.number().int().min(1),
+    runId: z.uuid(),
+    agentSessionId: z.string().min(1),
+    sequence: z.number().int().nonnegative(),
+    occurredAt: z.string().min(1),
+    payload: z.discriminatedUnion('type', [
+      z
+        .object({
+          type: z.literal('activity'),
+          activity: z.enum(['working', 'turn_finished'])
+        })
+        .strict(),
+      z
+        .object({
+          type: z.literal('attention'),
+          attention: z.enum(['none', 'approval_required', 'input_required'])
+        })
+        .strict(),
+      z
+        .object({
+          type: z.literal('health'),
+          health: z.enum(['healthy', 'degraded', 'unavailable']),
+          reason: adapterDegradationReasonSchema.optional(),
+          detail: z.string().min(1).optional()
+        })
+        .strict(),
+      z
+        .object({
+          type: z.literal('session_bound')
+        })
+        .strict()
+    ])
+  })
+  .strict();
+
+export type AdapterAgentEvent = z.infer<typeof adapterAgentEventSchema>;
+
+/**
+ * The Main-owned Agent Status read model, revisioned like the WP5
+ * interaction model. Three orthogonal axes — Agent Activity, Agent
+ * Attention, Integration Health — plus the provenance needed to trace every
+ * value: capabilities, adapter/contract version, last accepted event, and
+ * the degradation record explaining any `unknown`.
+ */
+export const agentStatusSnapshotSchema = z
+  .object({
+    sessionId: z.uuid(),
+    runId: z.uuid().nullable(),
+    agentKind: agentKindSchema.nullable(),
+    activity: z.enum(['unknown', 'working', 'turn_finished']),
+    attention: z.enum([
+      'unknown',
+      'none',
+      'approval_required',
+      'input_required'
+    ]),
+    integrationHealth: z.enum(['healthy', 'degraded', 'unavailable']),
+    capabilities: adapterCapabilitiesSchema.nullable(),
+    source: z
+      .object({
+        adapterVersion: z.string().min(1),
+        contractVersion: z.number().int().min(1)
+      })
+      .strict()
+      .nullable(),
+    lastEvent: z
+      .object({
+        eventId: z.string().min(1),
+        kind: z.string().min(1),
+        occurredAt: z.string().min(1)
+      })
+      .strict()
+      .nullable(),
+    degradation: z
+      .object({
+        reason: adapterDegradationReasonSchema,
+        detail: z.string().min(1)
+      })
+      .strict()
+      .nullable(),
+    revision: z.number().int().nonnegative()
+  })
+  .strict();
+
+export type AgentStatusSnapshot = z.infer<typeof agentStatusSnapshotSchema>;
+
+export const agentStatusChannels = {
+  snapshot: 'agentStatus:snapshot',
+  updated: 'agentStatus:updated'
+} as const;
+
+export const agentStatusSnapshotRequestSchema = z
+  .object({
+    workspaceId: z.uuid()
+  })
+  .strict();
+
+export type AgentStatusSnapshotRequest = z.infer<
+  typeof agentStatusSnapshotRequestSchema
+>;
+
+/** Snapshot list for one Workspace; empty when nothing is observed. */
+export const agentStatusSnapshotListSchema = z
+  .object({
+    snapshots: z.array(agentStatusSnapshotSchema)
+  })
+  .strict();
+
+export type AgentStatusSnapshotList = z.infer<
+  typeof agentStatusSnapshotListSchema
+>;
+
+export const agentStatusErrorCodes = [
+  'INVALID_REQUEST',
+  'UNKNOWN_WORKSPACE',
+  'INTERNAL_ERROR'
+] as const;
+
+export type AgentStatusErrorCode = (typeof agentStatusErrorCodes)[number];
+
+export const agentStatusErrorSchema = z
+  .object({
+    code: z.enum(agentStatusErrorCodes),
+    message: z.string().min(1)
+  })
+  .strict();
+
+export const agentStatusSnapshotResultSchema = z.discriminatedUnion('ok', [
+  z
+    .object({
+      ok: z.literal(true),
+      value: agentStatusSnapshotListSchema
+    })
+    .strict(),
+  z
+    .object({
+      ok: z.literal(false),
+      error: agentStatusErrorSchema
+    })
+    .strict()
+]);
+
+export type AgentStatusSnapshotResult = z.infer<
+  typeof agentStatusSnapshotResultSchema
+>;
+
+/** Revisioned Snapshot push; the Renderer drops stale revisions. */
+export type AgentStatusUpdate = AgentStatusSnapshot;
+
+export interface AgentStatusApi {
+  snapshot(
+    request: AgentStatusSnapshotRequest
+  ): Promise<AgentStatusSnapshotResult>;
+  onUpdated(listener: (update: AgentStatusUpdate) => void): () => void;
+}
