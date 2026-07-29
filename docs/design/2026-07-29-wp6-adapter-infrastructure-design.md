@@ -204,6 +204,17 @@ Typed rejection reasons: `pipeline_closed`, `authentication_failed`,
 `foreign_run`, `foreign_agent_kind`, `binding_conflict`, `duplicate`,
 `out_of_order`, `missing`.
 
+**A rejection records what was lost; it never wedges the stream.** A bridge
+numbers its events monotonically and never learns that one was refused, so the
+stream position advances to any sequence this stream has presented — accepted
+or not — and never rewinds. Without that rule a single refused event (a
+capability violation at sequence 1, or a real gap) would leave the position
+pinned, and every later event would be refused as `missing` for the rest of
+the Run while the pipeline stayed misleadingly open. Recovery is what the next
+in-order event is for. Two exclusions: a duplicate consumed its slot when it
+was first accepted, and an event that is not ours (foreign Run, foreign kind,
+conflicting Agent Session) must never move our position.
+
 A stream violation degrades **both** observable axes, because a pipeline that
 cannot account for what it missed cannot claim either axis still holds. The
 pipeline distinguishes two terminal transitions, both idempotent: a mid-stream

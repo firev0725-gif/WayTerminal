@@ -69,6 +69,16 @@ export interface AdapterEventConsumer {
   degrade(degradation: AdapterStreamDegradation): void;
 }
 
+/** The first stage that refused an event, with the degradation it implies. */
+interface PipelineFailure {
+  readonly stage: AdapterEventStage;
+  readonly reason: AdapterEventRejectionReason;
+  readonly degradation: {
+    readonly reason: AdapterDegradationReason;
+    readonly detail: string;
+  } | null;
+}
+
 export interface AdapterEventPipelineStats {
   readonly accepted: number;
   readonly rejected: number;
@@ -214,65 +224,99 @@ export class AdapterEventPipeline implements AdapterEventSink {
     }
     const event = parsed.data;
 
-    // Stage 3 — Version-gate.
-    if (event.contractVersion !== this.#contractVersion) {
-      this.#reject('version_gate', 'contract_version_mismatch', event.agentSessionId);
+    // Stages 3-6, applied in order; the first failing stage names the
+    // rejection. Bookkeeping is deliberately separated from the checks so a
+    // rejected event can still consume its place in the stream — see
+    // `#advancePastRejected`.
+    const failure = this.#evaluate(event);
+    if (failure === null) {
+      this.#agentSessionId = event.agentSessionId;
+      this.#lastSequence = event.sequence;
+      this.#lastAcceptedEventId = event.eventId;
+      this.#seenEventIds.add(event.eventId);
+      this.#accepted += 1;
+      this.#consumer.applyEvent(event);
+      return;
+    }
+
+    if (failure.reason === 'duplicate') {
+      this.#duplicates += 1;
+    }
+    this.#advancePastRejected(event, failure.reason);
+    this.#reject(failure.stage, failure.reason, event.agentSessionId);
+    if (failure.degradation !== null) {
       this.#degrade(
-        'contract_version_mismatch',
-        `event speaks contract ${event.contractVersion}, negotiated ${this.#contractVersion}`,
+        failure.degradation.reason,
+        failure.degradation.detail,
         event.agentSessionId
       );
-      return;
+    }
+  }
+
+  /** The first stage that refuses this event, or `null` when all six pass. */
+  #evaluate(event: AdapterAgentEvent): PipelineFailure | null {
+    // Stage 3 — Version-gate.
+    if (event.contractVersion !== this.#contractVersion) {
+      return {
+        stage: 'version_gate',
+        reason: 'contract_version_mismatch',
+        degradation: {
+          reason: 'contract_version_mismatch',
+          detail: `event speaks contract ${event.contractVersion}, negotiated ${this.#contractVersion}`
+        }
+      };
     }
     const undeclared = this.#undeclaredCapability(event);
     if (undeclared !== null) {
-      this.#reject('version_gate', 'capability_not_declared', event.agentSessionId);
-      this.#degrade(
-        'event_stream_violation',
-        `event asserts ${undeclared}, which the Adapter did not declare`,
-        event.agentSessionId
-      );
-      return;
+      return {
+        stage: 'version_gate',
+        reason: 'capability_not_declared',
+        degradation: {
+          reason: 'event_stream_violation',
+          detail: `event asserts ${undeclared}, which the Adapter did not declare`
+        }
+      };
     }
 
     // Stage 4 — Correlate.
     if (event.runId !== this.#runId) {
-      this.#reject('correlate', 'foreign_run', event.agentSessionId);
-      this.#degrade(
-        'event_stream_violation',
-        'bridge submitted an event for a foreign Run',
-        event.agentSessionId
-      );
-      return;
+      return {
+        stage: 'correlate',
+        reason: 'foreign_run',
+        degradation: {
+          reason: 'event_stream_violation',
+          detail: 'bridge submitted an event for a foreign Run'
+        }
+      };
     }
     if (event.agentKind !== this.#agentKind) {
-      this.#reject('correlate', 'foreign_agent_kind', event.agentSessionId);
-      this.#degrade(
-        'event_stream_violation',
-        `event claims agent kind ${event.agentKind}, observed ${this.#agentKind}`,
-        event.agentSessionId
-      );
-      return;
+      return {
+        stage: 'correlate',
+        reason: 'foreign_agent_kind',
+        degradation: {
+          reason: 'event_stream_violation',
+          detail: `event claims agent kind ${event.agentKind}, observed ${this.#agentKind}`
+        }
+      };
     }
     if (
       this.#agentSessionId !== null &&
       this.#agentSessionId !== event.agentSessionId
     ) {
-      this.#reject('correlate', 'binding_conflict', event.agentSessionId);
-      this.#degrade(
-        'event_stream_violation',
-        'bridge submitted an event for a second Agent Session on one Run',
-        event.agentSessionId
-      );
-      return;
+      return {
+        stage: 'correlate',
+        reason: 'binding_conflict',
+        degradation: {
+          reason: 'event_stream_violation',
+          detail: 'bridge submitted an event for a second Agent Session on one Run'
+        }
+      };
     }
 
     // Stage 5 — Dedupe. A repeat is dropped and counted, never applied, and
     // never degrades: at-least-once delivery is normal bridge behavior.
     if (this.#seenEventIds.has(event.eventId)) {
-      this.#duplicates += 1;
-      this.#reject('dedupe', 'duplicate', event.agentSessionId);
-      return;
+      return { stage: 'dedupe', reason: 'duplicate', degradation: null };
     }
 
     // Stage 6 — Order. Streams start at zero and advance by exactly one.
@@ -281,30 +325,27 @@ export class AdapterEventPipeline implements AdapterEventSink {
         ? ADAPTER_EVENT_INITIAL_SEQUENCE
         : this.#lastSequence + 1;
     if (event.sequence < expected) {
-      this.#reject('order', 'out_of_order', event.agentSessionId);
-      this.#degrade(
-        'event_stream_violation',
-        `event sequence ${event.sequence} is stale; expected ${expected}`,
-        event.agentSessionId
-      );
-      return;
+      return {
+        stage: 'order',
+        reason: 'out_of_order',
+        degradation: {
+          reason: 'event_stream_violation',
+          detail: `event sequence ${event.sequence} is stale; expected ${expected}`
+        }
+      };
     }
     if (event.sequence > expected) {
-      this.#reject('order', 'missing', event.agentSessionId);
-      this.#degrade(
-        'event_stream_violation',
-        `event sequence ${event.sequence} skips ${expected}`,
-        event.agentSessionId
-      );
-      return;
+      return {
+        stage: 'order',
+        reason: 'missing',
+        degradation: {
+          reason: 'event_stream_violation',
+          detail: `event sequence ${event.sequence} skips ${expected}`
+        }
+      };
     }
 
-    this.#agentSessionId = event.agentSessionId;
-    this.#lastSequence = event.sequence;
-    this.#lastAcceptedEventId = event.eventId;
-    this.#seenEventIds.add(event.eventId);
-    this.#accepted += 1;
-    this.#consumer.applyEvent(event);
+    return null;
   }
 
   /**
@@ -343,6 +384,44 @@ export class AdapterEventPipeline implements AdapterEventSink {
       agentSessionId: this.#agentSessionId,
       lastAcceptedEventId: this.#lastAcceptedEventId
     });
+  }
+
+  /** Whether this event is part of the stream this pipeline observes. */
+  #belongsToStream(event: AdapterAgentEvent): boolean {
+    return (
+      event.runId === this.#runId &&
+      event.agentKind === this.#agentKind &&
+      (this.#agentSessionId === null ||
+        this.#agentSessionId === event.agentSessionId)
+    );
+  }
+
+  /**
+   * A rejected event still consumed its place in the stream. Without this the
+   * stream wedges: a bridge numbers its events monotonically and never learns
+   * that one was refused, so after a rejected sequence 1 every later event
+   * (2, 3, 4 …) would be refused as `missing` for the rest of the Run while
+   * the pipeline stayed misleadingly open. The same is true of a real gap —
+   * refusing to move past it would turn one lost event into a dead stream.
+   *
+   * So the position advances to any sequence this stream has presented, and
+   * never rewinds. What was lost is recorded by the rejection and its
+   * degradation; recovery is what the next in-order event is for. Excluded:
+   * duplicates (their slot was consumed when first accepted) and events that
+   * are not ours (a foreign Run or a conflicting Agent Session must never
+   * move our position).
+   */
+  #advancePastRejected(
+    event: AdapterAgentEvent,
+    reason: AdapterEventRejectionReason
+  ): void {
+    if (reason === 'duplicate' || !this.#belongsToStream(event)) {
+      return;
+    }
+    if (this.#lastSequence !== null && event.sequence <= this.#lastSequence) {
+      return;
+    }
+    this.#lastSequence = event.sequence;
   }
 
   /**
