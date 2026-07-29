@@ -2,7 +2,9 @@ import { describe, expect, test } from 'vitest';
 
 import { agentTypeSchema } from '../src-shared/persistence-contract';
 import {
+  ADAPTER_EVENT_INITIAL_SEQUENCE,
   adapterAgentEventSchema,
+  adapterBridgeSubmissionSchema,
   adapterCapabilitiesSchema,
   adapterHealthEventReasonSchema,
   agentKindSchema,
@@ -207,6 +209,68 @@ describe('adapter agent event envelope', () => {
       ).toBe(false);
     }
     expect(adapterHealthEventReasonSchema.options).not.toContain('run_ended');
+  });
+});
+
+describe('adapter bridge submission', () => {
+  test('carries the per-Run token outside the event envelope', () => {
+    const parsed = adapterBridgeSubmissionSchema.safeParse({
+      authToken: 'per-run-secret',
+      event: { ...validEnvelope, payload: { type: 'session_bound' } }
+    });
+
+    expect(parsed.success).toBe(true);
+    // The credential never leaks into the envelope the pipeline validates.
+    expect(
+      adapterAgentEventSchema.safeParse({
+        ...validEnvelope,
+        authToken: 'per-run-secret',
+        payload: { type: 'session_bound' }
+      }).success
+    ).toBe(false);
+  });
+
+  test('requires a non-empty token and an event key', () => {
+    const rejected = [
+      { event: {} },
+      { authToken: '', event: {} },
+      { authToken: 'per-run-secret' },
+      { authToken: 'per-run-secret', event: {}, extra: 'field' }
+    ];
+
+    for (const submission of rejected) {
+      expect(adapterBridgeSubmissionSchema.safeParse(submission).success).toBe(
+        false
+      );
+    }
+  });
+
+  test('the event key stays unknown so a bad event is not a bad submission', () => {
+    // Validation of the envelope belongs to the pipeline's validate stage.
+    expect(
+      adapterBridgeSubmissionSchema.safeParse({
+        authToken: 'per-run-secret',
+        event: { nonsense: true }
+      }).success
+    ).toBe(true);
+  });
+
+  test('agent session streams start at sequence zero', () => {
+    expect(ADAPTER_EVENT_INITIAL_SEQUENCE).toBe(0);
+    expect(
+      adapterAgentEventSchema.safeParse({
+        ...validEnvelope,
+        sequence: ADAPTER_EVENT_INITIAL_SEQUENCE,
+        payload: { type: 'session_bound' }
+      }).success
+    ).toBe(true);
+    expect(
+      adapterAgentEventSchema.safeParse({
+        ...validEnvelope,
+        sequence: -1,
+        payload: { type: 'session_bound' }
+      }).success
+    ).toBe(false);
   });
 });
 

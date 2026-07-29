@@ -161,7 +161,14 @@ interface AgentAdapter {
 One pipeline per observed Run, constructed by `observe` wiring. Stages, in
 order, each able to reject with a typed reason recorded to the log:
 
-1. **Authenticate** — per-Run random token must match.
+1. **Authenticate** — per-Run random token must match. The token rides on the
+   submission wrapper (`adapterBridgeSubmissionSchema`: `{ authToken, event }`),
+   not inside the envelope, so the envelope stays a pure statement of agent
+   facts with no credential in it and an unauthenticated caller never reaches
+   the schema stage. This stage extracts a credential and judges nothing else:
+   a submission carrying the right token but the wrong shape is a validate
+   concern, because reporting it as `authentication_failed` would record a
+   false reason.
 2. **Validate** — Zod schema at the bridge edge produces a typed
    `AdapterAgentEvent` envelope: `eventId`, `agentKind`, `contractVersion`,
    `runId`, `agentSessionId`, monotonic `sequence`, `occurredAt`, and a
@@ -170,17 +177,40 @@ order, each able to reject with a typed reason recorded to the log:
    forbids them. The wire reason union excludes `run_ended` — Run exit is a
    Main-owned reconciliation fact, so a bridge can never report it.
 3. **Version-gate** — envelope `contractVersion` must equal the negotiated
-   version from `probe`; mismatch degrades health and rejects.
-4. **Correlate** — `runId` must be the observed Run; `agentSessionId` must be
-   bound to that Run (a `session_bound` event may establish the binding; a
-   binding conflict rejects).
+   version from `probe`; mismatch degrades health and rejects. An event
+   asserting an axis the Adapter never declared (`input_required` without
+   `attention.input`) is a contract violation rejected here. `attention: none`
+   is a statement about the declared attention axes, so it requires at least
+   one of them.
+4. **Correlate** — `runId` must be the observed Run and `agentKind` the
+   observed kind; `agentSessionId` must be bound to that Run. The first
+   accepted event establishes the binding (`session_bound` is the explicit
+   way to do it); a second Agent Session on one Run is a binding conflict and
+   rejects.
 5. **Dedupe** — `eventId` repeats are dropped and counted, never applied.
-6. **Order** — per `agentSessionId`, `sequence` must advance; stale or gapped
+   A repeat does **not** degrade: at-least-once delivery is normal bridge
+   behavior, not a stream violation.
+6. **Order** — per `agentSessionId`, `sequence` starts at
+   `ADAPTER_EVENT_INITIAL_SEQUENCE` (0) and advances by exactly one. Starting
+   the stream at a fixed origin is what makes a gap detectable from the very
+   first event instead of only after an arbitrary baseline. Stale or gapped
    events reject as `out_of_order` / `missing` and degrade the affected axes
-   to `unknown`.
+   to `unknown`; later in-order events still apply.
 
 Only events passing all six stages reach `AgentStatusModel`. Rejection never
 throws across the bridge; it logs and, where the semantics require, degrades.
+Typed rejection reasons: `pipeline_closed`, `authentication_failed`,
+`schema_invalid`, `contract_version_mismatch`, `capability_not_declared`,
+`foreign_run`, `foreign_agent_kind`, `binding_conflict`, `duplicate`,
+`out_of_order`, `missing`.
+
+A stream violation degrades **both** observable axes, because a pipeline that
+cannot account for what it missed cannot claim either axis still holds. The
+pipeline distinguishes two terminal transitions, both idempotent: a mid-stream
+`bridgeDisconnected` degrades with `bridge_disconnected` and stops accepting
+(nothing can be known once the only fact channel is gone), while a clean
+`close` stops accepting without degrading, leaving what an ended Run's axes
+read to Run-lifecycle reconciliation (`run_ended`).
 
 ### AgentStatusModel
 
@@ -255,7 +285,10 @@ Required structured events (no content, IDs and versions only):
 
 - `agent.adapter.probed` — kind, probed version, compatible/reason.
 - `agent.bridge.opened` / `agent.bridge.closed` / `agent.bridge.failed` —
-  Run, agentSessionId, reason where applicable.
+  Run, agentSessionId, reason where applicable. The pipeline owns the two
+  terminal transitions and emits `closed` / `failed`; `opened` belongs to the
+  `observe` wiring in the Main composition root (WP6-05), which is what
+  actually opens the bridge.
 - `agent.event.rejected` — stage, typed reason, Run, agentSessionId, last
   accepted eventId.
 - `agent.status.changed` — Session, axes before/after, revision, source

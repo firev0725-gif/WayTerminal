@@ -75,12 +75,24 @@ and Sources of Truth are binding, not advisory.
   in dependency order; on completing each, push and open a PR immediately —
   PRs carry automatic review. This is the per-task push/PR authorization
   for the WP6 tickets only.
-- **Progress (2026-07-29)**: WP6-01 contracts delivered in PR #9 (open;
-  automated-review findings addressed — the health payload is discriminated
-  so unhealthy events require a typed reason + detail, and AGENTS.md /
-  CONTEXT.md / roadmap were synchronized in the same change). WP6-02
-  AdapterRegistry + reference Adapter implemented locally; its PR stacks on
-  the WP6 feature branch until PR #9 merges.
+- **Progress (2026-07-29)**: WP6-01 contracts (PR #9) and WP6-02
+  AdapterRegistry + reference Adapter (PR #10) are **merged to `main`**;
+  issues #2 and #3 closed. Both carried automated-review fixes: the health
+  payload is discriminated (unhealthy events require a typed reason +
+  detail), the wire reason union excludes `run_ended`, the plan's capability
+  contract was synchronized, and failed probes keep the detected version in
+  their trace. WP6-03 AdapterEventPipeline is in flight on
+  `feat/wp6-03-adapter-event-pipeline`.
+- **WP6-03 decisions worth carrying forward** (all recorded in the design
+  doc): the per-Run token rides on a submission wrapper
+  (`adapterBridgeSubmissionSchema`), never inside the event envelope;
+  authenticate extracts a credential only, so a well-authenticated but
+  malformed submission rejects at `validate` rather than recording a false
+  `authentication_failed`; streams start at sequence 0 and advance by one, so
+  gaps are detectable from the first event; a duplicate `eventId` never
+  degrades (at-least-once delivery is normal); stream violations degrade both
+  axes; `bridgeDisconnected` degrades and stops acceptance while `close` stops
+  acceptance cleanly and leaves `run_ended` to Run-lifecycle reconciliation.
 
 ## What WP6 must deliver (roadmap §12, one paragraph)
 
