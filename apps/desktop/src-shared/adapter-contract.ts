@@ -58,6 +58,19 @@ export type AdapterDegradationReason = z.infer<
 >;
 
 /**
+ * Reasons a bridge may report for `degraded`/`unavailable` health events.
+ * `run_ended` is excluded: it is a Main-owned Run-lifecycle reconciliation
+ * fact, never an Adapter-reported event — a bridge submitting it would
+ * falsely claim an active Run ended.
+ */
+export const adapterHealthEventReasonSchema =
+  adapterDegradationReasonSchema.exclude(['run_ended']);
+
+export type AdapterHealthEventReason = z.infer<
+  typeof adapterHealthEventReasonSchema
+>;
+
+/**
  * The Agent Observation Bridge wire envelope. Bridges submit unknown wire
  * data through `AdapterEventSink.submit`; this schema is the validation edge
  * shared by Main and every WP7+ bridge. Events assert facts only: `unknown`
@@ -97,7 +110,7 @@ export const adapterAgentEventSchema = z
             .object({
               type: z.literal('health'),
               health: z.literal('degraded'),
-              reason: adapterDegradationReasonSchema,
+              reason: adapterHealthEventReasonSchema,
               detail: z.string().min(1)
             })
             .strict(),
@@ -105,7 +118,7 @@ export const adapterAgentEventSchema = z
             .object({
               type: z.literal('health'),
               health: z.literal('unavailable'),
-              reason: adapterDegradationReasonSchema,
+              reason: adapterHealthEventReasonSchema,
               detail: z.string().min(1)
             })
             .strict()
