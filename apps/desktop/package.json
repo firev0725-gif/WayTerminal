@@ -1,7 +1,7 @@
 {
   "name": "@wayterminal/desktop",
   "productName": "WayTerminal",
-  "version": "0.1.0-preview.1",
+  "version": "0.1.0-preview.2",
   "description": "A local desktop terminal for running and managing coding agents.",
   "author": "WayTerminal contributors",
   "homepage": "https://github.com/firev0725-gif/WayTerminal",

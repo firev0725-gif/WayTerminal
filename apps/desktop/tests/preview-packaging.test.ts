@@ -53,7 +53,7 @@ const artifactWaitScript = fileURLToPath(
 
 describe('Preview packaging contract', () => {
   test('keeps root and desktop Preview versions aligned', () => {
-    expect(rootPackage.version).toBe('0.1.0-preview.1');
+    expect(rootPackage.version).toBe('0.1.0-preview.2');
     expect(desktopPackage.version).toBe(rootPackage.version);
     expect(desktopPackage.productName).toBe('WayTerminal');
   });
@@ -134,7 +134,7 @@ describe('Preview packaging contract', () => {
       '`WayTerminal-${desktopPackage.version}-x64-setup.exe`'
     );
     expect(installerValidation).not.toContain(
-      'WayTerminal-0.1.0-preview.1-x64-setup.exe'
+      'WayTerminal-0.1.0-preview.2-x64-setup.exe'
     );
   });
 

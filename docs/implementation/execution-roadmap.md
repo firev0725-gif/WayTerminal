@@ -397,6 +397,12 @@ pnpm build
 
 ## 13. Work Package 7：Grok Build
 
+排期状态（2026-07-29）：用户决定先测试
+`0.1.0-preview.2`，因此 WP7–WP10 暂停。该暂停不表示任何 Adapter
+已验收，也不调整 Grok → Codex → OpenCode → Pi 的顺序。Preview
+证据见
+[`preview-0.1.0-preview.2-validation.md`](preview-0.1.0-preview.2-validation.md)。
+
 必须首先阅读 ADR-0006、ADR-0007 和 Agent 状态调研。
 
 范围：
