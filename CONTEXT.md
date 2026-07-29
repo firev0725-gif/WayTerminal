@@ -125,8 +125,8 @@ _Avoid_: 替 Agent 预选渲染模式、自动改写用户命令、ANSI 颜色�
 _Avoid_: PTY 文本解析、全局监控、修改用户或项目 Agent 配置
 
 **Agent Observation Teardown**:
-Agent Observation Bridge 的两阶段终止。Run teardown 开始时先同步封住对应 Adapter Event Pipeline 的事件入口并释放流状态，但此时不声称成功；`dispose()` 成功后才记录唯一的 `agent.bridge.closed`，同步抛错或异步拒绝则记录唯一的 `agent.bridge.failed`。`observe()` 在保留事件 sink 后失败也遵守同一终态规则。终态由 pipeline 统一落盘，因此始终携带 Adapter、Run、WayTerminal Session、Agent Session 和最后事件关联信息，且同一 Bridge 不会同时出现 clean 与 failed 结论。
-_Avoid_: dispose 完成前记录 clean close、`closed + failed` 双终态、等待 dispose 才停止接收事件、由多个模块分别猜测终态
+Agent Observation Bridge 的两阶段终止。Run teardown 开始时先同步封住对应 Adapter Event Pipeline 的事件入口并释放流状态，但此时不声称成功；`dispose()` 成功后才记录唯一的 `agent.bridge.closed`，同步抛错、异步拒绝或超过 Main 强制的 2 秒上限则记录唯一的 `agent.bridge.failed`。`observe()` 在保留事件 sink 后失败也遵守同一终态规则。终态由 pipeline 统一落盘，因此始终携带 Adapter、Run、WayTerminal Session、Agent Session 和最后事件关联信息，且同一 Bridge 不会同时出现 clean 与 failed 结论。`runFinished` 返回可等待且幂等的 Promise；SessionRuntime 即使从同步 PTY exit callback 发起也会追踪它，并在 stop、rollback 与 Application Shutdown 成功完成前 drain 全部 teardown。
+_Avoid_: dispose 完成前记录 clean close、`closed + failed` 双终态、等待 dispose 才停止接收事件、fire-and-forget teardown、让无界 Adapter Promise 阻塞退出、由多个模块分别猜测终态
 
 **Adapter Event Pipeline**:
 Main 持有、每个被观测 Run 一条的事件通道，是 Adapter 事件进入状态的**唯一**路径。它按序执行认证、校验、版本闸门、关联、去重、排序六个阶段，任一阶段拒绝都以类型化 reason 记入 `agent.event.rejected`（阶段、reason、Run、Agent Session、最后接受的 eventId），并且从不跨 bridge 抛异常。拒绝只记录"丢失了什么"，不会卡死流：流位置会前进过本流出现过的任何序号且永不回退，恢复交给下一个按序事件。重复事件只丢弃计数，不降级。

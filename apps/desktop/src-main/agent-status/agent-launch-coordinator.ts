@@ -44,6 +44,8 @@ export interface AgentRunFinishedInput {
   readonly runId: string;
 }
 
+const DEFAULT_DISPOSE_TIMEOUT_MS = 2_000;
+
 /**
  * The one notification point `SessionRuntime` gains. It is deliberately
  * stated in the runtime's vocabulary — a launch, a Run, a Session — so the
@@ -66,7 +68,7 @@ export interface AgentLaunchSeam {
    * callback and the start-rollback path, and a rollback that waits for the
    * PTY to exit legitimately produces both.
    */
-  runFinished(input: AgentRunFinishedInput): void;
+  runFinished(input: AgentRunFinishedInput): Promise<void>;
 }
 
 interface ActiveObservation {
@@ -88,6 +90,8 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
   readonly #model: AgentStatusModel;
   readonly #logSink: StructuredLogSink;
   readonly #active = new Map<string, ActiveObservation>();
+  readonly #finishing = new Map<string, Promise<void>>();
+  readonly #disposeTimeoutMs: number;
   /**
    * Runs this coordinator has been told about and not yet finished, observed
    * or not. It is what makes `runFinished` idempotent, and it is bounded by
@@ -98,11 +102,21 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
   constructor(
     registry: AdapterRegistry,
     model: AgentStatusModel,
-    logSink: StructuredLogSink = consoleStructuredLogSink
+    logSink: StructuredLogSink = consoleStructuredLogSink,
+    disposeTimeoutMs: number = DEFAULT_DISPOSE_TIMEOUT_MS
   ) {
+    if (
+      !Number.isInteger(disposeTimeoutMs) ||
+      disposeTimeoutMs <= 0
+    ) {
+      throw new RangeError(
+        `Agent observation dispose timeout must be a positive integer, received ${disposeTimeoutMs}`
+      );
+    }
     this.#registry = registry;
     this.#model = model;
     this.#logSink = logSink;
+    this.#disposeTimeoutMs = disposeTimeoutMs;
   }
 
   async runStarting(
@@ -312,7 +326,12 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
    * waits for the disposal outcome. The model's own `runEnded` owns what an
    * exited Run's axes read.
    */
-  runFinished(input: AgentRunFinishedInput): void {
+  runFinished(input: AgentRunFinishedInput): Promise<void> {
+    const finishing = this.#finishing.get(input.runId);
+    if (finishing !== undefined) {
+      return finishing;
+    }
+
     // Observably idempotent. The runtime finishes the seam from both the exit
     // callback and the start-rollback path, and a real `PtyManager.stop`
     // waits for that exit callback — so a rollback legitimately produces two
@@ -321,7 +340,7 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
     // `agent.status.ignored`, whose meaning is that Run-lifecycle wiring and
     // the pipeline disagree. A routine rollback must not fake that signal.
     if (!this.#live.delete(input.runId)) {
-      return;
+      return Promise.resolve();
     }
 
     this.#model.runEnded({
@@ -331,28 +350,72 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
 
     const active = this.#active.get(input.runId);
     if (active === undefined) {
-      return;
+      return Promise.resolve();
     }
     this.#active.delete(input.runId);
     active.pipeline.stopAccepting();
 
-    // `dispose()` is declared async, but an Adapter may still throw
-    // synchronously before it ever returns a Promise — in which case
-    // `.then()` is never attached and this seam's non-throwing contract
-    // breaks. A successful disposal is the only path allowed to record a
-    // clean close; both failure shapes land in the same failure report.
-    try {
-      void active.observation.dispose().then(
-        () => {
-          active.pipeline.close();
-        },
-        (error: unknown) => {
-          active.pipeline.closeWithFailure('dispose_failed', error);
+    const operation = this.#disposeObservation(active, input.runId);
+    this.#finishing.set(input.runId, operation);
+    void operation.then(
+      () => {
+        if (this.#finishing.get(input.runId) === operation) {
+          this.#finishing.delete(input.runId);
         }
-      );
+      },
+      () => {
+        if (this.#finishing.get(input.runId) === operation) {
+          this.#finishing.delete(input.runId);
+        }
+      }
+    );
+    return operation;
+  }
+
+  /**
+   * Adapter disposal is awaited but cannot hold shutdown forever. The
+   * Adapter contract requires bounded cleanup; the coordinator enforces that
+   * requirement so a broken implementation becomes one correlated terminal
+   * failure rather than an application process that never exits.
+   */
+  async #disposeObservation(
+    active: ActiveObservation,
+    runId: string
+  ): Promise<void> {
+    try {
+      const disposal = active.observation.dispose();
+      await this.#withDisposeTimeout(disposal, runId);
     } catch (error) {
       active.pipeline.closeWithFailure('dispose_failed', error);
+      return;
     }
+    active.pipeline.close();
+  }
+
+  #withDisposeTimeout(
+    disposal: Promise<void>,
+    runId: string
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        reject(
+          new Error(
+            `Agent observation disposal exceeded ${this.#disposeTimeoutMs}ms for Run ${runId}`
+          )
+        );
+      }, this.#disposeTimeoutMs);
+
+      void disposal.then(
+        () => {
+          clearTimeout(timeout);
+          resolve();
+        },
+        (error: unknown) => {
+          clearTimeout(timeout);
+          reject(error);
+        }
+      );
+    });
   }
 
   #log(

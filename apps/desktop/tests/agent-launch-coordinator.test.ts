@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 
 import { AgentLaunchCoordinator } from '../src-main/agent-status/agent-launch-coordinator';
 import { AgentStatusModel } from '../src-main/agent-status/agent-status-model';
@@ -14,7 +14,10 @@ const WORKSPACE_ID = '7d6c5b4a-3e2f-4a1b-9c8d-7e6f5a4b3c2d';
 const RUN_ID = '2f8f9b1e-4a1f-4c2a-9d4e-6b7c8a9d0e1f';
 const AUTH_TOKEN = 'per-run-secret-token';
 
-function harness(adapter?: ReferenceAdapter) {
+function harness(
+  adapter?: ReferenceAdapter,
+  disposeTimeoutMs?: number
+) {
   const entries: StructuredLogEntry[] = [];
   const sink = {
     write(entry: StructuredLogEntry) {
@@ -26,7 +29,12 @@ function harness(adapter?: ReferenceAdapter) {
     registry.register(adapter);
   }
   const model = new AgentStatusModel(sink);
-  const coordinator = new AgentLaunchCoordinator(registry, model, sink);
+  const coordinator = new AgentLaunchCoordinator(
+    registry,
+    model,
+    sink,
+    disposeTimeoutMs
+  );
   return { coordinator, model, entries };
 }
 
@@ -314,14 +322,21 @@ describe('AgentLaunchCoordinator', () => {
     const { coordinator, model, entries } = harness(adapter);
     await coordinator.runStarting(startInput('grok'));
 
-    coordinator.runFinished({ sessionId: SESSION_ID, runId: RUN_ID });
-    coordinator.runFinished({ sessionId: SESSION_ID, runId: RUN_ID });
+    const finishing = coordinator.runFinished({
+      sessionId: SESSION_ID,
+      runId: RUN_ID
+    });
+    const repeated = coordinator.runFinished({
+      sessionId: SESSION_ID,
+      runId: RUN_ID
+    });
+    expect(repeated).toBe(finishing);
     // The terminal record describes the disposal outcome, so a clean close
     // cannot be emitted before the disposal Promise settles successfully.
     expect(
       entries.filter((entry) => entry.event === 'agent.bridge.closed')
     ).toHaveLength(0);
-    await Promise.resolve();
+    await finishing;
 
     expect(adapter.disposeCount).toBe(1);
     expect(model.snapshot(SESSION_ID)?.runId).toBeNull();
@@ -342,8 +357,16 @@ describe('AgentLaunchCoordinator', () => {
     const { coordinator, entries } = harness();
     await coordinator.runStarting(startInput(null));
 
-    coordinator.runFinished({ sessionId: SESSION_ID, runId: RUN_ID });
-    coordinator.runFinished({ sessionId: SESSION_ID, runId: RUN_ID });
+    await Promise.all([
+      coordinator.runFinished({
+        sessionId: SESSION_ID,
+        runId: RUN_ID
+      }),
+      coordinator.runFinished({
+        sessionId: SESSION_ID,
+        runId: RUN_ID
+      })
+    ]);
 
     expect(
       entries.filter((entry) => entry.event === 'agent.status.ignored')
@@ -372,9 +395,12 @@ describe('AgentLaunchCoordinator', () => {
     const { coordinator, entries } = harness(adapter);
     await coordinator.runStarting(startInput('grok'));
 
-    expect(() => {
-      coordinator.runFinished({ sessionId: SESSION_ID, runId: RUN_ID });
-    }).not.toThrow();
+    await expect(
+      coordinator.runFinished({
+        sessionId: SESSION_ID,
+        runId: RUN_ID
+      })
+    ).resolves.toBeUndefined();
 
     expect(
       entries.filter(
@@ -438,8 +464,10 @@ describe('AgentLaunchCoordinator', () => {
     const { coordinator, entries } = harness(adapter);
     await coordinator.runStarting(startInput('grok'));
 
-    coordinator.runFinished({ sessionId: SESSION_ID, runId: RUN_ID });
-    await Promise.resolve();
+    await coordinator.runFinished({
+      sessionId: SESSION_ID,
+      runId: RUN_ID
+    });
 
     expect(
       entries.filter(
@@ -484,6 +512,52 @@ describe('AgentLaunchCoordinator', () => {
     ).toHaveLength(1);
   });
 
+  test('a never-settling dispose is bounded and records one terminal failure', async () => {
+    vi.useFakeTimers();
+    try {
+      class HangingAdapter extends ReferenceAdapter {
+        override observe(
+          launch: Parameters<ReferenceAdapter['observe']>[0],
+          sink: Parameters<ReferenceAdapter['observe']>[1]
+        ): ReturnType<ReferenceAdapter['observe']> {
+          void sink;
+          return Promise.resolve({
+            runId: launch.bridge.runId,
+            dispose: () => new Promise<void>(() => undefined)
+          });
+        }
+      }
+      const { coordinator, entries } = harness(
+        new HangingAdapter({ agentKind: 'grok' }),
+        25
+      );
+      await coordinator.runStarting(startInput('grok'));
+
+      const finishing = coordinator.runFinished({
+        sessionId: SESSION_ID,
+        runId: RUN_ID
+      });
+
+      expect(finishing).toBeInstanceOf(Promise);
+      await vi.advanceTimersByTimeAsync(25);
+      await finishing;
+
+      expect(bridgeTerminalEntries(entries)).toEqual([
+        expect.objectContaining({
+          component: 'adapter-event-pipeline',
+          context: expect.objectContaining({
+            reason: 'dispose_failed'
+          }),
+          error: expect.objectContaining({
+            message: expect.stringContaining('25ms')
+          })
+        })
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('an Adapter that breaks the probe still reports an establishment failure', async () => {
     class UnprobeableAdapter extends ReferenceAdapter {
       override capabilities(): never {
@@ -511,7 +585,10 @@ describe('AgentLaunchCoordinator', () => {
     });
     const { coordinator, model } = harness(adapter);
     await coordinator.runStarting(startInput('grok'));
-    coordinator.runFinished({ sessionId: SESSION_ID, runId: RUN_ID });
+    await coordinator.runFinished({
+      sessionId: SESSION_ID,
+      runId: RUN_ID
+    });
 
     adapter.emit({
       authToken: AUTH_TOKEN,
