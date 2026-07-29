@@ -1,0 +1,358 @@
+import type {
+  AdapterAgentEvent,
+  AdapterCapabilities,
+  AdapterDegradationReason,
+  AgentKind,
+  AgentStatusSnapshot
+} from '../../src-shared/adapter-contract';
+import type {
+  AdapterEventConsumer,
+  AdapterStreamDegradation,
+  AgentStatusAxis
+} from '../adapters/adapter-event-pipeline';
+import {
+  consoleStructuredLogSink,
+  type StructuredLogSink
+} from '../observability/structured-logger';
+
+type ActivityAxis = AgentStatusSnapshot['activity'];
+type AttentionAxis = AgentStatusSnapshot['attention'];
+type IntegrationHealth = AgentStatusSnapshot['integrationHealth'];
+
+/** What an Adapter observing a Run declared at probe time. */
+export interface AgentObservationBinding {
+  readonly agentKind: AgentKind;
+  readonly capabilities: AdapterCapabilities;
+  readonly adapterVersion: string;
+  readonly contractVersion: number;
+}
+
+export interface RunStartedInput {
+  readonly sessionId: string;
+  readonly workspaceId: string;
+  readonly runId: string;
+  /** Absent means unobserved — every Run in WP6 production. */
+  readonly observation?: AgentObservationBinding | null;
+}
+
+export interface RunEndedInput {
+  readonly sessionId: string;
+  readonly runId: string;
+}
+
+export type AgentStatusListener = (snapshot: AgentStatusSnapshot) => void;
+
+/**
+ * How each link failure reads as Integration Health. `run_ended` is absent by
+ * design: a Run exiting is not an integration fault, so it moves axes without
+ * touching health (see `runEnded`).
+ */
+const HEALTH_BY_REASON: Readonly<
+  Record<Exclude<AdapterDegradationReason, 'run_ended'>, IntegrationHealth>
+> = {
+  // The fact channel is gone; nothing more can arrive on it.
+  bridge_disconnected: 'unavailable',
+  // The Adapter cannot speak our contract at all.
+  contract_version_mismatch: 'unavailable',
+  // The link exists and answers, but not credibly.
+  authentication_failed: 'degraded',
+  // The link is alive; its stream is unreliable.
+  event_stream_violation: 'degraded'
+};
+
+interface AgentStatusEntry {
+  readonly sessionId: string;
+  readonly workspaceId: string;
+  runId: string | null;
+  agentKind: AgentKind | null;
+  capabilities: AdapterCapabilities | null;
+  source: AgentStatusSnapshot['source'];
+  /**
+   * The axes as *observed*. Capability gating is applied when composing a
+   * Snapshot, never here, so a capability that is corrected later cannot
+   * resurrect a value the model already threw away.
+   */
+  activity: ActivityAxis;
+  attention: AttentionAxis;
+  integrationHealth: IntegrationHealth;
+  lastEvent: AgentStatusSnapshot['lastEvent'];
+  degradation: AgentStatusSnapshot['degradation'];
+  revision: number;
+}
+
+/**
+ * The Main-owned Agent Status read model. It composes the three orthogonal,
+ * capability-gated axes into the revisioned Snapshot, and it is the only
+ * thing that decides what a Snapshot says — the pipeline decides only which
+ * events are real.
+ *
+ * It implements `AdapterEventConsumer`, so the pipeline feeds it directly and
+ * there is no other write path onto an axis.
+ */
+export class AgentStatusModel implements AdapterEventConsumer {
+  readonly #entries = new Map<string, AgentStatusEntry>();
+  /** Run correlation: a degradation names a Run, a Snapshot names a Session. */
+  readonly #sessionByRun = new Map<string, string>();
+  readonly #listeners = new Set<AgentStatusListener>();
+  readonly #logSink: StructuredLogSink;
+
+  constructor(logSink: StructuredLogSink = consoleStructuredLogSink) {
+    this.#logSink = logSink;
+  }
+
+  onChanged(listener: AgentStatusListener): () => void {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  snapshot(sessionId: string): AgentStatusSnapshot | undefined {
+    const entry = this.#entries.get(sessionId);
+    return entry === undefined ? undefined : this.#compose(entry);
+  }
+
+  list(workspaceId: string): readonly AgentStatusSnapshot[] {
+    return [...this.#entries.values()]
+      .filter((entry) => entry.workspaceId === workspaceId)
+      .map((entry) => this.#compose(entry));
+  }
+
+  /**
+   * A Run started for this Session. With no Adapter observing it the Session
+   * clears to the unobserved shape: axes `unknown` because nothing is known,
+   * and health `healthy` because degradation is reserved for an integration
+   * link that exists and is broken — reporting `unavailable` would paint
+   * every plain shell Session as a failure. `agentKind` and `capabilities`
+   * being null is what says "unobserved"; health does not carry that meaning.
+   */
+  runStarted(input: RunStartedInput): void {
+    const observation = input.observation ?? null;
+    const previous = this.#entries.get(input.sessionId);
+    if (previous?.runId != null) {
+      this.#sessionByRun.delete(previous.runId);
+    }
+
+    const entry: AgentStatusEntry = {
+      sessionId: input.sessionId,
+      workspaceId: input.workspaceId,
+      runId: input.runId,
+      agentKind: observation?.agentKind ?? null,
+      capabilities: observation?.capabilities ?? null,
+      source:
+        observation === null
+          ? null
+          : {
+              adapterVersion: observation.adapterVersion,
+              contractVersion: observation.contractVersion
+            },
+      activity: 'unknown',
+      attention: 'unknown',
+      integrationHealth: 'healthy',
+      lastEvent: null,
+      degradation: null,
+      // Revisions are strictly monotonic per Session across Runs: a Renderer
+      // holding an old Snapshot must never see the counter go backwards.
+      revision: previous === undefined ? 0 : previous.revision + 1
+    };
+    this.#entries.set(input.sessionId, entry);
+    this.#sessionByRun.set(input.runId, input.sessionId);
+    this.#publish(entry, 'agent.status.changed', 'run_started');
+  }
+
+  /**
+   * The Run exited. Axes go `unknown` with reason `run_ended` — absence of
+   * fact, never a fabricated `turn_finished`. Integration Health is left
+   * alone: a Run ending is not an integration fault.
+   */
+  runEnded(input: RunEndedInput): void {
+    const entry = this.#entries.get(input.sessionId);
+    if (entry === undefined || entry.runId !== input.runId) {
+      // A stale or foreign Run must not clear a Session's live status.
+      this.#logIgnored('run_ended', input.sessionId, input.runId);
+      return;
+    }
+
+    entry.runId = null;
+    entry.activity = 'unknown';
+    entry.attention = 'unknown';
+    entry.degradation = {
+      reason: 'run_ended',
+      detail: 'the Run exited; nothing is known about the Agent'
+    };
+    entry.revision += 1;
+    this.#sessionByRun.delete(input.runId);
+    this.#publish(entry, 'agent.status.changed', 'run_ended');
+  }
+
+  /** The only write path onto an axis: a pipeline-accepted event. */
+  applyEvent(event: AdapterAgentEvent): void {
+    const sessionId = this.#sessionByRun.get(event.runId);
+    const entry =
+      sessionId === undefined ? undefined : this.#entries.get(sessionId);
+    if (entry === undefined) {
+      this.#logIgnored('event', sessionId ?? null, event.runId);
+      return;
+    }
+
+    const { payload } = event;
+    entry.lastEvent = {
+      eventId: event.eventId,
+      kind: payload.type,
+      occurredAt: event.occurredAt
+    };
+
+    if (payload.type === 'activity') {
+      entry.activity = payload.activity;
+    } else if (payload.type === 'attention') {
+      entry.attention = payload.attention;
+    } else if (payload.type === 'health') {
+      if (payload.health === 'healthy') {
+        entry.integrationHealth = 'healthy';
+        entry.degradation = null;
+      } else {
+        entry.integrationHealth = payload.health;
+        entry.degradation = {
+          reason: payload.reason,
+          detail: payload.detail
+        };
+      }
+    }
+
+    entry.revision += 1;
+    this.#publish(
+      entry,
+      payload.type === 'health'
+        ? 'agent.health.changed'
+        : 'agent.status.changed',
+      payload.type
+    );
+  }
+
+  /** A typed stream degradation from the pipeline. */
+  degrade(degradation: AdapterStreamDegradation): void {
+    const sessionId = this.#sessionByRun.get(degradation.runId);
+    const entry =
+      sessionId === undefined ? undefined : this.#entries.get(sessionId);
+    if (entry === undefined) {
+      this.#logIgnored('degradation', sessionId ?? null, degradation.runId);
+      return;
+    }
+
+    for (const axis of degradation.axes) {
+      this.#clearAxis(entry, axis);
+    }
+    if (degradation.reason !== 'run_ended') {
+      entry.integrationHealth = HEALTH_BY_REASON[degradation.reason];
+    }
+    entry.degradation = {
+      reason: degradation.reason,
+      detail: degradation.detail
+    };
+    entry.revision += 1;
+    this.#publish(entry, 'agent.health.changed', degradation.reason);
+  }
+
+  #clearAxis(entry: AgentStatusEntry, axis: AgentStatusAxis): void {
+    if (axis === 'activity') {
+      entry.activity = 'unknown';
+      return;
+    }
+    entry.attention = 'unknown';
+  }
+
+  /**
+   * Capability gating happens here, at read time, so a gated axis reads
+   * `unknown` in every Snapshot the Adapter touches. The pipeline already
+   * refuses events that assert an undeclared axis; this is the second
+   * guarantee, and it is the one that holds for values already stored when a
+   * capability set changes.
+   */
+  #compose(entry: AgentStatusEntry): AgentStatusSnapshot {
+    const capabilities = entry.capabilities;
+    return {
+      sessionId: entry.sessionId,
+      runId: entry.runId,
+      agentKind: entry.agentKind,
+      activity:
+        capabilities !== null && capabilities.activity
+          ? entry.activity
+          : 'unknown',
+      attention: this.#composeAttention(entry, capabilities),
+      integrationHealth: entry.integrationHealth,
+      capabilities,
+      source: entry.source,
+      lastEvent: entry.lastEvent,
+      degradation: entry.degradation,
+      revision: entry.revision
+    };
+  }
+
+  #composeAttention(
+    entry: AgentStatusEntry,
+    capabilities: AdapterCapabilities | null
+  ): AttentionAxis {
+    if (capabilities === null) {
+      return 'unknown';
+    }
+    const { approval, input } = capabilities.attention;
+    // With neither axis declared there is nothing `none` could be describing,
+    // so it must not compose as "nothing pending".
+    if (!approval && !input) {
+      return 'unknown';
+    }
+    if (entry.attention === 'approval_required' && !approval) {
+      return 'unknown';
+    }
+    if (entry.attention === 'input_required' && !input) {
+      return 'unknown';
+    }
+    return entry.attention;
+  }
+
+  #publish(entry: AgentStatusEntry, event: string, reason: string): void {
+    const snapshot = this.#compose(entry);
+    this.#logSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'info',
+      component: 'agent-status',
+      event,
+      runId: entry.runId ?? undefined,
+      durationMs: undefined,
+      context: {
+        sessionId: snapshot.sessionId,
+        workspaceId: entry.workspaceId,
+        agentKind: snapshot.agentKind,
+        adapterVersion: snapshot.source?.adapterVersion ?? null,
+        activity: snapshot.activity,
+        attention: snapshot.attention,
+        integrationHealth: snapshot.integrationHealth,
+        degradationReason: snapshot.degradation?.reason ?? null,
+        revision: snapshot.revision,
+        reason
+      },
+      error: undefined
+    });
+    for (const listener of this.#listeners) {
+      listener(snapshot);
+    }
+  }
+
+  /**
+   * Something arrived for a Run this model does not track. Recorded rather
+   * than swallowed: it means Run-lifecycle wiring and the pipeline disagree
+   * about which Runs are observed.
+   */
+  #logIgnored(kind: string, sessionId: string | null, runId: string): void {
+    this.#logSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'warn',
+      component: 'agent-status',
+      event: 'agent.status.ignored',
+      runId,
+      durationMs: undefined,
+      context: { kind, sessionId, runId },
+      error: undefined
+    });
+  }
+}

@@ -292,7 +292,31 @@ Rules enforced inside the model (not by callers):
   traceability fields from Locked semantics.
 - Run lifecycle reconciliation hooks (`runStarted`, `runEnded`) move axes to
   `unknown` with reason `run_ended` on exit and clear the Snapshot to the
-  unobserved shape when no Adapter observes the new Run.
+  unobserved shape when no Adapter observes the new Run. `runEnded` leaves
+  Integration Health alone — a Run exiting is not an integration fault — and a
+  stale or foreign Run never clears a Session that has already started another.
+
+**Composition policy** (deferred here from WP6-01):
+
+- The **unobserved shape** is `agentKind: null`, `capabilities: null`,
+  `source: null`, both axes `unknown`, health `healthy`. Health is what says
+  "the link is fine", not "a link exists": `unavailable` would paint every
+  plain shell Session as a failed integration, and the null kind/capabilities
+  pair is what actually says unobserved.
+- Link failures map to health as: `bridge_disconnected` and
+  `contract_version_mismatch` → `unavailable` (nothing more can arrive, or the
+  Adapter cannot speak the contract at all); `authentication_failed` and
+  `event_stream_violation` → `degraded` (the link answers, but not credibly or
+  not reliably). `run_ended` is not in the map — it moves axes without
+  touching health.
+- Revisions are strictly monotonic **per Session, across Runs**: a new Run
+  continues the counter rather than restarting it, so a Renderer holding an
+  older Snapshot can never see the number go backwards.
+- Capability gating is applied when composing, never when storing, so a value
+  already recorded cannot be resurrected by a later capability change.
+- An event or degradation for a Run the model does not track is logged
+  (`agent.status.ignored`), not silently dropped: it means Run-lifecycle
+  wiring and the pipeline disagree about which Runs are observed.
 
 ### Run-lifecycle seam
 
