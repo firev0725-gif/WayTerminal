@@ -1,13 +1,18 @@
-# Handoff: WayTerminal — WP6 Adapter Infrastructure, in implementation
+# Handoff: WayTerminal — WP6 Adapter Infrastructure, historical snapshot
 
 Date: 2026-07-29
 Repo: `C:\Users\11918\Code\Private\WayTerminal`
 Written for a fresh session. Read `AGENTS.md` first — its engineering rules
 and Sources of Truth are binding, not advisory.
 
+> Archived on 2026-07-29 after WP6 completed. The Git state and progress below
+> describe an earlier implementation checkpoint and must not be used as current
+> status. Final evidence and the next boundary are in
+> `docs/implementation/wp6-validation.md`.
+
 ---
 
-## Git state
+## Historical Git state
 
 | | |
 |---|---|
@@ -48,7 +53,7 @@ and Sources of Truth are binding, not advisory.
    `CONTEXT.md`; new invariant in `AGENTS.md`.
 4. Started WP6 on `feat/wp6-adapter-infrastructure`.
 
-## WP6 current state
+## WP6 state at this checkpoint
 
 - **Design doc committed**: `docs/design/2026-07-29-wp6-adapter-infrastructure-design.md`
   (commit `78b7a2a`). It is the plan of record — Goal, Locked semantics,
