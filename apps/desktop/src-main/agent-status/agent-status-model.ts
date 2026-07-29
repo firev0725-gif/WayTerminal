@@ -129,6 +129,7 @@ export class AgentStatusModel implements AdapterEventConsumer {
   runStarted(input: RunStartedInput): void {
     const observation = input.observation ?? null;
     const previous = this.#entries.get(input.sessionId);
+    const before = previous === undefined ? null : this.#compose(previous);
     if (previous?.runId != null) {
       this.#sessionByRun.delete(previous.runId);
     }
@@ -157,13 +158,18 @@ export class AgentStatusModel implements AdapterEventConsumer {
     };
     this.#entries.set(input.sessionId, entry);
     this.#sessionByRun.set(input.runId, input.sessionId);
-    this.#publish(entry, 'agent.status.changed', 'run_started');
+    this.#publish(entry, 'agent.status.changed', 'run_started', before);
   }
 
   /**
-   * The Run exited. Axes go `unknown` with reason `run_ended` — absence of
-   * fact, never a fabricated `turn_finished`. Integration Health is left
-   * alone: a Run ending is not an integration fault.
+   * The Run exited. A *pending* axis cannot survive process exit and goes
+   * `unknown` with reason `run_ended` — absence of fact, never a fabricated
+   * `turn_finished`. An axis an event already **settled** stays: the agent
+   * really did finish its turn, or really had nothing pending, and the
+   * process exiting afterwards does not unmake that.
+   *
+   * Integration Health is left alone, because a Run ending is not an
+   * integration fault.
    */
   runEnded(input: RunEndedInput): void {
     const entry = this.#entries.get(input.sessionId);
@@ -173,16 +179,36 @@ export class AgentStatusModel implements AdapterEventConsumer {
       return;
     }
 
+    const before = this.#compose(entry);
+    const clearedActivity =
+      entry.activity !== 'unknown' && entry.activity !== 'turn_finished';
+    const clearedAttention =
+      entry.attention !== 'unknown' && entry.attention !== 'none';
+    if (clearedActivity) {
+      entry.activity = 'unknown';
+    }
+    if (clearedAttention) {
+      entry.attention = 'unknown';
+    }
     entry.runId = null;
-    entry.activity = 'unknown';
-    entry.attention = 'unknown';
-    entry.degradation = {
-      reason: 'run_ended',
-      detail: 'the Run exited; nothing is known about the Agent'
-    };
+
+    // A link failure keeps its own diagnosis. Health still reflects it, so
+    // overwriting the reason with `run_ended` would pair unhealthy status
+    // with an unrelated cause and discard what is needed to diagnose the
+    // bridge or protocol failure. `run_ended` is recorded only when it is
+    // actually the thing explaining an `unknown`.
+    if (entry.integrationHealth === 'healthy') {
+      entry.degradation =
+        clearedActivity || clearedAttention
+          ? {
+              reason: 'run_ended',
+              detail: 'the Run exited; nothing is known about the Agent'
+            }
+          : null;
+    }
     entry.revision += 1;
     this.#sessionByRun.delete(input.runId);
-    this.#publish(entry, 'agent.status.changed', 'run_ended');
+    this.#publish(entry, 'agent.status.changed', 'run_ended', before, input.runId);
   }
 
   /** The only write path onto an axis: a pipeline-accepted event. */
@@ -195,6 +221,7 @@ export class AgentStatusModel implements AdapterEventConsumer {
       return;
     }
 
+    const before = this.#compose(entry);
     const { payload } = event;
     entry.lastEvent = {
       eventId: event.eventId,
@@ -225,7 +252,8 @@ export class AgentStatusModel implements AdapterEventConsumer {
       payload.type === 'health'
         ? 'agent.health.changed'
         : 'agent.status.changed',
-      payload.type
+      payload.type,
+      before
     );
   }
 
@@ -239,6 +267,7 @@ export class AgentStatusModel implements AdapterEventConsumer {
       return;
     }
 
+    const before = this.#compose(entry);
     for (const axis of degradation.axes) {
       this.#clearAxis(entry, axis);
     }
@@ -250,7 +279,7 @@ export class AgentStatusModel implements AdapterEventConsumer {
       detail: degradation.detail
     };
     entry.revision += 1;
-    this.#publish(entry, 'agent.health.changed', degradation.reason);
+    this.#publish(entry, 'agent.health.changed', degradation.reason, before);
   }
 
   #clearAxis(entry: AgentStatusEntry, axis: AgentStatusAxis): void {
@@ -310,24 +339,47 @@ export class AgentStatusModel implements AdapterEventConsumer {
     return entry.attention;
   }
 
-  #publish(entry: AgentStatusEntry, event: string, reason: string): void {
+  /**
+   * One mutation, one revision, one log, one push.
+   *
+   * `before` is the composed Snapshot as it read prior to the mutation: a
+   * trace that shows only the resulting values cannot say what changed, and
+   * an incident is reconstructed from the transition, not the endpoint.
+   * `loggedRunId` exists because `runEnded` clears `runId` on the Snapshot by
+   * design — the log still has to name the Run that ended, or the lifecycle
+   * transition cannot be correlated with the Adapter events that preceded it.
+   */
+  #publish(
+    entry: AgentStatusEntry,
+    event: string,
+    reason: string,
+    before: AgentStatusSnapshot | null,
+    loggedRunId: string | null = entry.runId
+  ): void {
     const snapshot = this.#compose(entry);
     this.#logSink.write({
       timestamp: new Date().toISOString(),
       level: 'info',
       component: 'agent-status',
       event,
-      runId: entry.runId ?? undefined,
+      runId: loggedRunId ?? undefined,
       durationMs: undefined,
       context: {
         sessionId: snapshot.sessionId,
         workspaceId: entry.workspaceId,
         agentKind: snapshot.agentKind,
         adapterVersion: snapshot.source?.adapterVersion ?? null,
+        previousActivity: before?.activity ?? null,
         activity: snapshot.activity,
+        previousAttention: before?.attention ?? null,
         attention: snapshot.attention,
+        previousIntegrationHealth: before?.integrationHealth ?? null,
         integrationHealth: snapshot.integrationHealth,
+        previousDegradationReason: before?.degradation?.reason ?? null,
         degradationReason: snapshot.degradation?.reason ?? null,
+        // Which accepted event the status stands on; a health degradation is
+        // only diagnosable next to the last event that was believed.
+        lastEventId: snapshot.lastEvent?.eventId ?? null,
         revision: snapshot.revision,
         reason
       },

@@ -295,6 +295,12 @@ Rules enforced inside the model (not by callers):
   unobserved shape when no Adapter observes the new Run. `runEnded` leaves
   Integration Health alone — a Run exiting is not an integration fault — and a
   stale or foreign Run never clears a Session that has already started another.
+  Only a **pending** axis is cleared: `turn_finished` and `none` were settled
+  by real events, and the process exiting afterwards does not unmake them.
+  A `run_ended` degradation is recorded only when it is actually the thing
+  explaining an `unknown`, and it never overwrites a link failure — health
+  still reflects that failure, so replacing its reason would pair unhealthy
+  status with an unrelated cause and discard the diagnosis.
 
 **Composition policy** (deferred here from WP6-01):
 
@@ -367,9 +373,16 @@ Required structured events (no content, IDs and versions only):
   Adapter, the Run alone cannot name the installation that misbehaved. The
   same identity pair rides on `agent.bridge.closed` / `agent.bridge.failed`.
 - `agent.status.changed` — Session, axes before/after, revision, source
-  version.
-- `agent.health.changed` — health before/after, degradation reason, Run,
-  last accepted event.
+  version, last accepted eventId.
+- `agent.health.changed` — health before/after, degradation reason before and
+  after, Run, last accepted event.
+
+Both carry **both sides** of every transition: a trace showing only the
+resulting values cannot say what changed, and an incident is reconstructed
+from the transition, not the endpoint. `run_ended` clears `runId` on the
+Snapshot by design, so its log carries the ended Run explicitly — otherwise
+the lifecycle transition cannot be correlated with the Adapter events that
+preceded it.
 
 ## Pre-agreed TDD seams
 
