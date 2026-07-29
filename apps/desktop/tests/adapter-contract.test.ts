@@ -82,7 +82,7 @@ describe('adapter agent event envelope', () => {
       {
         type: 'health',
         health: 'degraded',
-        reason: 'bridge_disconnected',
+        reason: 'event_stream_violation',
         detail: 'observer plugin exited'
       },
       { type: 'session_bound' }
@@ -145,7 +145,11 @@ describe('adapter agent event envelope', () => {
     // The Snapshot degradation record requires both fields, so the wire can
     // never declare an unhealthy event that downstream code would have to
     // invent metadata for.
-    for (const health of ['degraded', 'unavailable'] as const) {
+    const cases = [
+      ['degraded', 'event_stream_violation'],
+      ['unavailable', 'bridge_disconnected']
+    ] as const;
+    for (const [health, reason] of cases) {
       expect(
         adapterAgentEventSchema.safeParse({
           ...validEnvelope,
@@ -155,7 +159,7 @@ describe('adapter agent event envelope', () => {
       expect(
         adapterAgentEventSchema.safeParse({
           ...validEnvelope,
-          payload: { type: 'health', health, reason: 'bridge_disconnected' }
+          payload: { type: 'health', health, reason }
         }).success
       ).toBe(false);
       expect(
@@ -164,11 +168,47 @@ describe('adapter agent event envelope', () => {
           payload: {
             type: 'health',
             health,
-            reason: 'bridge_disconnected',
+            reason,
             detail: 'observer exited'
           }
         }).success
       ).toBe(true);
+    }
+  });
+
+  test('each bridge health reason has exactly one legal health level', () => {
+    const cases = [
+      ['bridge_disconnected', 'unavailable', 'degraded'],
+      ['contract_version_mismatch', 'unavailable', 'degraded'],
+      ['authentication_failed', 'degraded', 'unavailable'],
+      ['event_stream_violation', 'degraded', 'unavailable']
+    ] as const;
+
+    for (const [reason, health, mismatch] of cases) {
+      expect(
+        adapterAgentEventSchema.safeParse({
+          ...validEnvelope,
+          payload: {
+            type: 'health',
+            health,
+            reason,
+            detail: 'typed link failure'
+          }
+        }).success,
+        `${reason} should compose as ${health}`
+      ).toBe(true);
+      expect(
+        adapterAgentEventSchema.safeParse({
+          ...validEnvelope,
+          payload: {
+            type: 'health',
+            health: mismatch,
+            reason,
+            detail: 'contradictory link failure'
+          }
+        }).success,
+        `${reason} must not compose as ${mismatch}`
+      ).toBe(false);
     }
   });
 

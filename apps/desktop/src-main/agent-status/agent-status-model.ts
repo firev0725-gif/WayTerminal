@@ -1,9 +1,9 @@
-import type {
-  AdapterAgentEvent,
-  AdapterCapabilities,
-  AdapterDegradationReason,
-  AgentKind,
-  AgentStatusSnapshot
+import {
+  integrationHealthByDegradationReason,
+  type AdapterAgentEvent,
+  type AdapterCapabilities,
+  type AgentKind,
+  type AgentStatusSnapshot
 } from '../../src-shared/adapter-contract';
 import type {
   AdapterEventConsumer,
@@ -49,29 +49,6 @@ export interface RunEndedInput {
 }
 
 export type AgentStatusListener = (snapshot: AgentStatusSnapshot) => void;
-
-/**
- * How each link failure reads as Integration Health. `run_ended` is absent by
- * design: a Run exiting is not an integration fault, so it moves axes without
- * touching health (see `runEnded`).
- */
-const HEALTH_BY_REASON: Readonly<
-  Record<Exclude<AdapterDegradationReason, 'run_ended'>, IntegrationHealth>
-> = {
-  // No integration was ever established, so none is available. These are not
-  // "unobserved": the Run asked for an Agent and did not get one.
-  not_installed: 'unavailable',
-  version_detection_failed: 'unavailable',
-  adapter_launch_failed: 'unavailable',
-  // The fact channel is gone; nothing more can arrive on it.
-  bridge_disconnected: 'unavailable',
-  // The Adapter cannot speak our contract at all.
-  contract_version_mismatch: 'unavailable',
-  // The link exists and answers, but not credibly.
-  authentication_failed: 'degraded',
-  // The link is alive; its stream is unreliable.
-  event_stream_violation: 'degraded'
-};
 
 /**
  * A frozen private copy of what an Adapter declared. Every nested value a
@@ -278,7 +255,8 @@ export class AgentStatusModel implements AdapterEventConsumer {
         entry.integrationHealth = 'healthy';
         entry.degradation = null;
       } else {
-        entry.integrationHealth = payload.health;
+        entry.integrationHealth =
+          integrationHealthByDegradationReason[payload.reason];
         entry.degradation = Object.freeze({
           reason: payload.reason,
           detail: payload.detail
@@ -312,7 +290,8 @@ export class AgentStatusModel implements AdapterEventConsumer {
       this.#clearAxis(entry, axis);
     }
     if (degradation.reason !== 'run_ended') {
-      entry.integrationHealth = HEALTH_BY_REASON[degradation.reason];
+      entry.integrationHealth =
+        integrationHealthByDegradationReason[degradation.reason];
     }
     entry.degradation = Object.freeze({
       reason: degradation.reason,

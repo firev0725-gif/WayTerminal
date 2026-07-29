@@ -11,11 +11,11 @@ and Sources of Truth are binding, not advisory.
 
 | | |
 |---|---|
-| `main` | `b726e63`, synced with `origin/main`; WP6-01 … WP6-05 merged |
-| Working branch | `feat/wp6-06-agent-status-store`, PR #17 open against `main` |
+| `main` | `f73ce60`, synced with `origin/main`; WP6-01 … WP6-06 merged |
+| Working branch | `fix/wp6-health-reason-policy`, implementing #14 |
 | Working tree | clean |
 
-WP6-06 gate: 384/384 tests, lint, typecheck, production build.
+#14 gate: 385/385 tests, lint, typecheck, production build.
 
 ## How we got here (compressed history of the previous session)
 
@@ -76,13 +76,15 @@ WP6-06 gate: 384/384 tests, lint, typecheck, production build.
 - **Progress (2026-07-29)**: WP6-01 contracts (PR #9), WP6-02 Registry +
   reference Adapter (PR #10), WP6-03 AdapterEventPipeline (PR #11), WP6-04
   AgentStatusModel (PR #13), and WP6-05 Run-lifecycle seam + Main composition
-  (PR #15) are **merged to `main`**. WP6-06 is implemented on
-  `feat/wp6-06-agent-status-store` and in review on PR #17: Main/Preload
-  validate both directions of the AgentStatus IPC boundary, a successful
-  snapshot subscribes the Renderer to revisioned pushes, and a policy-free
-  Pinia store hydrates the Active Workspace only after WP5 ownership
-  reconciliation. No UI chrome or persistence was added. WP6-07 remains
-  pending and is blocked by #14, #16, and #18. #18 is the P2 from PR #17:
+  (PR #15), and WP6-06 Typed IPC + Renderer store (PR #17) are **merged to
+  `main`**; the latter is at `f73ce60`. #14 is implemented on
+  `fix/wp6-health-reason-policy`: the shared bridge schema accepts exactly one
+  Integration Health level per typed degradation reason, and exports the
+  same canonical map used by Main pipeline degradations. Contradictory wire
+  pairs fail validation instead of being silently overridden. Its gate is
+  385 tests plus lint, typecheck, and production build. WP6-07 remains
+  pending and is blocked until #14 merges and #16/#18 resolve. #18 is the P2
+  from PR #17:
   Main currently records only the subscriber sender, so a status change from
   the previously active Workspace can enter the newly hydrated Workspace
   store after a switch. It is a native blocker of #8; the preferred follow-up

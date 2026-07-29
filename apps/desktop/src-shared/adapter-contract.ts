@@ -51,15 +51,27 @@ export type AdapterProbeFailureReason = z.infer<
  * from a plain shell that never asked. Which of them occurred is exactly
  * what a user needs to diagnose why observation is unavailable.
  */
-export const adapterDegradationReasonSchema = z.enum([
+const unavailableEstablishmentReasonValues = [
   'not_installed',
   'version_detection_failed',
-  'adapter_launch_failed',
-  'run_ended',
+  'adapter_launch_failed'
+] as const;
+
+const unavailableHealthEventReasonValues = [
   'bridge_disconnected',
-  'authentication_failed',
-  'event_stream_violation',
   'contract_version_mismatch'
+] as const;
+
+const degradedHealthEventReasonValues = [
+  'authentication_failed',
+  'event_stream_violation'
+] as const;
+
+export const adapterDegradationReasonSchema = z.enum([
+  ...unavailableEstablishmentReasonValues,
+  'run_ended',
+  ...unavailableHealthEventReasonValues,
+  ...degradedHealthEventReasonValues
 ]);
 
 export type AdapterDegradationReason = z.infer<
@@ -73,16 +85,60 @@ export type AdapterDegradationReason = z.infer<
  * are impossible to report from a bridge that, by existing, proves the
  * Adapter was installed, version-detected, and launched.
  */
-export const adapterHealthEventReasonSchema =
-  adapterDegradationReasonSchema.exclude([
-    'run_ended',
-    'not_installed',
-    'version_detection_failed',
-    'adapter_launch_failed'
-  ]);
+export const adapterHealthEventReasonSchema = z.enum([
+  ...unavailableHealthEventReasonValues,
+  ...degradedHealthEventReasonValues
+]);
 
 export type AdapterHealthEventReason = z.infer<
   typeof adapterHealthEventReasonSchema
+>;
+
+const degradedHealthEventReasonSchema = z.enum(
+  degradedHealthEventReasonValues
+);
+
+const unavailableHealthEventReasonSchema = z.enum(
+  unavailableHealthEventReasonValues
+);
+
+type UnhealthyIntegrationHealth = 'degraded' | 'unavailable';
+
+function mapReasonsToHealth<
+  const Reasons extends readonly string[],
+  const Health extends UnhealthyIntegrationHealth
+>(
+  reasons: Reasons,
+  health: Health
+): Readonly<Record<Reasons[number], Health>> {
+  return Object.freeze(
+    Object.fromEntries(
+      reasons.map((reason) => [reason, health])
+    ) as Record<Reasons[number], Health>
+  );
+}
+
+/**
+ * The one health policy for every typed degradation reason. The wire schema
+ * below derives its legal bridge-event pairs from the same reason groups,
+ * and Main reuses this map for pipeline degradations. `run_ended` is absent:
+ * Run exit changes knowledge of the axes, not Integration Health.
+ */
+export const integrationHealthByDegradationReason = Object.freeze({
+  ...mapReasonsToHealth(
+    unavailableEstablishmentReasonValues,
+    'unavailable'
+  ),
+  ...mapReasonsToHealth(
+    unavailableHealthEventReasonValues,
+    'unavailable'
+  ),
+  ...mapReasonsToHealth(degradedHealthEventReasonValues, 'degraded')
+}) satisfies Readonly<
+  Record<
+    Exclude<AdapterDegradationReason, 'run_ended'>,
+    UnhealthyIntegrationHealth
+  >
 >;
 
 /**
@@ -125,7 +181,7 @@ export const adapterAgentEventSchema = z
             .object({
               type: z.literal('health'),
               health: z.literal('degraded'),
-              reason: adapterHealthEventReasonSchema,
+              reason: degradedHealthEventReasonSchema,
               detail: z.string().min(1)
             })
             .strict(),
@@ -133,7 +189,7 @@ export const adapterAgentEventSchema = z
             .object({
               type: z.literal('health'),
               health: z.literal('unavailable'),
-              reason: adapterHealthEventReasonSchema,
+              reason: unavailableHealthEventReasonSchema,
               detail: z.string().min(1)
             })
             .strict()

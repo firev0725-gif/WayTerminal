@@ -3,10 +3,13 @@ import { describe, expect, test } from 'vitest';
 import { AgentStatusModel } from '../src-main/agent-status/agent-status-model';
 import type { AgentObservationBinding } from '../src-main/agent-status/agent-status-model';
 import type { StructuredLogEntry } from '../src-main/observability/structured-logger';
-import type {
-  AdapterAgentEvent,
-  AdapterCapabilities,
-  AgentStatusSnapshot
+import {
+  adapterAgentEventSchema,
+  integrationHealthByDegradationReason,
+  type AdapterHealthEventReason,
+  type AdapterAgentEvent,
+  type AdapterCapabilities,
+  type AgentStatusSnapshot
 } from '../src-shared/adapter-contract';
 
 const SESSION_ID = 'c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f';
@@ -254,24 +257,60 @@ describe('AgentStatusModel degradation and reconciliation', () => {
     });
   });
 
-  test('each link failure maps to its own health', () => {
+  test('bridge events and pipeline degradations share one health policy', () => {
     const cases = [
       ['bridge_disconnected', 'unavailable'],
       ['contract_version_mismatch', 'unavailable'],
       ['authentication_failed', 'degraded'],
       ['event_stream_violation', 'degraded']
-    ] as const;
+    ] as const satisfies ReadonlyArray<
+      readonly [
+        AdapterHealthEventReason,
+        'degraded' | 'unavailable'
+      ]
+    >;
 
     for (const [reason, health] of cases) {
-      const { model } = harness();
-      model.degrade({
+      const bridge = harness();
+      bridge.model.applyEvent(
+        adapterAgentEventSchema.parse({
+          eventId: `bridge-${reason}`,
+          agentKind: 'grok',
+          contractVersion: 1,
+          runId: RUN_ID,
+          agentSessionId: AGENT_SESSION,
+          sequence: 0,
+          occurredAt: '2026-07-29T04:00:00.000Z',
+          payload: {
+            type: 'health',
+            health,
+            reason,
+            detail: 'bridge health event'
+          }
+        })
+      );
+
+      const pipeline = harness();
+      pipeline.model.degrade({
         runId: RUN_ID,
         agentSessionId: AGENT_SESSION,
         reason,
         detail: 'link failure',
         axes: ['activity']
       });
-      expect(current(model).integrationHealth, reason).toBe(health);
+
+      expect(
+        integrationHealthByDegradationReason[reason],
+        `${reason} shared policy`
+      ).toBe(health);
+      expect(
+        current(bridge.model).integrationHealth,
+        `${reason} bridge event`
+      ).toBe(health);
+      expect(
+        current(pipeline.model).integrationHealth,
+        `${reason} pipeline degradation`
+      ).toBe(health);
     }
   });
 
