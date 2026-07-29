@@ -195,6 +195,27 @@ describe('AdapterRegistry', () => {
     ]);
   });
 
+  test('an Adapter that throws from capabilities is a typed probe failure', async () => {
+    // `capabilities()` is Adapter code like any other. A probe that cannot
+    // complete must still answer: callers decide what an unprobeable Adapter
+    // means, and they cannot if `probe` escapes instead.
+    class UnprobeableAdapter extends ReferenceAdapter {
+      override capabilities(): never {
+        throw new Error('capabilities exploded');
+      }
+    }
+    const { sink } = collectLogs();
+    const registry = new AdapterRegistry(sink);
+    registry.register(new UnprobeableAdapter({ agentKind: 'grok' }));
+
+    await expect(registry.probe('grok')).resolves.toEqual({
+      ok: false,
+      agentKind: 'grok',
+      reason: 'version_detection_failed',
+      detail: 'adapter failed to declare capabilities: capabilities exploded'
+    });
+  });
+
   test('probe throws for an unregistered kind', async () => {
     const { sink } = collectLogs();
     const registry = new AdapterRegistry(sink);

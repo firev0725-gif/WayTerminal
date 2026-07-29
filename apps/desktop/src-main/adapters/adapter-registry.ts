@@ -110,13 +110,34 @@ export class AdapterRegistry {
         detail: `adapter speaks contract ${adapter.contractVersion}, host speaks ${ADAPTER_CONTRACT_VERSION}`
       };
     } else {
-      result = {
-        ok: true,
-        agentKind,
-        adapterVersion: detected.version,
-        contractVersion: adapter.contractVersion,
-        capabilities: adapter.capabilities()
-      };
+      // `capabilities()` is Adapter code like any other and may throw. A
+      // probe that cannot complete is a typed probe failure, not a rejected
+      // promise: callers decide what an unprobeable Adapter means, and they
+      // cannot do that if `probe` escapes instead of answering.
+      let capabilities: AdapterCapabilities | undefined;
+      let capabilitiesFailure: string | undefined;
+      try {
+        capabilities = adapter.capabilities();
+      } catch (cause) {
+        capabilitiesFailure =
+          cause instanceof Error ? cause.message : String(cause);
+      }
+      result =
+        capabilities === undefined
+          ? {
+              ok: false,
+              agentKind,
+              reason:
+                adapterProbeFailureReasonSchema.enum.version_detection_failed,
+              detail: `adapter failed to declare capabilities: ${capabilitiesFailure ?? 'unknown error'}`
+            }
+          : {
+              ok: true,
+              agentKind,
+              adapterVersion: detected.version,
+              contractVersion: adapter.contractVersion,
+              capabilities
+            };
     }
 
     this.#logSink.write({
