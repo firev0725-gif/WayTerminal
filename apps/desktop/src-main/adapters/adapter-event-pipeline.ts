@@ -14,8 +14,14 @@ import type {
 
 import type { AdapterEventSink } from './agent-adapter';
 
-/** The ordered stages every bridge submission passes through. */
+/**
+ * The ordered stages every bridge submission passes through, plus `closed`,
+ * which is not one of the six: it records a submission refused because the
+ * pipeline is no longer accepting at all. Attributing that to `authenticate`
+ * would name a stage that never ran.
+ */
 export type AdapterEventStage =
+  | 'closed'
   | 'authenticate'
   | 'validate'
   | 'version_gate'
@@ -34,6 +40,7 @@ export type AdapterEventRejectionReason =
   | 'foreign_agent_kind'
   | 'binding_conflict'
   | 'duplicate'
+  | 'event_id_reused'
   | 'out_of_order'
   | 'missing';
 
@@ -71,6 +78,13 @@ export interface AdapterStreamDegradation {
  * What the pipeline feeds. In WP6 this is the AgentStatusModel (WP6-04); the
  * pipeline knows nothing about how a Snapshot is composed, only that these
  * two facts are the entire vocabulary it may express.
+ *
+ * Both methods are Main-owned and must not throw. The pipeline deliberately
+ * does not guard them: a bridge is untrusted input and its failures are typed
+ * rejections, but a consumer that throws is a Main-side defect, and there is
+ * no degradation reason that could describe it honestly — recording it as an
+ * Adapter integration fault would blame the Adapter for our own bug. It fails
+ * fast and visibly instead.
  */
 export interface AdapterEventConsumer {
   applyEvent(event: AdapterAgentEvent): void;
@@ -126,6 +140,43 @@ function readAuthToken(raw: unknown): string {
   return typeof candidate === 'string' ? candidate : '';
 }
 
+/** The payload's identity, as a fixed-order tuple. */
+function payloadFingerprint(
+  payload: AdapterAgentEvent['payload']
+): readonly unknown[] {
+  if (payload.type === 'activity') {
+    return ['activity', payload.activity];
+  }
+  if (payload.type === 'attention') {
+    return ['attention', payload.attention];
+  }
+  if (payload.type === 'health') {
+    return payload.health === 'healthy'
+      ? ['health', 'healthy']
+      : ['health', payload.health, payload.reason, payload.detail];
+  }
+  return ['session_bound'];
+}
+
+/**
+ * A canonical identity for an accepted event, so a repeated `eventId` can be
+ * told apart from a reused one. Built from a fixed-order tuple rather than
+ * serializing the envelope directly, because JSON key order follows the wire
+ * object and two identical events could otherwise fingerprint differently.
+ * Compared only, never logged — the payload may carry Adapter detail text.
+ */
+function eventFingerprint(event: AdapterAgentEvent): string {
+  return JSON.stringify([
+    event.agentKind,
+    event.contractVersion,
+    event.runId,
+    event.agentSessionId,
+    event.sequence,
+    event.occurredAt,
+    payloadFingerprint(event.payload)
+  ]);
+}
+
 /** Constant-time-ish token comparison; never short-circuits on first mismatch. */
 function tokensMatch(expected: string, actual: string): boolean {
   if (expected.length !== actual.length) {
@@ -159,12 +210,18 @@ export class AdapterEventPipeline implements AdapterEventSink {
   readonly #logSink: StructuredLogSink;
 
   /**
-   * Every accepted eventId for this Run. A Run's event count is bounded by
-   * its lifetime and the set dies with the pipeline; evicting entries would
-   * silently reopen the duplicate window, which is exactly the hidden
-   * fallback the dedupe stage exists to prevent.
+   * Every accepted eventId for this Run, mapped to the identity of the event
+   * that claimed it. The fingerprint is what lets dedupe tell an exact replay
+   * (benign at-least-once delivery) from an `eventId` reused for a different
+   * fact — dropping the latter as a "duplicate" would silently discard a real
+   * fact and leave the axes stale with no degradation to explain it.
+   *
+   * Only accepted events enter here, so rejected traffic cannot grow it; a
+   * Run's accepted event count is bounded by its lifetime and the map dies
+   * with the pipeline. Evicting entries would silently reopen the duplicate
+   * window, which is exactly the hidden fallback this stage exists to prevent.
    */
-  readonly #seenEventIds = new Set<string>();
+  readonly #acceptedEvents = new Map<string, string>();
 
   /**
    * Stream position **per Agent Session**, as the ordering contract is
@@ -216,7 +273,7 @@ export class AdapterEventPipeline implements AdapterEventSink {
 
   submit(raw: unknown): void {
     if (this.#closed) {
-      this.#reject('authenticate', 'pipeline_closed');
+      this.#reject('closed', 'pipeline_closed');
       return;
     }
 
@@ -259,12 +316,13 @@ export class AdapterEventPipeline implements AdapterEventSink {
       if (this.#agentSessionId === null) {
         this.#agentSessionId = event.agentSessionId;
         // Every other session is `binding_conflict` from here on and can
-        // never reach the order stage, so its position is dead weight.
+        // never reach the order stage, so its position is dead weight. Only
+        // the candidate positions go — dedupe state must survive binding.
         this.#sequences.clear();
       }
       this.#sequences.set(event.agentSessionId, event.sequence);
       this.#lastAcceptedEventId = event.eventId;
-      this.#seenEventIds.add(event.eventId);
+      this.#acceptedEvents.set(event.eventId, eventFingerprint(event));
       this.#accepted += 1;
       this.#consumer.applyEvent(event);
       return;
@@ -348,10 +406,25 @@ export class AdapterEventPipeline implements AdapterEventSink {
       };
     }
 
-    // Stage 5 — Dedupe. A repeat is dropped and counted, never applied, and
-    // never degrades: at-least-once delivery is normal bridge behavior.
-    if (this.#seenEventIds.has(event.eventId)) {
-      return { stage: 'dedupe', reason: 'duplicate', degradation: null };
+    // Stage 5 — Dedupe. An exact replay is dropped and counted, never
+    // applied, and never degrades: at-least-once delivery is normal bridge
+    // behavior. An `eventId` reused for a *different* fact is not a replay —
+    // dropping it silently would discard a real fact (a `turn_finished`
+    // behind a stale `working`, say) and leave the axes wrong with nothing
+    // recording why, so it is a stream violation.
+    const claimed = this.#acceptedEvents.get(event.eventId);
+    if (claimed !== undefined) {
+      if (claimed === eventFingerprint(event)) {
+        return { stage: 'dedupe', reason: 'duplicate', degradation: null };
+      }
+      return {
+        stage: 'dedupe',
+        reason: 'event_id_reused',
+        degradation: {
+          reason: 'event_stream_violation',
+          detail: 'bridge reused an accepted eventId for a different event'
+        }
+      };
     }
 
     // Stage 6 — Order, per Agent Session. Streams start at zero and advance
@@ -411,7 +484,7 @@ export class AdapterEventPipeline implements AdapterEventSink {
       reason,
       lastAcceptedEventId: this.#lastAcceptedEventId
     });
-    this.#sequences.clear();
+    this.#releaseStreamState();
     this.#degrade(reason, detail);
   }
 
@@ -453,7 +526,17 @@ export class AdapterEventPipeline implements AdapterEventSink {
       agentSessionId: this.#agentSessionId,
       lastAcceptedEventId: this.#lastAcceptedEventId
     });
+    this.#releaseStreamState();
+  }
+
+  /**
+   * Drops the per-stream bookkeeping once the pipeline is closed. Nothing can
+   * reach ordering or dedupe again, so holding it only pins memory for as
+   * long as the caller holds the pipeline.
+   */
+  #releaseStreamState(): void {
     this.#sequences.clear();
+    this.#acceptedEvents.clear();
   }
 
   /** Whether this event is part of the stream this pipeline observes. */
@@ -540,7 +623,12 @@ export class AdapterEventPipeline implements AdapterEventSink {
       agentKind: this.#agentKind,
       adapterVersion: this.#adapterVersion,
       runId: this.#runId,
-      agentSessionId: this.#agentSessionId ?? agentSessionId,
+      // The subject of a rejection is the *submitted* event, so its own Agent
+      // Session wins. Preferring the bound one would hide the offender in
+      // exactly the case that needs naming: a `binding_conflict` would be
+      // logged against the session it conflicted with. Falls back to the
+      // bound session for refusals with no parsed event to name.
+      agentSessionId: agentSessionId ?? this.#agentSessionId,
       lastAcceptedEventId: this.#lastAcceptedEventId
     });
   }
@@ -552,6 +640,8 @@ export class AdapterEventPipeline implements AdapterEventSink {
   ): void {
     this.#consumer.degrade({
       runId: this.#runId,
+      // Unlike a rejection, a degradation describes *our* stream — the one
+      // whose axes go unknown — so the bound session wins here.
       agentSessionId: this.#agentSessionId ?? agentSessionId,
       reason,
       detail,
