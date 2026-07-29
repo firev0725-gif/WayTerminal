@@ -616,6 +616,47 @@ describe('AdapterEventPipeline correlation and capability gating', () => {
     ]);
   });
 
+  test('a bridge inventing Agent Sessions without binding one is failed, not retained', async () => {
+    // Pre-binding ordering state is per Agent Session, so an authenticated
+    // but malfunctioning bridge could otherwise grow Main's heap for as long
+    // as it kept inventing identities.
+    const { emit, pipeline, applied, degradations, entries } =
+      await observedHarness();
+
+    for (let index = 0; index < 12; index += 1) {
+      emit(
+        wireEvent({
+          eventId: `event-${index}`,
+          sequence: index,
+          agentSessionId: `agent-session-${index}`,
+          contractVersion: 99
+        })
+      );
+    }
+
+    expect(applied).toEqual([]);
+    expect(pipeline.closed).toBe(true);
+    // It stopped at the allowance rather than accepting every identity.
+    expect(
+      entries.filter((entry) => entry.event === 'agent.bridge.failed')
+    ).toEqual([
+      expect.objectContaining({
+        context: expect.objectContaining({ reason: 'event_stream_violation' })
+      })
+    ]);
+    expect(
+      degradations.filter(
+        (degradation) => degradation.reason === 'event_stream_violation'
+      ).length
+    ).toBeGreaterThan(0);
+    // Everything after the failure is refused outright.
+    expect(
+      rejections(entries).filter(
+        (entry) => entry.context.reason === 'pipeline_closed'
+      ).length
+    ).toBeGreaterThan(0);
+  });
+
   test('a foreign event never moves the stream position', async () => {
     const { emit, applied } = await observedHarness();
 

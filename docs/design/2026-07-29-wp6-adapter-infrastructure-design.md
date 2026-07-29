@@ -224,6 +224,14 @@ out-of-order until it reached 100. Positions for sessions that never bound are
 dropped the moment one binds — from then on they are `binding_conflict` and
 can never reach the order stage.
 
+Pre-binding candidates are capped. A real bridge presents exactly one Agent
+Session; the allowance exists so a single malformed identity cannot lock a Run
+out of observation, not so an authenticated but malfunctioning bridge can
+invent identities forever and grow Main's heap. Past the cap the bridge is
+failed rather than trusted further: `event_stream_violation`, both axes
+`unknown`, pipeline closed. (The dedupe set needs no such cap — only accepted
+events enter it, so rejected traffic cannot grow it.)
+
 A stream violation degrades **both** observable axes, because a pipeline that
 cannot account for what it missed cannot claim either axis still holds. The
 pipeline distinguishes two terminal transitions, both idempotent: a mid-stream
