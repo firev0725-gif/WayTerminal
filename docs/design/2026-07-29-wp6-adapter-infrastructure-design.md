@@ -309,12 +309,23 @@ Rules enforced inside the model (not by callers):
   "the link is fine", not "a link exists": `unavailable` would paint every
   plain shell Session as a failed integration, and the null kind/capabilities
   pair is what actually says unobserved.
-- Link failures map to health as: `bridge_disconnected` and
-  `contract_version_mismatch` → `unavailable` (nothing more can arrive, or the
-  Adapter cannot speak the contract at all); `authentication_failed` and
+- A typed degradation reason implies exactly one non-healthy level.
+  `not_installed`, `version_detection_failed`, `adapter_launch_failed`,
+  `bridge_disconnected`, and `contract_version_mismatch` → `unavailable`
+  (no integration was established, nothing more can arrive, or the Adapter
+  cannot speak the contract); `authentication_failed` and
   `event_stream_violation` → `degraded` (the link answers, but not credibly or
-  not reliably). `run_ended` is not in the map — it moves axes without
-  touching health.
+  reliably). `run_ended` is not in the map — it moves axes without touching
+  health. `integrationHealthByDegradationReason` in the shared contract is
+  the one mapping used by both bridge-event validation and Main pipeline
+  degradations.
+- The bridge wire narrows invalid states rather than letting Main silently
+  repair them: a live-bridge reason is legal only with its mapped `health`,
+  so a contradictory pair fails the pipeline's validate stage as
+  `schema_invalid` and degrades as `event_stream_violation`. This deliberately
+  makes the shared wire contract carry the host policy; every WP7+ Adapter
+  must speak the same invariant, and no downstream caller has to guess which
+  of two conflicting fields wins.
 - Revisions are strictly monotonic **per Session, across Runs**: a new Run
   continues the counter rather than restarting it, so a Renderer holding an
   older Snapshot can never see the number go backwards.
@@ -414,6 +425,12 @@ WP5 contracts:
 - Channel `agentStatus:updated` (event): revisioned Snapshot push.
 - The bridge wire schema (`AdapterAgentEvent` envelope) lives here too, so
   Main and the WP7+ bridges validate against the same source of truth.
+  Its health payload is discriminated by both level and reason:
+  `bridge_disconnected` / `contract_version_mismatch` are accepted only as
+  `unavailable`, while `authentication_failed` /
+  `event_stream_violation` are accepted only as `degraded`. The same shared
+  reason groups build `integrationHealthByDegradationReason`, which Main uses
+  for non-event degradations.
 
 `SessionStartRequest` — the request that starts a Run, named
 `TerminalStartRequest` in an earlier draft of this section — gains an
@@ -477,6 +494,9 @@ No test is written until the user confirms these seams:
 - Bridge disconnect, stream violation, or version mismatch flips affected
   axes to `unknown`, records health and reason, logs the traceability
   fields, and leaves the PTY Run fully functional.
+- Every typed degradation reason has one Integration Health level across
+  bridge events and pipeline degradations; a mismatched wire pair rejects at
+  validation and never touches status.
 - Duplicate `eventId` is dropped; stale/gapped `sequence` rejects; an event
   for an unknown or foreign Run/Agent Session rejects; an incompatible
   `contractVersion` rejects and degrades.

@@ -101,7 +101,7 @@ _Avoid_: Agent State、Run State、completed、idle
 _Avoid_: waiting、根据终端提示文案猜测的审批状态
 
 **Agent Integration Health**:
-Agent Adapter 及其结构化事件源的健康度，取值为 `healthy`、`degraded` 或 `unavailable`；它描述集成链路，不描述 Agent Turn 或 PTY 进程是否成功。
+Agent Adapter 及其结构化事件源的健康度，取值为 `healthy`、`degraded` 或 `unavailable`；它描述集成链路，不描述 Agent Turn 或 PTY 进程是否成功。每个类型化 degradation reason 只允许对应一个非健康等级：建立失败、桥接断开和契约不兼容为 `unavailable`，认证失败和事件流违规为 `degraded`；共享 bridge schema 拒绝矛盾的 `(health, reason)`，Main 的 pipeline degradation 复用同一映射。`run_ended` 只描述事实缺失，不改变 Integration Health。
 _Avoid_: Agent Error、Run State
 
 **Agent Status Snapshot**:
