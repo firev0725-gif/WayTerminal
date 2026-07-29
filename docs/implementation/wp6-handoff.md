@@ -12,7 +12,7 @@ and Sources of Truth are binding, not advisory.
 | | |
 |---|---|
 | `main` | `f73ce60`, synced with `origin/main`; WP6-01 … WP6-06 merged |
-| Working branch | `fix/wp6-health-reason-policy`, implementing #14 |
+| Working branch | `fix/wp6-health-reason-policy`, PR #19 open against `main` |
 | Working tree | clean |
 
 #14 gate: 385/385 tests, lint, typecheck, production build.
@@ -78,11 +78,12 @@ and Sources of Truth are binding, not advisory.
   AgentStatusModel (PR #13), and WP6-05 Run-lifecycle seam + Main composition
   (PR #15), and WP6-06 Typed IPC + Renderer store (PR #17) are **merged to
   `main`**; the latter is at `f73ce60`. #14 is implemented on
-  `fix/wp6-health-reason-policy`: the shared bridge schema accepts exactly one
-  Integration Health level per typed degradation reason, and exports the
-  same canonical map used by Main pipeline degradations. Contradictory wire
-  pairs fail validation instead of being silently overridden. Its gate is
-  385 tests plus lint, typecheck, and production build. WP6-07 remains
+  `fix/wp6-health-reason-policy` and in review on PR #19: the shared bridge
+  schema accepts exactly one Integration Health level per typed degradation
+  reason, and exports the same canonical map used by Main pipeline
+  degradations. Contradictory wire pairs fail validation instead of being
+  silently overridden. Its gate is 385 tests plus lint, typecheck, and
+  production build. WP6-07 remains
   pending and is blocked until #14 merges and #16/#18 resolve. #18 is the P2
   from PR #17:
   Main currently records only the subscriber sender, so a status change from
