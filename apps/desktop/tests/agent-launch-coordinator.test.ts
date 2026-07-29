@@ -127,7 +127,7 @@ describe('AgentLaunchCoordinator', () => {
     });
   });
 
-  test('a failed probe leaves the Run unobserved rather than failing the launch', async () => {
+  test('a failed probe keeps the requested Agent identity and names the failure', async () => {
     const { coordinator, model } = harness(
       new ReferenceAdapter({
         agentKind: 'grok',
@@ -139,9 +139,70 @@ describe('AgentLaunchCoordinator', () => {
 
     // A probe failure is an integration fact, not a launch failure.
     expect(replacement).toBeNull();
+    // But it is not "unobserved" either: this Run asked for an Agent and did
+    // not get one, and a plain shell that never asked must not look the same.
     expect(model.snapshot(SESSION_ID)).toMatchObject({
-      agentKind: null,
-      integrationHealth: 'healthy'
+      agentKind: 'grok',
+      capabilities: null,
+      activity: 'unknown',
+      integrationHealth: 'unavailable',
+      degradation: { reason: 'not_installed' }
+    });
+  });
+
+  test('each typed probe failure reaches Integration Health intact', async () => {
+    const cases = [
+      [{ status: 'not_installed' as const }, 'not_installed'],
+      [
+        { status: 'detection_failed' as const, detail: 'exit 1' },
+        'version_detection_failed'
+      ]
+    ] as const;
+
+    for (const [versionProbe, reason] of cases) {
+      const { coordinator, model } = harness(
+        new ReferenceAdapter({ agentKind: 'grok', versionProbe })
+      );
+      await coordinator.runStarting(startInput('grok'));
+      expect(model.snapshot(SESSION_ID)?.degradation?.reason, reason).toBe(
+        reason
+      );
+    }
+
+    // A contract mismatch is a probe failure too, not a pipeline one here.
+    const { coordinator, model } = harness(
+      new ReferenceAdapter({ agentKind: 'grok', contractVersion: 99 })
+    );
+    await coordinator.runStarting(startInput('grok'));
+    expect(model.snapshot(SESSION_ID)).toMatchObject({
+      agentKind: 'grok',
+      integrationHealth: 'unavailable',
+      degradation: { reason: 'contract_version_mismatch' }
+    });
+  });
+
+  test('a failing prepareLaunch publishes the failure instead of leaving status absent', async () => {
+    class UnpreparableAdapter extends ReferenceAdapter {
+      override prepareLaunch(): Promise<never> {
+        return Promise.reject(new Error('receiver could not be created'));
+      }
+    }
+    const { coordinator, model } = harness(
+      new UnpreparableAdapter({ agentKind: 'grok' })
+    );
+
+    const replacement = await coordinator.runStarting(startInput('grok'));
+
+    expect(replacement).toBeNull();
+    // Without this the Session would show no Agent Status at all while the
+    // base PTY ran on.
+    expect(model.snapshot(SESSION_ID)).toMatchObject({
+      agentKind: 'grok',
+      integrationHealth: 'unavailable',
+      degradation: {
+        reason: 'adapter_launch_failed',
+        detail: 'the Adapter could not prepare the launch'
+      }
     });
   });
 

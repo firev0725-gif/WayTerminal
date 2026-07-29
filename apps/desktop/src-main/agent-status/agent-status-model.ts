@@ -33,6 +33,14 @@ export interface RunStartedInput {
   readonly runId: string;
   /** Absent means unobserved — every Run in WP6 production. */
   readonly observation?: AgentObservationBinding | null;
+  /**
+   * The Agent this Run asked for when no observation could be established.
+   * It keeps a Session that requested an Agent and did not get one
+   * distinguishable from a plain shell that never asked — the axes still
+   * read `unknown` (no capabilities), but the identity and the degradation
+   * that follows say why.
+   */
+  readonly requestedAgentKind?: AgentKind | null;
 }
 
 export interface RunEndedInput {
@@ -50,6 +58,11 @@ export type AgentStatusListener = (snapshot: AgentStatusSnapshot) => void;
 const HEALTH_BY_REASON: Readonly<
   Record<Exclude<AdapterDegradationReason, 'run_ended'>, IntegrationHealth>
 > = {
+  // No integration was ever established, so none is available. These are not
+  // "unobserved": the Run asked for an Agent and did not get one.
+  not_installed: 'unavailable',
+  version_detection_failed: 'unavailable',
+  adapter_launch_failed: 'unavailable',
   // The fact channel is gone; nothing more can arrive on it.
   bridge_disconnected: 'unavailable',
   // The Adapter cannot speak our contract at all.
@@ -160,7 +173,7 @@ export class AgentStatusModel implements AdapterEventConsumer {
       sessionId: input.sessionId,
       workspaceId: input.workspaceId,
       runId: input.runId,
-      agentKind: observation?.agentKind ?? null,
+      agentKind: observation?.agentKind ?? input.requestedAgentKind ?? null,
       // Copied, not adopted: the caller keeps its own object, and ours can
       // never be edited behind the model's back.
       capabilities:
