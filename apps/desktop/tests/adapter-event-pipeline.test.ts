@@ -441,10 +441,12 @@ describe('AdapterEventPipeline correlation and capability gating', () => {
       })
     );
     // The declared axis still applies — capability absence is not a failure.
+    // A real bridge numbers monotonically and never learns that event-1 was
+    // refused, so event-2 carries sequence 2, not a reused 1.
     emit(
       wireEvent({
         eventId: 'event-2',
-        sequence: 1,
+        sequence: 2,
         payload: { type: 'attention', attention: 'approval_required' }
       })
     );
@@ -487,6 +489,100 @@ describe('AdapterEventPipeline correlation and capability gating', () => {
       expect(JSON.stringify(entry)).not.toContain('occurredAt');
       expect(JSON.stringify(entry)).not.toContain('payload');
     }
+  });
+
+  test('a rejected event does not wedge the stream against a monotonic bridge', async () => {
+    // A bridge numbers its events monotonically and never learns that one was
+    // refused. If a rejection left the position pinned, every later event
+    // would be refused as `missing` for the rest of the Run.
+    const { emit, applied, entries } = await observedHarness();
+
+    emit(wireEvent({ eventId: 'event-0', sequence: 0 }));
+    emit(wireEvent({ eventId: 'event-1', sequence: 1, contractVersion: 99 }));
+    emit(
+      wireEvent({
+        eventId: 'event-2',
+        sequence: 2,
+        payload: { type: 'activity', activity: 'working' }
+      })
+    );
+    emit(
+      wireEvent({
+        eventId: 'event-3',
+        sequence: 3,
+        payload: { type: 'activity', activity: 'turn_finished' }
+      })
+    );
+
+    expect(applied.map((event) => event.eventId)).toEqual([
+      'event-0',
+      'event-2',
+      'event-3'
+    ]);
+    // Exactly one rejection, and it names the real reason — no cascade of
+    // bogus `missing` rejections behind it.
+    expect(
+      rejections(entries).map((entry) => entry.context.reason)
+    ).toEqual(['contract_version_mismatch']);
+  });
+
+  test('a sequence gap degrades once and the stream resynchronizes', async () => {
+    const { emit, applied, degradations, entries } = await observedHarness();
+
+    emit(wireEvent({ eventId: 'event-0', sequence: 0 }));
+    // Events 1 and 2 never arrived.
+    emit(
+      wireEvent({
+        eventId: 'event-3',
+        sequence: 3,
+        payload: { type: 'activity', activity: 'working' }
+      })
+    );
+    emit(
+      wireEvent({
+        eventId: 'event-4',
+        sequence: 4,
+        payload: { type: 'activity', activity: 'turn_finished' }
+      })
+    );
+
+    // The gapped event is refused, but the next in-order event re-establishes
+    // facts rather than being lost behind a permanently stale position.
+    expect(applied.map((event) => event.eventId)).toEqual([
+      'event-0',
+      'event-4'
+    ]);
+    expect(degradations).toEqual([
+      expect.objectContaining({
+        reason: 'event_stream_violation',
+        detail: 'event sequence 3 skips 1'
+      })
+    ]);
+    expect(rejections(entries).map((entry) => entry.context.reason)).toEqual([
+      'missing'
+    ]);
+  });
+
+  test('a foreign event never moves the stream position', async () => {
+    const { emit, applied } = await observedHarness();
+
+    emit(wireEvent({ eventId: 'event-0', sequence: 0 }));
+    // A foreign Run claiming a far-future sequence must not resynchronize us.
+    emit(
+      wireEvent({ eventId: 'event-x', sequence: 99, runId: FOREIGN_RUN_ID })
+    );
+    emit(
+      wireEvent({
+        eventId: 'event-1',
+        sequence: 1,
+        payload: { type: 'activity', activity: 'working' }
+      })
+    );
+
+    expect(applied.map((event) => event.eventId)).toEqual([
+      'event-0',
+      'event-1'
+    ]);
   });
 
   test('close is a clean teardown: it stops acceptance without degrading', async () => {
