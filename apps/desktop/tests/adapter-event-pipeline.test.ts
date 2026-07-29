@@ -459,8 +459,8 @@ describe('AdapterEventPipeline contract cases', () => {
 });
 
 describe('AdapterEventPipeline correlation and capability gating', () => {
-  test('rejects an event for a foreign Run', async () => {
-    const { emit, applied, entries } = await observedHarness();
+  test('rejects an event for a foreign Run, recording where it claimed to belong', async () => {
+    const { emit, applied, degradations, entries } = await observedHarness();
 
     emit(wireEvent({ eventId: 'event-0', sequence: 0, runId: FOREIGN_RUN_ID }));
 
@@ -469,8 +469,56 @@ describe('AdapterEventPipeline correlation and capability gating', () => {
       expect.objectContaining({
         context: expect.objectContaining({
           stage: 'correlate',
-          reason: 'foreign_run'
+          reason: 'foreign_run',
+          // The expected identity and the submitted one, in separate fields:
+          // "a mismatch happened" is not a usable trace on its own.
+          runId: RUN_ID,
+          submittedRunId: FOREIGN_RUN_ID
         })
+      })
+    ]);
+    // Nothing is bound, and the foreign event's Agent Session is not ours —
+    // pairing it with our Run would be provenance for an impossible
+    // association.
+    expect(degradations).toEqual([
+      expect.objectContaining({ runId: RUN_ID, agentSessionId: null })
+    ]);
+  });
+
+  test('rejects a foreign agent kind, recording the kind that was claimed', async () => {
+    const { emit, applied, degradations, entries } = await observedHarness();
+
+    emit(
+      wireEvent({ eventId: 'event-0', sequence: 0, agentKind: 'codex' })
+    );
+
+    expect(applied).toEqual([]);
+    expect(rejections(entries)).toEqual([
+      expect.objectContaining({
+        context: expect.objectContaining({
+          stage: 'correlate',
+          reason: 'foreign_agent_kind',
+          agentKind: 'grok',
+          submittedAgentKind: 'codex'
+        })
+      })
+    ]);
+    expect(degradations).toEqual([
+      expect.objectContaining({ agentSessionId: null })
+    ]);
+  });
+
+  test('a correlating event may still name its Agent Session before binding', async () => {
+    // The conditional fallback must not throw away real information: a
+    // contract mismatch on our own Run and kind genuinely is this stream's.
+    const { emit, degradations } = await observedHarness();
+
+    emit(wireEvent({ eventId: 'event-0', sequence: 0, contractVersion: 99 }));
+
+    expect(degradations).toEqual([
+      expect.objectContaining({
+        reason: 'contract_version_mismatch',
+        agentSessionId: AGENT_SESSION
       })
     ]);
   });

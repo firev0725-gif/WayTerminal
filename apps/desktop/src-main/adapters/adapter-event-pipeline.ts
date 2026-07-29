@@ -99,6 +99,11 @@ interface PipelineFailure {
     readonly reason: AdapterDegradationReason;
     readonly detail: string;
   } | null;
+  /**
+   * Extra correlation fields for the rejection trace, kept separate from the
+   * pipeline's own expected identity so the two can never be confused.
+   */
+  readonly trace?: StructuredLogEntry['context'];
 }
 
 export interface AdapterEventPipelineStats {
@@ -332,12 +337,17 @@ export class AdapterEventPipeline implements AdapterEventSink {
       this.#duplicates += 1;
     }
     this.#advancePastRejected(event, failure.reason);
-    this.#reject(failure.stage, failure.reason, event.agentSessionId);
+    this.#reject(
+      failure.stage,
+      failure.reason,
+      event.agentSessionId,
+      failure.trace
+    );
     if (failure.degradation !== null) {
       this.#degrade(
         failure.degradation.reason,
         failure.degradation.detail,
-        event.agentSessionId
+        this.#degradationCandidate(event)
       );
     }
     // Checked after the rejection is recorded, so the log reads in the order
@@ -379,7 +389,10 @@ export class AdapterEventPipeline implements AdapterEventSink {
         degradation: {
           reason: 'event_stream_violation',
           detail: 'bridge submitted an event for a foreign Run'
-        }
+        },
+        // Without the submitted value the trace says only that a mismatch
+        // happened, never where the event claimed to belong.
+        trace: { submittedRunId: event.runId }
       };
     }
     if (event.agentKind !== this.#agentKind) {
@@ -389,7 +402,8 @@ export class AdapterEventPipeline implements AdapterEventSink {
         degradation: {
           reason: 'event_stream_violation',
           detail: `event claims agent kind ${event.agentKind}, observed ${this.#agentKind}`
-        }
+        },
+        trace: { submittedAgentKind: event.agentKind }
       };
     }
     if (
@@ -608,15 +622,29 @@ export class AdapterEventPipeline implements AdapterEventSink {
     return approval || input ? null : 'attention';
   }
 
+  /**
+   * The Agent Session a degradation may attribute to when none is bound yet.
+   * Only an event that correlates to this Run and kind can name one: adopting
+   * a foreign event's session would hand the consumer provenance for a
+   * Run/Session pairing that cannot exist.
+   */
+  #degradationCandidate(event: AdapterAgentEvent): string | null {
+    return event.runId === this.#runId && event.agentKind === this.#agentKind
+      ? event.agentSessionId
+      : null;
+  }
+
   #reject(
     stage: AdapterEventStage,
     reason: AdapterEventRejectionReason,
-    agentSessionId: string | null = null
+    agentSessionId: string | null = null,
+    trace: StructuredLogEntry['context'] = {}
   ): void {
     this.#rejected += 1;
     this.#log('warn', 'agent.event.rejected', {
       stage,
       reason,
+      ...trace,
       // Adapter kind and probed version name the responsible installation:
       // with several Adapters or several installs of one Adapter active, the
       // Run alone cannot say who misbehaved.
