@@ -7,6 +7,7 @@ import {
 } from 'electron';
 
 import { registerTerminalIpcHandlers } from './ipc/terminal-ipc';
+import { registerAgentStatusIpcHandlers } from './ipc/agent-status-ipc';
 import { registerInteractionIpcHandlers } from './ipc/interaction-ipc';
 import { registerPromptIpcHandlers } from './ipc/prompt-ipc';
 import { registerUiIpcHandlers } from './ipc/ui-ipc';
@@ -56,6 +57,7 @@ let sessionRuntime: SessionRuntime | null = null;
 let interactionModel: SessionInteractionModel | null = null;
 let agentStatusModel: AgentStatusModel | null = null;
 let promptCoordinator: PromptCoordinator | null = null;
+let unregisterAgentStatusIpc: (() => void) | null = null;
 let unregisterInteractionIpc: (() => void) | null = null;
 let unregisterPromptIpc: (() => void) | null = null;
 let unregisterTerminalIpc: (() => void) | null = null;
@@ -291,6 +293,11 @@ function installApplicationLifecycle(
       workingDirectory: process.cwd(),
       ownership
     });
+    unregisterAgentStatusIpc = registerAgentStatusIpcHandlers({
+      ipcMain,
+      persistence,
+      model: agentStatusModel
+    });
     unregisterInteractionIpc = registerInteractionIpcHandlers({
       ipcMain,
       interactionModel: activeInteractionModel
@@ -357,6 +364,7 @@ function installApplicationLifecycle(
     if (
       shutdownCoordinator.isComplete ||
       (persistence === null &&
+        unregisterAgentStatusIpc === null &&
         unregisterInteractionIpc === null &&
         unregisterPromptIpc === null &&
         unregisterTerminalIpc === null &&
@@ -387,6 +395,7 @@ async function teardownApplication(): Promise<void> {
   const startedAt = performance.now();
   let phase:
     | 'terminal-ipc-unregister'
+    | 'agent-status-ipc-unregister'
     | 'interaction-ipc-unregister'
     | 'prompt-ipc-unregister'
     | 'ui-ipc-unregister'
@@ -397,6 +406,11 @@ async function teardownApplication(): Promise<void> {
     if (unregisterTerminalIpc !== null) {
       unregisterTerminalIpc();
       unregisterTerminalIpc = null;
+    }
+    phase = 'agent-status-ipc-unregister';
+    if (unregisterAgentStatusIpc !== null) {
+      unregisterAgentStatusIpc();
+      unregisterAgentStatusIpc = null;
     }
     phase = 'interaction-ipc-unregister';
     if (unregisterInteractionIpc !== null) {
@@ -426,6 +440,7 @@ async function teardownApplication(): Promise<void> {
     phase = 'runtime-release';
     sessionRuntime = null;
     interactionModel = null;
+    agentStatusModel = null;
     promptCoordinator = null;
     consoleStructuredLogSink.write({
       timestamp: new Date().toISOString(),
