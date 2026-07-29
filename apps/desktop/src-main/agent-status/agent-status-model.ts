@@ -60,6 +60,28 @@ const HEALTH_BY_REASON: Readonly<
   event_stream_violation: 'degraded'
 };
 
+/**
+ * A frozen private copy of what an Adapter declared. Every nested value a
+ * Snapshot exposes is frozen where it is stored rather than cloned on each
+ * read: the model only ever *replaces* these objects, never edits them, so
+ * freezing on ingress is total and costs nothing per read. Without it a
+ * consumer could set `snapshot.capabilities.activity = false` and silently
+ * change what later Snapshots compose to — at the same revision, with no
+ * push and no log, which is precisely the untraceable mutation the revision
+ * counter exists to rule out.
+ */
+function freezeCapabilities(
+  capabilities: AdapterCapabilities
+): AdapterCapabilities {
+  return Object.freeze({
+    activity: capabilities.activity,
+    attention: Object.freeze({
+      approval: capabilities.attention.approval,
+      input: capabilities.attention.input
+    })
+  });
+}
+
 interface AgentStatusEntry {
   readonly sessionId: string;
   readonly workspaceId: string;
@@ -139,14 +161,19 @@ export class AgentStatusModel implements AdapterEventConsumer {
       workspaceId: input.workspaceId,
       runId: input.runId,
       agentKind: observation?.agentKind ?? null,
-      capabilities: observation?.capabilities ?? null,
+      // Copied, not adopted: the caller keeps its own object, and ours can
+      // never be edited behind the model's back.
+      capabilities:
+        observation === null
+          ? null
+          : freezeCapabilities(observation.capabilities),
       source:
         observation === null
           ? null
-          : {
+          : Object.freeze({
               adapterVersion: observation.adapterVersion,
               contractVersion: observation.contractVersion
-            },
+            }),
       activity: 'unknown',
       attention: 'unknown',
       integrationHealth: 'healthy',
@@ -200,10 +227,10 @@ export class AgentStatusModel implements AdapterEventConsumer {
     if (entry.integrationHealth === 'healthy') {
       entry.degradation =
         clearedActivity || clearedAttention
-          ? {
-              reason: 'run_ended',
+          ? Object.freeze({
+              reason: 'run_ended' as const,
               detail: 'the Run exited; nothing is known about the Agent'
-            }
+            })
           : null;
     }
     entry.revision += 1;
@@ -223,11 +250,11 @@ export class AgentStatusModel implements AdapterEventConsumer {
 
     const before = this.#compose(entry);
     const { payload } = event;
-    entry.lastEvent = {
+    entry.lastEvent = Object.freeze({
       eventId: event.eventId,
       kind: payload.type,
       occurredAt: event.occurredAt
-    };
+    });
 
     if (payload.type === 'activity') {
       entry.activity = payload.activity;
@@ -239,10 +266,10 @@ export class AgentStatusModel implements AdapterEventConsumer {
         entry.degradation = null;
       } else {
         entry.integrationHealth = payload.health;
-        entry.degradation = {
+        entry.degradation = Object.freeze({
           reason: payload.reason,
           detail: payload.detail
-        };
+        });
       }
     }
 
@@ -274,10 +301,10 @@ export class AgentStatusModel implements AdapterEventConsumer {
     if (degradation.reason !== 'run_ended') {
       entry.integrationHealth = HEALTH_BY_REASON[degradation.reason];
     }
-    entry.degradation = {
+    entry.degradation = Object.freeze({
       reason: degradation.reason,
       detail: degradation.detail
-    };
+    });
     entry.revision += 1;
     this.#publish(entry, 'agent.health.changed', degradation.reason, before);
   }
@@ -296,10 +323,15 @@ export class AgentStatusModel implements AdapterEventConsumer {
    * refuses events that assert an undeclared axis; this is the second
    * guarantee, and it is the one that holds for values already stored when a
    * capability set changes.
+   *
+   * The Snapshot is frozen, and so is everything nested inside it: a status
+   * change is only real if it went through a mutation here, bumped the
+   * revision, logged, and pushed. A consumer editing a nested field would be
+   * a change that did none of those.
    */
   #compose(entry: AgentStatusEntry): AgentStatusSnapshot {
     const capabilities = entry.capabilities;
-    return {
+    return Object.freeze({
       sessionId: entry.sessionId,
       runId: entry.runId,
       agentKind: entry.agentKind,
@@ -314,7 +346,7 @@ export class AgentStatusModel implements AdapterEventConsumer {
       lastEvent: entry.lastEvent,
       degradation: entry.degradation,
       revision: entry.revision
-    };
+    });
   }
 
   #composeAttention(
