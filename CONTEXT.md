@@ -108,6 +108,10 @@ _Avoid_: Agent Error、Run State
 面向 UI 的聚合读模型，由 Agent Activity、Agent Attention、Agent Integration Health、Adapter capabilities、来源版本和最后观测时间组成；它不是单一状态枚举。
 _Avoid_: Agent State、Session Status、PTY Status、根据终端输出猜测的状态
 
+**Agent Status Change**:
+Main 内部从 `AgentStatusModel` 发给 IPC 路由层的冻结 envelope，形状为 `{ workspaceId, snapshot }`。`workspaceId` 是路由 authority，只用于把更新发给最后一次成功 hydrate 同一 Workspace 的 Renderer；它不进入共享 `AgentStatusSnapshot` wire contract，也不要求每次 push 查询 SQLite。同一 sender 的下一次成功 hydration 原子替换旧 scope，foreign Workspace 更新必须被 Main 丢弃。
+_Avoid_: 把 Workspace 路由责任交给 Pinia、向所有 Renderer 广播、把 `workspaceId` 塞进 UI Snapshot、按 push 查询 Session ownership、失败 hydration 改写订阅 scope
+
 **First-class Agent Adapter**:
 V1 明确支持的结构化 Agent 集成，必须具备版本检测、capabilities、Integration Health、结构化事件契约测试和事件源失效时的显式降级；它不表示每个 Agent 都能观测相同状态轴。V1 范围固定为 Codex、OpenCode、Pi 和 Grok Build。
 _Avoid_: 功能完全对齐、通过终端文本猜测状态、把普通 CLI 启动等同于一等集成

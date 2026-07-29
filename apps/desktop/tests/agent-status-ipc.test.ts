@@ -8,6 +8,7 @@ import {
   type AgentStatusIpcMainBoundary,
   type AgentStatusInvokeEvent
 } from '../src-main/ipc/agent-status-ipc';
+import type { StructuredLogEntry } from '../src-main/observability/structured-logger';
 import { PersistenceGateway } from '../src-main/persistence/persistence-gateway';
 import type { WebContentsBoundary } from '../src-main/runtime/run-ownership';
 import {
@@ -130,6 +131,178 @@ describe('AgentStatus IPC handlers', () => {
     expect(sender.messages).toHaveLength(1);
   });
 
+  test('routes updates only to each Renderer’s latest hydrated Workspace', async () => {
+    const persistence = createPersistence();
+    const firstWorkspaceId = persistence.listWorkspaces()[0]!.id;
+    const secondCatalog = persistence.createWorkspace({
+      name: 'Desktop',
+      rootPath: path.join(process.cwd(), 'apps', 'desktop')
+    });
+    const secondWorkspaceId =
+      secondCatalog.activeWorkspace!.workspace.id;
+    const summaries = persistence.listAllSessionSummaries();
+    const firstSession = summaries.find(
+      ({ session }) => session.workspaceId === firstWorkspaceId
+    )!.session;
+    const secondSession = summaries.find(
+      ({ session }) => session.workspaceId === secondWorkspaceId
+    )!.session;
+    const model = new AgentStatusModel({
+      write: () => undefined
+    });
+    const ipcMain = new FakeIpcMain();
+    registerAgentStatusIpcHandlers({
+      ipcMain,
+      persistence,
+      model,
+      logSink: { write: () => undefined }
+    });
+    const switchingSender = new FakeWebContents(75);
+
+    await ipcMain.invoke(switchingSender, {
+      workspaceId: firstWorkspaceId
+    });
+    // The same Renderer switched Workspace. Its new successful hydration
+    // must atomically replace the earlier subscription scope.
+    await ipcMain.invoke(switchingSender, {
+      workspaceId: secondWorkspaceId
+    });
+
+    model.runStarted({
+      sessionId: firstSession.id,
+      workspaceId: firstWorkspaceId,
+      runId: crypto.randomUUID()
+    });
+    model.runStarted({
+      sessionId: secondSession.id,
+      workspaceId: secondWorkspaceId,
+      runId: crypto.randomUUID()
+    });
+
+    expect(
+      switchingSender.messages.map(({ payload }) =>
+        agentStatusSnapshotSchema.parse(payload).sessionId
+      )
+    ).toEqual([secondSession.id]);
+  });
+
+  test('a foreign update still cleans up a destroyed scoped subscriber', async () => {
+    const persistence = createPersistence();
+    const firstWorkspaceId = persistence.listWorkspaces()[0]!.id;
+    const secondCatalog = persistence.createWorkspace({
+      name: 'Desktop',
+      rootPath: path.join(process.cwd(), 'apps', 'desktop')
+    });
+    const secondWorkspaceId =
+      secondCatalog.activeWorkspace!.workspace.id;
+    const secondSession = persistence
+      .listAllSessionSummaries()
+      .find(
+        ({ session }) => session.workspaceId === secondWorkspaceId
+      )!.session;
+    const model = new AgentStatusModel({
+      write: () => undefined
+    });
+    const entries: StructuredLogEntry[] = [];
+    const ipcMain = new FakeIpcMain();
+    registerAgentStatusIpcHandlers({
+      ipcMain,
+      persistence,
+      model,
+      logSink: {
+        write(entry) {
+          entries.push(entry);
+        }
+      }
+    });
+    const sender = new FakeWebContents(76);
+    await ipcMain.invoke(sender, { workspaceId: firstWorkspaceId });
+    sender.destroyed = true;
+
+    // The update belongs to another Workspace. Destruction cleanup must run
+    // before scope filtering or this sender would stay retained indefinitely.
+    model.runStarted({
+      sessionId: secondSession.id,
+      workspaceId: secondWorkspaceId,
+      runId: crypto.randomUUID()
+    });
+    model.runStarted({
+      sessionId: crypto.randomUUID(),
+      workspaceId: firstWorkspaceId,
+      runId: crypto.randomUUID()
+    });
+
+    expect(sender.messages).toEqual([]);
+    expect(
+      entries.filter(
+        (entry) => entry.event === 'agent.status.push.skipped'
+      )
+    ).toEqual([
+      expect.objectContaining({
+        context: expect.objectContaining({
+          senderId: sender.id,
+          sessionId: secondSession.id,
+          workspaceId: secondWorkspaceId,
+          subscriberWorkspaceId: firstWorkspaceId,
+          reason: 'renderer-destroyed'
+        })
+      })
+    ]);
+  });
+
+  test('a scoped push failure logs both Workspace sides', async () => {
+    const persistence = createPersistence();
+    const workspace = persistence.listWorkspaces()[0]!;
+    const session = persistence
+      .listAllSessionSummaries()
+      .find(
+        ({ session: candidate }) =>
+          candidate.workspaceId === workspace.id
+      )!.session;
+    const model = new AgentStatusModel({
+      write: () => undefined
+    });
+    const entries: StructuredLogEntry[] = [];
+    const ipcMain = new FakeIpcMain();
+    registerAgentStatusIpcHandlers({
+      ipcMain,
+      persistence,
+      model,
+      logSink: {
+        write(entry) {
+          entries.push(entry);
+        }
+      }
+    });
+    const sender = new FakeWebContents(77);
+    await ipcMain.invoke(sender, { workspaceId: workspace.id });
+    sender.sendError = new Error('Renderer send failed');
+
+    model.runStarted({
+      sessionId: session.id,
+      workspaceId: workspace.id,
+      runId: crypto.randomUUID()
+    });
+
+    expect(
+      entries.filter(
+        (entry) => entry.event === 'agent.status.push.failed'
+      )
+    ).toEqual([
+      expect.objectContaining({
+        context: expect.objectContaining({
+          senderId: sender.id,
+          sessionId: session.id,
+          workspaceId: workspace.id,
+          subscriberWorkspaceId: workspace.id
+        }),
+        error: expect.objectContaining({
+          message: 'Renderer send failed'
+        })
+      })
+    ]);
+  });
+
   test('distinguishes an invalid Renderer request from an invalid Main snapshot', async () => {
     const persistence = createPersistence();
     const workspace = persistence.listWorkspaces()[0]!;
@@ -234,14 +407,19 @@ class FakeWebContents implements WebContentsBoundary {
     channel: string;
     payload: unknown;
   }> = [];
+  destroyed = false;
+  sendError: Error | null = null;
 
   constructor(readonly id: number) {}
 
   isDestroyed(): boolean {
-    return false;
+    return this.destroyed;
   }
 
   send(channel: string, payload: unknown): void {
+    if (this.sendError !== null) {
+      throw this.sendError;
+    }
     this.messages.push({ channel, payload });
   }
 }
