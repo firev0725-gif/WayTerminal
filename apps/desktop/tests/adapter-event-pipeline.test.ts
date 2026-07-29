@@ -20,6 +20,7 @@ const FOREIGN_RUN_ID = '9a1b2c3d-4e5f-4a6b-8c9d-0e1f2a3b4c5d';
 const SESSION_ID = 'c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f';
 const AUTH_TOKEN = 'per-run-secret-token';
 const AGENT_SESSION = 'agent-session-1';
+const ADAPTER_VERSION = '1.0.0-test';
 
 const FULL_CAPABILITIES: AdapterCapabilities = {
   activity: true,
@@ -66,6 +67,7 @@ function harness(options: HarnessOptions = {}) {
     agentKind: 'grok',
     authToken: AUTH_TOKEN,
     contractVersion: options.contractVersion ?? 1,
+    adapterVersion: ADAPTER_VERSION,
     capabilities: options.capabilities ?? FULL_CAPABILITIES,
     consumer,
     logSink: sink
@@ -146,6 +148,8 @@ describe('AdapterEventPipeline', () => {
         context: {
           stage: 'authenticate',
           reason: 'authentication_failed',
+          agentKind: 'grok',
+          adapterVersion: ADAPTER_VERSION,
           runId: RUN_ID,
           agentSessionId: null,
           lastAcceptedEventId: null
@@ -214,6 +218,7 @@ async function observedHarness(options: HarnessOptions = {}) {
     agentKind: 'grok',
     authToken: launch.bridge.authToken,
     contractVersion: options.contractVersion ?? probe.contractVersion,
+    adapterVersion: probe.adapterVersion,
     capabilities: probe.capabilities,
     consumer,
     logSink: sink
@@ -268,6 +273,8 @@ describe('AdapterEventPipeline contract cases', () => {
         context: {
           stage: 'order',
           reason: 'missing',
+          agentKind: 'grok',
+          adapterVersion: ADAPTER_VERSION,
           runId: RUN_ID,
           agentSessionId: AGENT_SESSION,
           lastAcceptedEventId: 'event-0'
@@ -478,13 +485,19 @@ describe('AdapterEventPipeline correlation and capability gating', () => {
     for (const entry of logged) {
       expect(entry.component).toBe('adapter-event-pipeline');
       expect(entry.runId).toBe(RUN_ID);
+      // Adapter kind and probed version are required by the design's
+      // traceability fields: they name the responsible installation.
       expect(Object.keys(entry.context).sort()).toEqual([
+        'adapterVersion',
+        'agentKind',
         'agentSessionId',
         'lastAcceptedEventId',
         'reason',
         'runId',
         'stage'
       ]);
+      expect(entry.context.agentKind).toBe('grok');
+      expect(entry.context.adapterVersion).toBe(ADAPTER_VERSION);
       // No payload, no occurredAt, no wire content of any kind.
       expect(JSON.stringify(entry)).not.toContain('occurredAt');
       expect(JSON.stringify(entry)).not.toContain('payload');
@@ -560,6 +573,46 @@ describe('AdapterEventPipeline correlation and capability gating', () => {
     ]);
     expect(rejections(entries).map((entry) => entry.context.reason)).toEqual([
       'missing'
+    ]);
+  });
+
+  test('a rejected event for one Agent Session never poisons another', async () => {
+    // Before anything binds, a shared per-Run position would let session A's
+    // rejected sequence 99 push the position to 99, and session B's real
+    // stream starting at 0 would be refused as out-of-order until it hit 100.
+    const { emit, applied, entries } = await observedHarness();
+
+    emit(
+      wireEvent({
+        eventId: 'event-a',
+        sequence: 99,
+        agentSessionId: 'agent-session-a',
+        contractVersion: 99
+      })
+    );
+    emit(
+      wireEvent({
+        eventId: 'event-b0',
+        sequence: 0,
+        agentSessionId: 'agent-session-b'
+      })
+    );
+    emit(
+      wireEvent({
+        eventId: 'event-b1',
+        sequence: 1,
+        agentSessionId: 'agent-session-b',
+        payload: { type: 'activity', activity: 'working' }
+      })
+    );
+
+    expect(applied.map((event) => event.eventId)).toEqual([
+      'event-b0',
+      'event-b1'
+    ]);
+    // Session B bound normally; only A's contract mismatch was rejected.
+    expect(rejections(entries).map((entry) => entry.context.reason)).toEqual([
+      'contract_version_mismatch'
     ]);
   });
 

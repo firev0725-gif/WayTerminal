@@ -215,6 +215,15 @@ in-order event is for. Two exclusions: a duplicate consumed its slot when it
 was first accepted, and an event that is not ours (foreign Run, foreign kind,
 conflicting Agent Session) must never move our position.
 
+The position is tracked **per Agent Session**, exactly as the ordering
+contract is stated, never as one shared per-Run counter. A shared counter
+would let one session poison another before either has bound: a rejected
+event for session A at sequence 99 would push the position to 99, and the
+legitimate session B's stream starting at 0 would then be refused as
+out-of-order until it reached 100. Positions for sessions that never bound are
+dropped the moment one binds — from then on they are `binding_conflict` and
+can never reach the order stage.
+
 A stream violation degrades **both** observable axes, because a pipeline that
 cannot account for what it missed cannot claim either axis still holds. The
 pipeline distinguishes two terminal transitions, both idempotent: a mid-stream
@@ -300,8 +309,11 @@ Required structured events (no content, IDs and versions only):
   terminal transitions and emits `closed` / `failed`; `opened` belongs to the
   `observe` wiring in the Main composition root (WP6-05), which is what
   actually opens the bridge.
-- `agent.event.rejected` — stage, typed reason, Run, agentSessionId, last
-  accepted eventId.
+- `agent.event.rejected` — stage, typed reason, adapter kind, probed adapter
+  version, Run, agentSessionId, last accepted eventId. Kind and version are
+  not optional: with several Adapters, or several installations of one
+  Adapter, the Run alone cannot name the installation that misbehaved. The
+  same identity pair rides on `agent.bridge.closed` / `agent.bridge.failed`.
 - `agent.status.changed` — Session, axes before/after, revision, source
   version.
 - `agent.health.changed` — health before/after, degradation reason, Run,

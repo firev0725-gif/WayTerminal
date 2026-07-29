@@ -93,6 +93,12 @@ export interface AdapterEventPipelineOptions {
   readonly authToken: string;
   /** The contract version negotiated by `AdapterRegistry.probe`. */
   readonly contractVersion: number;
+  /**
+   * The Adapter version `probe` detected. Carried so every rejection names
+   * the responsible installation: with several Adapters or several installs
+   * of one Adapter active, a kind alone cannot identify who misbehaved.
+   */
+  readonly adapterVersion: string;
   /** Capabilities the probed Adapter declared; ungated axes cannot be written. */
   readonly capabilities: AdapterCapabilities;
   readonly consumer: AdapterEventConsumer;
@@ -139,6 +145,7 @@ export class AdapterEventPipeline implements AdapterEventSink {
   readonly #agentKind: AgentKind;
   readonly #authToken: string;
   readonly #contractVersion: number;
+  readonly #adapterVersion: string;
   readonly #capabilities: AdapterCapabilities;
   readonly #consumer: AdapterEventConsumer;
   readonly #logSink: StructuredLogSink;
@@ -151,8 +158,18 @@ export class AdapterEventPipeline implements AdapterEventSink {
    */
   readonly #seenEventIds = new Set<string>();
 
+  /**
+   * Stream position **per Agent Session**, as the ordering contract is
+   * defined. A single per-Run counter would let one session poison another:
+   * before anything is bound, a rejected event for session A at sequence 99
+   * would push the position to 99, and the legitimate session B's stream
+   * starting at 0 would then be refused as out-of-order until it reached 100.
+   * Entries for sessions that never bound are dropped the moment one does —
+   * from then on they are `binding_conflict` and can never reach ordering.
+   */
+  readonly #sequences = new Map<string, number>();
+
   #agentSessionId: string | null = null;
-  #lastSequence: number | null = null;
   #lastAcceptedEventId: string | null = null;
   #closed = false;
 
@@ -166,6 +183,7 @@ export class AdapterEventPipeline implements AdapterEventSink {
     this.#agentKind = options.agentKind;
     this.#authToken = options.authToken;
     this.#contractVersion = options.contractVersion;
+    this.#adapterVersion = options.adapterVersion;
     this.#capabilities = options.capabilities;
     this.#consumer = options.consumer;
     this.#logSink = options.logSink;
@@ -230,8 +248,13 @@ export class AdapterEventPipeline implements AdapterEventSink {
     // `#advancePastRejected`.
     const failure = this.#evaluate(event);
     if (failure === null) {
-      this.#agentSessionId = event.agentSessionId;
-      this.#lastSequence = event.sequence;
+      if (this.#agentSessionId === null) {
+        this.#agentSessionId = event.agentSessionId;
+        // Every other session is `binding_conflict` from here on and can
+        // never reach the order stage, so its position is dead weight.
+        this.#sequences.clear();
+      }
+      this.#sequences.set(event.agentSessionId, event.sequence);
       this.#lastAcceptedEventId = event.eventId;
       this.#seenEventIds.add(event.eventId);
       this.#accepted += 1;
@@ -319,11 +342,11 @@ export class AdapterEventPipeline implements AdapterEventSink {
       return { stage: 'dedupe', reason: 'duplicate', degradation: null };
     }
 
-    // Stage 6 — Order. Streams start at zero and advance by exactly one.
+    // Stage 6 — Order, per Agent Session. Streams start at zero and advance
+    // by exactly one.
+    const position = this.#sequences.get(event.agentSessionId);
     const expected =
-      this.#lastSequence === null
-        ? ADAPTER_EVENT_INITIAL_SEQUENCE
-        : this.#lastSequence + 1;
+      position === undefined ? ADAPTER_EVENT_INITIAL_SEQUENCE : position + 1;
     if (event.sequence < expected) {
       return {
         stage: 'order',
@@ -359,6 +382,8 @@ export class AdapterEventPipeline implements AdapterEventSink {
     }
     this.#closed = true;
     this.#log('warn', 'agent.bridge.failed', {
+      agentKind: this.#agentKind,
+      adapterVersion: this.#adapterVersion,
       runId: this.#runId,
       sessionId: this.#sessionId,
       agentSessionId: this.#agentSessionId,
@@ -379,6 +404,8 @@ export class AdapterEventPipeline implements AdapterEventSink {
     }
     this.#closed = true;
     this.#log('info', 'agent.bridge.closed', {
+      agentKind: this.#agentKind,
+      adapterVersion: this.#adapterVersion,
       runId: this.#runId,
       sessionId: this.#sessionId,
       agentSessionId: this.#agentSessionId,
@@ -410,6 +437,10 @@ export class AdapterEventPipeline implements AdapterEventSink {
    * duplicates (their slot was consumed when first accepted) and events that
    * are not ours (a foreign Run or a conflicting Agent Session must never
    * move our position).
+   *
+   * The advance lands on the event's **own** Agent Session, never on a shared
+   * per-Run counter, so a rejected event for one session can never push
+   * another session's stream out of order before either has bound.
    */
   #advancePastRejected(
     event: AdapterAgentEvent,
@@ -418,10 +449,11 @@ export class AdapterEventPipeline implements AdapterEventSink {
     if (reason === 'duplicate' || !this.#belongsToStream(event)) {
       return;
     }
-    if (this.#lastSequence !== null && event.sequence <= this.#lastSequence) {
+    const position = this.#sequences.get(event.agentSessionId);
+    if (position !== undefined && event.sequence <= position) {
       return;
     }
-    this.#lastSequence = event.sequence;
+    this.#sequences.set(event.agentSessionId, event.sequence);
   }
 
   /**
@@ -459,6 +491,11 @@ export class AdapterEventPipeline implements AdapterEventSink {
     this.#log('warn', 'agent.event.rejected', {
       stage,
       reason,
+      // Adapter kind and probed version name the responsible installation:
+      // with several Adapters or several installs of one Adapter active, the
+      // Run alone cannot say who misbehaved.
+      agentKind: this.#agentKind,
+      adapterVersion: this.#adapterVersion,
       runId: this.#runId,
       agentSessionId: this.#agentSessionId ?? agentSessionId,
       lastAcceptedEventId: this.#lastAcceptedEventId
