@@ -48,6 +48,14 @@ export type AgentStatusAxis = 'activity' | 'attention';
 const ALL_AXES: readonly AgentStatusAxis[] = ['activity', 'attention'];
 
 /**
+ * How many distinct Agent Sessions may hold ordering state before one binds.
+ * A real bridge presents exactly one; the allowance exists so a single
+ * malformed identity cannot lock a Run out of observation, not so an
+ * authenticated but malfunctioning bridge can invent identities forever.
+ */
+const MAX_UNBOUND_AGENT_SESSIONS = 8;
+
+/**
  * A typed degradation signal: the affected axes must read `unknown` until
  * live events re-establish them, and Integration Health records the reason.
  */
@@ -274,6 +282,10 @@ export class AdapterEventPipeline implements AdapterEventSink {
         event.agentSessionId
       );
     }
+    // Checked after the rejection is recorded, so the log reads in the order
+    // it happened: this event was refused, and that refusal was the one that
+    // exhausted the bridge's candidate allowance.
+    this.#enforceUnboundSessionLimit();
   }
 
   /** The first stage that refuses this event, or `null` when all six pass. */
@@ -377,6 +389,15 @@ export class AdapterEventPipeline implements AdapterEventSink {
    * the Agent once its only fact channel is gone. Idempotent.
    */
   bridgeDisconnected(detail: string): void {
+    this.#failStream('bridge_disconnected', detail);
+  }
+
+  /**
+   * Terminal failure: degrade with a typed reason, stop accepting, and drop
+   * the ordering state, which nothing can reach once the pipeline is closed.
+   * Idempotent.
+   */
+  #failStream(reason: AdapterDegradationReason, detail: string): void {
     if (this.#closed) {
       return;
     }
@@ -387,10 +408,31 @@ export class AdapterEventPipeline implements AdapterEventSink {
       runId: this.#runId,
       sessionId: this.#sessionId,
       agentSessionId: this.#agentSessionId,
-      reason: 'bridge_disconnected',
+      reason,
       lastAcceptedEventId: this.#lastAcceptedEventId
     });
-    this.#degrade('bridge_disconnected', detail);
+    this.#sequences.clear();
+    this.#degrade(reason, detail);
+  }
+
+  /**
+   * One Run observes at most one Agent Session, so a bridge that keeps
+   * presenting new identities without ever producing an acceptable event is
+   * malfunctioning — and its candidates would otherwise grow Main's heap for
+   * as long as it kept inventing them. Past the cap the bridge is failed
+   * rather than trusted further.
+   */
+  #enforceUnboundSessionLimit(): void {
+    if (
+      this.#agentSessionId !== null ||
+      this.#sequences.size <= MAX_UNBOUND_AGENT_SESSIONS
+    ) {
+      return;
+    }
+    this.#failStream(
+      'event_stream_violation',
+      `bridge presented ${this.#sequences.size} Agent Sessions without binding one`
+    );
   }
 
   /**
@@ -411,6 +453,7 @@ export class AdapterEventPipeline implements AdapterEventSink {
       agentSessionId: this.#agentSessionId,
       lastAcceptedEventId: this.#lastAcceptedEventId
     });
+    this.#sequences.clear();
   }
 
   /** Whether this event is part of the stream this pipeline observes. */
