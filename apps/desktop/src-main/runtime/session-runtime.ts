@@ -14,6 +14,11 @@ import {
   resolveShellLaunch,
   ShellResolveError
 } from '../shell/resolve-shell';
+import type { ResolvedShellLaunch } from '../shell/resolve-shell';
+import type {
+  AgentLaunchSeam,
+  AgentRunStartInput
+} from '../agent-status/agent-launch-coordinator';
 import {
   consoleStructuredLogSink,
   serializeError,
@@ -139,8 +144,78 @@ export class SessionRuntime {
     private readonly ptyManager: SessionPtyBoundary,
     private readonly ownership: RunOwnershipRegistry,
     private readonly logSink: StructuredLogSink = consoleStructuredLogSink,
-    private readonly interactionObserver?: SessionInteractionObserver
+    private readonly interactionObserver?: SessionInteractionObserver,
+    private readonly agentLaunchSeam?: AgentLaunchSeam
   ) {}
+
+  /**
+   * Offers the resolved launch to the Agent layer, if one is wired. An
+   * Adapter may replace the launch; it may never stop a Run, so any failure
+   * here is reported and the original launch proceeds untouched. Without a
+   * seam this is a single undefined check, which is what keeps an
+   * Adapter-less WayTerminal bit-identical.
+   */
+  async #offerLaunchToAgentLayer(
+    input: AgentRunStartInput,
+    fallback: ResolvedShellLaunch
+  ): Promise<ResolvedShellLaunch> {
+    if (this.agentLaunchSeam === undefined) {
+      return fallback;
+    }
+    try {
+      const replacement = await this.agentLaunchSeam.runStarting(input);
+      if (replacement === null) {
+        return fallback;
+      }
+      return {
+        ...fallback,
+        executablePath: replacement.executablePath,
+        args: [...replacement.args],
+        cwd: replacement.cwd,
+        env: { ...replacement.env }
+      };
+    } catch (error) {
+      this.logSink.write({
+        timestamp: new Date().toISOString(),
+        level: 'error',
+        component: 'session-runtime',
+        event: 'session.run.agent_launch.failed',
+        runId: input.runId,
+        durationMs: undefined,
+        context: {
+          sessionId: input.sessionId,
+          workspaceId: input.workspaceId,
+          agentType: input.agentType
+        },
+        error: serializeError(error)
+      });
+      return fallback;
+    }
+  }
+
+  /**
+   * Tells the Agent layer a Run is over. Guarded for the same reason as the
+   * launch offer: teardown of an observation must never break Run shutdown.
+   */
+  #notifyAgentLayerRunFinished(sessionId: string, runId: string): void {
+    if (this.agentLaunchSeam === undefined) {
+      return;
+    }
+    try {
+      this.agentLaunchSeam.runFinished({ sessionId, runId });
+    } catch (error) {
+      this.logSink.write({
+        timestamp: new Date().toISOString(),
+        level: 'error',
+        component: 'session-runtime',
+        event: 'session.run.agent_teardown.failed',
+        runId,
+        durationMs: undefined,
+        context: { sessionId },
+        error: serializeError(error)
+      });
+    }
+  }
 
   async startSession(input: {
     sessionId: string;
@@ -210,11 +285,31 @@ export class SessionRuntime {
     let rollingBack = false;
 
     try {
-      const launch = await resolveShellLaunch({
+      const resolvedLaunch = await resolveShellLaunch({
         profileId: session.shellProfileId,
         cwd: session.cwd,
         defaultCwd: session.cwd
       });
+      // The one Agent seam on the start path: the Adapter layer may replace
+      // the launch, and the returned launch is the only one that starts.
+      const launch = await this.#offerLaunchToAgentLayer(
+        {
+          sessionId: session.id,
+          runId: run.id,
+          workspaceId: workspace.id,
+          workspaceRoot: workspace.cwd,
+          agentType: session.agentType,
+          launch: {
+            executablePath: resolvedLaunch.executablePath,
+            args: resolvedLaunch.args,
+            cwd: resolvedLaunch.cwd,
+            // The seam always sees a concrete env, so an Adapter never has to
+            // guess whether "no overrides" means inherit or empty.
+            env: resolvedLaunch.env ?? {}
+          }
+        },
+        resolvedLaunch
+      );
 
       const onData = (data: string): void => {
         if (rollingBack) {
@@ -240,6 +335,10 @@ export class SessionRuntime {
         );
       };
       const onExit = ({ exitCode, signal }: PtyExitEvent): void => {
+        // The Agent seam's other half. It runs before any of the exit
+        // bookkeeping so a Snapshot can never outlive its Run, and it is
+        // guarded so teardown cannot break Run shutdown.
+        this.#notifyAgentLayerRunFinished(session.id, run.id);
         if (rollingBack) {
           this.#releaseOwnership(run.id);
           return;

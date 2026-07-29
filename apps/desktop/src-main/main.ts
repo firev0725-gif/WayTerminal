@@ -15,6 +15,9 @@ import {
   SessionInteractionModel,
   SessionInteractionModelError
 } from './interaction/session-interaction-model';
+import { AgentStatusModel } from './agent-status/agent-status-model';
+import { AgentLaunchCoordinator } from './agent-status/agent-launch-coordinator';
+import { AdapterRegistry } from './adapters/adapter-registry';
 import {
   configureApplicationProfile,
   type ApplicationProfile,
@@ -51,6 +54,7 @@ let mainWindow: BrowserWindow | null = null;
 let persistence: PersistenceGateway | null = null;
 let sessionRuntime: SessionRuntime | null = null;
 let interactionModel: SessionInteractionModel | null = null;
+let agentStatusModel: AgentStatusModel | null = null;
 let promptCoordinator: PromptCoordinator | null = null;
 let unregisterInteractionIpc: (() => void) | null = null;
 let unregisterPromptIpc: (() => void) | null = null;
@@ -217,12 +221,23 @@ function installApplicationLifecycle(
       consoleStructuredLogSink
     );
     const activeInteractionModel = interactionModel;
+    // Registry → pipeline → model, behind the runtime's one Agent seam. WP6
+    // registers no production Adapter, so every Session resolves to
+    // unobserved and the launch path is untouched; the wiring exists so WP7
+    // adds an Adapter rather than a code path.
+    agentStatusModel = new AgentStatusModel(consoleStructuredLogSink);
+    const agentLaunchCoordinator = new AgentLaunchCoordinator(
+      new AdapterRegistry(consoleStructuredLogSink),
+      agentStatusModel,
+      consoleStructuredLogSink
+    );
     sessionRuntime = new SessionRuntime(
       persistence,
       ptyManager,
       ownership,
       consoleStructuredLogSink,
-      activeInteractionModel
+      activeInteractionModel,
+      agentLaunchCoordinator
     );
     promptCoordinator = new PromptCoordinator({
       persistence,
