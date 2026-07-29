@@ -128,7 +128,9 @@ export class AdapterRegistry {
       durationMs: undefined,
       context: {
         agentKind,
-        adapterVersion: result.ok ? result.adapterVersion : null,
+        // Preserve the probed version even when the contract mismatch fails
+        // the probe: the trace must identify the incompatible installation.
+        adapterVersion: detected.status === 'installed' ? detected.version : null,
         contractVersion: adapter.contractVersion,
         compatible: result.ok,
         reason: result.ok ? null : result.reason

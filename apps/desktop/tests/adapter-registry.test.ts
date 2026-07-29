@@ -159,7 +159,7 @@ describe('AdapterRegistry', () => {
   });
 
   test('probe maps a foreign contract version to contract_version_mismatch', async () => {
-    const { sink } = collectLogs();
+    const { entries, sink } = collectLogs();
     const registry = new AdapterRegistry(sink);
     registry.register(
       new ReferenceAdapter({
@@ -177,6 +177,22 @@ describe('AdapterRegistry', () => {
       reason: 'contract_version_mismatch',
       detail: 'adapter speaks contract 99, host speaks 1'
     });
+    // The probed version survives the failure: the trace must identify the
+    // incompatible installation.
+    expect(
+      entries.filter((entry) => entry.event === 'agent.adapter.probed')
+    ).toEqual([
+      expect.objectContaining({
+        level: 'warn',
+        context: {
+          agentKind: 'grok',
+          adapterVersion: '2.0.0',
+          contractVersion: 99,
+          compatible: false,
+          reason: 'contract_version_mismatch'
+        }
+      })
+    ]);
   });
 
   test('probe throws for an unregistered kind', async () => {
