@@ -206,21 +206,62 @@ describe('AgentLaunchCoordinator', () => {
     });
   });
 
+  test('an explicitly requested Adapter that is not registered is reported, not hidden', async () => {
+    // Registry has an Adapter, but not for the kind the request asked for.
+    const { coordinator, model } = harness(
+      new ReferenceAdapter({ agentKind: 'grok' })
+    );
+
+    const replacement = await coordinator.runStarting(startInput('codex'));
+
+    expect(replacement).toBeNull();
+    expect(model.snapshot(SESSION_ID)).toMatchObject({
+      agentKind: 'codex',
+      capabilities: null,
+      integrationHealth: 'unavailable',
+      degradation: { reason: 'not_installed' }
+    });
+  });
+
   test('a bridge that fails to open never leaves a healthy observed binding', async () => {
     class UnopenableAdapter extends ReferenceAdapter {
-      override observe(): Promise<never> {
+      override observe(
+        launch: Parameters<ReferenceAdapter['observe']>[0],
+        sink: Parameters<ReferenceAdapter['observe']>[1]
+      ): Promise<never> {
+        // Retain the sink first, exactly as a real Adapter that installs a
+        // listener and then fails a later setup step would.
+        this.retainedSink = sink;
+        void launch;
         return Promise.reject(new Error('loopback bind failed'));
       }
+
+      retainedSink: Parameters<ReferenceAdapter['observe']>[1] | null = null;
     }
-    const { coordinator, model, entries } = harness(
-      new UnopenableAdapter({ agentKind: 'grok' })
-    );
+    const adapter = new UnopenableAdapter({ agentKind: 'grok' });
+    const { coordinator, model, entries } = harness(adapter);
 
     const replacement = await coordinator.runStarting(startInput('grok'));
 
     // The prepared launch points at a bridge that is not listening, so the
     // Run starts on the untouched original launch.
     expect(replacement).toBeNull();
+
+    // The retained producer must not be able to overwrite the failure while
+    // the fallback PTY runs with no observation at all.
+    adapter.retainedSink?.submit({
+      authToken: 'test-auth-token',
+      event: {
+        eventId: 'event-0',
+        agentKind: 'grok',
+        contractVersion: 1,
+        runId: RUN_ID,
+        agentSessionId: 'agent-session-1',
+        sequence: 0,
+        occurredAt: '2026-07-29T07:00:00.000Z',
+        payload: { type: 'health', health: 'healthy' }
+      }
+    });
 
     const snapshot = model.snapshot(SESSION_ID);
     // The Session keeps its Agent identity — an Adapter is installed and

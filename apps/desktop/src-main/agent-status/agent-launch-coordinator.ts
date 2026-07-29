@@ -97,17 +97,30 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
     input: AgentRunStartInput
   ): Promise<AgentRunLaunch | null> {
     const agentKind = input.agentKind;
-    const adapter =
-      agentKind === null ? undefined : this.#registry.get(agentKind);
-    if (agentKind === null || adapter === undefined) {
-      // Unobserved — every Run in WP6 production. The Session still gets a
-      // Snapshot so the read model knows this Run carries no Agent facts.
+    if (agentKind === null) {
+      // Unobserved — every Run in WP6 production, and the *only* shape that
+      // means "no Agent was asked for". The Session still gets a Snapshot so
+      // the read model knows this Run carries no Agent facts.
       this.#model.runStarted({
         sessionId: input.sessionId,
         workspaceId: input.workspaceId,
         runId: input.runId,
         observation: null
       });
+      return null;
+    }
+
+    const adapter = this.#registry.get(agentKind);
+    if (adapter === undefined) {
+      // A hint naming a kind nothing is registered for is an establishment
+      // failure like any other: the Run asked for an Agent and did not get
+      // one, so it must not read as a plain shell that never asked.
+      this.#failToEstablish(
+        input,
+        agentKind,
+        'not_installed',
+        `no Adapter is registered for agent kind '${agentKind}'`
+      );
       return null;
     }
 
@@ -182,6 +195,11 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
     try {
       observation = await adapter.observe(prepared, pipeline);
     } catch (error) {
+      // `observe` may have retained the sink before failing a later setup
+      // step. Left open, that producer could still submit valid events and
+      // overwrite the failure we are about to record — while the fallback PTY
+      // runs with no observation at all. Nothing may be accepted from here.
+      pipeline.close();
       // The binding is already published, and it must not be left claiming a
       // healthy integration that does not exist. The Session keeps its Agent
       // identity — an Adapter is installed and compatible, only the bridge
