@@ -21,6 +21,11 @@ import { SessionInteractionModel } from '../src-main/interaction/session-interac
 import { terminalChannels } from '../src-shared/terminal-contract';
 import { interactionChannels } from '../src-shared/interaction-contract';
 import type { StructuredLogEntry } from '../src-main/observability/structured-logger';
+import type {
+  AgentLaunchSeam,
+  AgentRunLaunch,
+  AgentRunStartInput
+} from '../src-main/agent-status/agent-launch-coordinator';
 
 const gateways: PersistenceGateway[] = [];
 
@@ -1132,6 +1137,142 @@ class FailsFirstTerminalTransitionPersistence extends PersistenceGateway {
   }
 }
 
+describe('SessionRuntime Agent launch seam', () => {
+  test('the launch an Adapter returns is the one that starts', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new FakePtyManager();
+    const starts: AgentRunStartInput[] = [];
+    const runtime = createRuntime(
+      persistence,
+      pty,
+      new RunOwnershipRegistry(),
+      {
+        runStarting(input) {
+          starts.push(input);
+          return Promise.resolve({
+            executablePath: 'C:\\agents\\wrapped.exe',
+            args: ['--observe'],
+            cwd: input.launch.cwd,
+            env: { ...input.launch.env, WAY_BRIDGE: '1' }
+          });
+        },
+        runFinished() {}
+      }
+    );
+
+    await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(41)
+    });
+
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toMatchObject({ sessionId, agentType: 'none' });
+    expect(pty.lastStartRequest).toMatchObject({
+      executable: 'C:\\agents\\wrapped.exe',
+      args: ['--observe']
+    });
+    expect(pty.lastStartRequest?.env).toMatchObject({ WAY_BRIDGE: '1' });
+  });
+
+  test('an Adapter that fails never stops the Run', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new FakePtyManager();
+    const runtime = createRuntime(
+      persistence,
+      pty,
+      new RunOwnershipRegistry(),
+      {
+        runStarting() {
+          return Promise.reject(new Error('adapter exploded'));
+        },
+        runFinished() {
+          throw new Error('teardown exploded');
+        }
+      }
+    );
+
+    const started = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(42)
+    });
+
+    // The Run started on the untouched resolved launch.
+    expect(started.runId).toBeTruthy();
+    expect(pty.lastStartRequest?.executable).not.toBe('');
+    expect(
+      runtime.isVerifiedActiveRun({ runId: started.runId, sessionId })
+    ).toBe(true);
+
+    // And a throwing teardown does not break Run shutdown.
+    await expect(runtime.stopSession(sessionId)).resolves.not.toThrow();
+    expect(
+      runtime.isVerifiedActiveRun({ runId: started.runId, sessionId })
+    ).toBe(false);
+  });
+
+  test('the seam is told the Run finished, exactly once', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new FakePtyManager();
+    const finished: string[] = [];
+    const seam: AgentLaunchSeam = {
+      runStarting(): Promise<AgentRunLaunch | null> {
+        return Promise.resolve(null);
+      },
+      runFinished(input) {
+        finished.push(input.runId);
+      }
+    };
+    const runtime = createRuntime(
+      persistence,
+      pty,
+      new RunOwnershipRegistry(),
+      seam
+    );
+
+    const started = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(43)
+    });
+    await runtime.stopSession(sessionId);
+
+    expect(finished).toEqual([started.runId]);
+  });
+
+  test('returning null leaves the resolved launch exactly as it was', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const withoutSeam = new FakePtyManager();
+    await createRuntime(persistence, withoutSeam).startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(44)
+    });
+    const baseline = withoutSeam.lastStartRequest;
+
+    const { persistence: second, sessionId: secondSession } =
+      createPersistence();
+    const withSeam = new FakePtyManager();
+    await createRuntime(second, withSeam, new RunOwnershipRegistry(), {
+      runStarting: () => Promise.resolve(null),
+      runFinished() {}
+    }).startSession({
+      sessionId: secondSession,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(45)
+    });
+
+    expect(withSeam.lastStartRequest?.executable).toBe(baseline?.executable);
+    expect(withSeam.lastStartRequest?.args).toEqual(baseline?.args);
+  });
+});
+
 function createPersistence(): {
   persistence: PersistenceGateway;
   sessionId: string;
@@ -1154,17 +1295,23 @@ function createPersistence(): {
 function createRuntime(
   persistence: PersistenceGateway,
   pty: FakePtyManager,
-  ownership = new RunOwnershipRegistry()
+  ownership = new RunOwnershipRegistry(),
+  agentLaunchSeam?: AgentLaunchSeam
 ): SessionRuntime {
   return new SessionRuntime(
     persistence,
     pty as unknown as PtyManager,
-    ownership
+    ownership,
+    undefined,
+    undefined,
+    agentLaunchSeam
   );
 }
 
 class FakePtyManager {
   readonly stopCalls: Array<{ runId: string; reason: string }> = [];
+  /** What the runtime actually asked to start — the Agent seam's output. */
+  lastStartRequest: StartPtyRequest | undefined;
   stopError: PtyManagerError | undefined;
   exitDuringStart = false;
   #run: PtyRun | undefined;
@@ -1187,6 +1334,7 @@ class FakePtyManager {
     request: StartPtyRequest,
     listeners: StartPtyListeners = {}
   ): PtyRun {
+    this.lastStartRequest = request;
     const run = {
       id: request.id ?? crypto.randomUUID(),
       pid: 4_242,

@@ -1,0 +1,239 @@
+import {
+  agentKindSchema,
+  type AgentKind
+} from '../../src-shared/adapter-contract';
+import { AdapterEventPipeline } from '../adapters/adapter-event-pipeline';
+import type { AdapterRegistry } from '../adapters/adapter-registry';
+import {
+  freezeLaunchInput,
+  type AgentObservation
+} from '../adapters/agent-adapter';
+import {
+  consoleStructuredLogSink,
+  serializeError,
+  type StructuredLogSink
+} from '../observability/structured-logger';
+
+import type { AgentStatusModel } from './agent-status-model';
+
+/** A resolved shell launch, in the runtime's own vocabulary. */
+export interface AgentRunLaunch {
+  readonly executablePath: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly env: Record<string, string>;
+}
+
+export interface AgentRunStartInput {
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly workspaceId: string;
+  readonly workspaceRoot: string;
+  /** The Session's persisted Agent type; not every value is observable. */
+  readonly agentType: string | null;
+  readonly launch: AgentRunLaunch;
+}
+
+export interface AgentRunFinishedInput {
+  readonly sessionId: string;
+  readonly runId: string;
+}
+
+/**
+ * The one notification point `SessionRuntime` gains. It is deliberately
+ * stated in the runtime's vocabulary — a launch, a Run, a Session — so the
+ * runtime never learns what an Adapter is.
+ *
+ * Neither method may throw or reject: an Adapter failure must never stop a
+ * Run. The runtime guards them anyway, because that invariant is too
+ * important to rest on an implementation keeping its word.
+ */
+export interface AgentLaunchSeam {
+  /**
+   * Offered every Run before its PTY starts. Returns a replacement launch, or
+   * `null` to leave the resolved launch exactly as it was.
+   */
+  runStarting(input: AgentRunStartInput): Promise<AgentRunLaunch | null>;
+  /** The Run's PTY exited or was stopped. Disposes any observation. */
+  runFinished(input: AgentRunFinishedInput): void;
+}
+
+interface ActiveObservation {
+  readonly sessionId: string;
+  readonly pipeline: AdapterEventPipeline;
+  readonly observation: AgentObservation;
+}
+
+/**
+ * Wires Registry → pipeline → model behind the runtime's seam. This is the
+ * only place the three meet, and it is what makes the WP6 infrastructure real
+ * without giving `SessionRuntime` any Adapter knowledge.
+ *
+ * With no Adapter registered for a Session's Agent type, `runStarting`
+ * returns `null` and the Run proceeds exactly as it does today.
+ */
+export class AgentLaunchCoordinator implements AgentLaunchSeam {
+  readonly #registry: AdapterRegistry;
+  readonly #model: AgentStatusModel;
+  readonly #logSink: StructuredLogSink;
+  readonly #active = new Map<string, ActiveObservation>();
+
+  constructor(
+    registry: AdapterRegistry,
+    model: AgentStatusModel,
+    logSink: StructuredLogSink = consoleStructuredLogSink
+  ) {
+    this.#registry = registry;
+    this.#model = model;
+    this.#logSink = logSink;
+  }
+
+  async runStarting(
+    input: AgentRunStartInput
+  ): Promise<AgentRunLaunch | null> {
+    const agentKind = this.#observableKind(input.agentType);
+    const adapter =
+      agentKind === null ? undefined : this.#registry.get(agentKind);
+    if (agentKind === null || adapter === undefined) {
+      // Unobserved — every Run in WP6 production. The Session still gets a
+      // Snapshot so the read model knows this Run carries no Agent facts.
+      this.#model.runStarted({
+        sessionId: input.sessionId,
+        workspaceId: input.workspaceId,
+        runId: input.runId,
+        observation: null
+      });
+      return null;
+    }
+
+    const probe = await this.#registry.probe(agentKind);
+    if (!probe.ok) {
+      // A probe failure is an integration fact, not a launch failure: the Run
+      // starts unchanged and the Session reads unobserved.
+      this.#model.runStarted({
+        sessionId: input.sessionId,
+        workspaceId: input.workspaceId,
+        runId: input.runId,
+        observation: null
+      });
+      return null;
+    }
+
+    const prepared = await adapter.prepareLaunch(
+      freezeLaunchInput({
+        sessionId: input.sessionId,
+        runId: input.runId,
+        workspaceId: input.workspaceId,
+        workspaceRoot: input.workspaceRoot,
+        command: input.launch.executablePath,
+        args: input.launch.args,
+        env: input.launch.env,
+        cwd: input.launch.cwd
+      })
+    );
+
+    this.#model.runStarted({
+      sessionId: input.sessionId,
+      workspaceId: input.workspaceId,
+      runId: input.runId,
+      observation: {
+        agentKind,
+        capabilities: probe.capabilities,
+        adapterVersion: probe.adapterVersion,
+        contractVersion: probe.contractVersion
+      }
+    });
+
+    const pipeline = new AdapterEventPipeline({
+      runId: input.runId,
+      sessionId: input.sessionId,
+      agentKind,
+      authToken: prepared.bridge.authToken,
+      contractVersion: probe.contractVersion,
+      adapterVersion: probe.adapterVersion,
+      capabilities: probe.capabilities,
+      consumer: this.#model,
+      logSink: this.#logSink
+    });
+    const observation = await adapter.observe(prepared, pipeline);
+    this.#active.set(input.runId, {
+      sessionId: input.sessionId,
+      pipeline,
+      observation
+    });
+
+    this.#log('info', 'agent.bridge.opened', input.runId, {
+      sessionId: input.sessionId,
+      agentKind,
+      adapterVersion: probe.adapterVersion,
+      contractVersion: probe.contractVersion
+    });
+
+    return {
+      executablePath: prepared.command,
+      args: prepared.args,
+      cwd: prepared.cwd,
+      env: { ...prepared.env }
+    };
+  }
+
+  /**
+   * Disposal is idempotent and bounded: the entry is removed before anything
+   * async runs, so a second notification for the same Run finds nothing to
+   * dispose. Clean teardown closes the pipeline without degrading — the
+   * model's own `runEnded` owns what an exited Run's axes read.
+   */
+  runFinished(input: AgentRunFinishedInput): void {
+    this.#model.runEnded({
+      sessionId: input.sessionId,
+      runId: input.runId
+    });
+
+    const active = this.#active.get(input.runId);
+    if (active === undefined) {
+      return;
+    }
+    this.#active.delete(input.runId);
+    active.pipeline.close();
+
+    void active.observation.dispose().catch((error: unknown) => {
+      // A failed teardown is reported, never rethrown: the Run is already
+      // gone and an Adapter cannot be allowed to break Run shutdown.
+      this.#log('warn', 'agent.bridge.failed', input.runId, {
+        sessionId: input.sessionId,
+        reason: 'dispose_failed'
+      }, error);
+    });
+  }
+
+  /**
+   * The Adapter-addressable kinds are a subset of the persisted `AgentType`:
+   * `generic` and `none` Sessions are launchable but never observable.
+   */
+  #observableKind(agentType: string | null): AgentKind | null {
+    if (agentType === null) {
+      return null;
+    }
+    const parsed = agentKindSchema.safeParse(agentType);
+    return parsed.success ? parsed.data : null;
+  }
+
+  #log(
+    level: 'info' | 'warn',
+    event: string,
+    runId: string,
+    context: Record<string, string | number | boolean | null>,
+    error?: unknown
+  ): void {
+    this.#logSink.write({
+      timestamp: new Date().toISOString(),
+      level,
+      component: 'agent-launch-coordinator',
+      event,
+      runId,
+      durationMs: undefined,
+      context,
+      error: error === undefined ? undefined : serializeError(error)
+    });
+  }
+}
