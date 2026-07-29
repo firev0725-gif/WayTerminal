@@ -11,6 +11,7 @@ import type {
   StructuredLogEntry,
   StructuredLogSink
 } from '../observability/structured-logger';
+import { serializeError } from '../observability/structured-logger';
 
 import type { AdapterEventSink } from './agent-adapter';
 
@@ -242,6 +243,7 @@ export class AdapterEventPipeline implements AdapterEventSink {
   #agentSessionId: string | null = null;
   #lastAcceptedEventId: string | null = null;
   #closed = false;
+  #terminalEventRecorded = false;
 
   #accepted = 0;
   #rejected = 0;
@@ -488,17 +490,7 @@ export class AdapterEventPipeline implements AdapterEventSink {
     if (this.#closed) {
       return;
     }
-    this.#closed = true;
-    this.#log('warn', 'agent.bridge.failed', {
-      agentKind: this.#agentKind,
-      adapterVersion: this.#adapterVersion,
-      runId: this.#runId,
-      sessionId: this.#sessionId,
-      agentSessionId: this.#agentSessionId,
-      reason,
-      lastAcceptedEventId: this.#lastAcceptedEventId
-    });
-    this.#releaseStreamState();
+    this.#recordTerminalFailure(reason);
     this.#degrade(reason, detail);
   }
 
@@ -523,15 +515,33 @@ export class AdapterEventPipeline implements AdapterEventSink {
   }
 
   /**
-   * Clean teardown: the pipeline stops accepting without degrading, because
-   * the Run's own lifecycle reconciliation (`run_ended`) owns what an ended
-   * Run's axes read. Idempotent.
+   * Stops accepting synchronously without claiming a teardown outcome.
+   *
+   * Disposal may settle later, but events must be refused from the instant
+   * Run teardown begins. Keeping that intake transition separate from
+   * `close()` lets the coordinator emit `agent.bridge.closed` only after
+   * disposal succeeds; a disposal failure can therefore be the bridge's one
+   * terminal record instead of contradicting an earlier clean-close record.
    */
-  close(): void {
+  stopAccepting(): void {
     if (this.#closed) {
       return;
     }
     this.#closed = true;
+    this.#releaseStreamState();
+  }
+
+  /**
+   * Clean teardown: stop accepting and record success without degrading,
+   * because the Run's own lifecycle reconciliation (`run_ended`) owns what
+   * an ended Run's axes read. Idempotent, including after `stopAccepting()`.
+   */
+  close(): void {
+    if (this.#terminalEventRecorded) {
+      return;
+    }
+    this.stopAccepting();
+    this.#terminalEventRecorded = true;
     this.#log('info', 'agent.bridge.closed', {
       agentKind: this.#agentKind,
       adapterVersion: this.#adapterVersion,
@@ -540,7 +550,48 @@ export class AdapterEventPipeline implements AdapterEventSink {
       agentSessionId: this.#agentSessionId,
       lastAcceptedEventId: this.#lastAcceptedEventId
     });
-    this.#releaseStreamState();
+  }
+
+  /**
+   * Failed bridge establishment or disposal. The coordinator knows which
+   * lifecycle operation failed, while the pipeline owns the terminal
+   * transition and its full bridge identity. Exactly one of `close()` and
+   * `closeWithFailure()` can produce a terminal record.
+   */
+  closeWithFailure(
+    reason: 'observe_failed' | 'dispose_failed',
+    error: unknown
+  ): void {
+    this.#recordTerminalFailure(reason, error);
+  }
+
+  #recordTerminalFailure(
+    reason:
+      | AdapterDegradationReason
+      | 'observe_failed'
+      | 'dispose_failed',
+    error?: unknown
+  ): boolean {
+    if (this.#terminalEventRecorded) {
+      return false;
+    }
+    this.stopAccepting();
+    this.#terminalEventRecorded = true;
+    this.#log(
+      'warn',
+      'agent.bridge.failed',
+      {
+        agentKind: this.#agentKind,
+        adapterVersion: this.#adapterVersion,
+        runId: this.#runId,
+        sessionId: this.#sessionId,
+        agentSessionId: this.#agentSessionId,
+        reason,
+        lastAcceptedEventId: this.#lastAcceptedEventId
+      },
+      error
+    );
+    return true;
   }
 
   /**
@@ -680,7 +731,8 @@ export class AdapterEventPipeline implements AdapterEventSink {
   #log(
     level: StructuredLogEntry['level'],
     event: string,
-    context: StructuredLogEntry['context']
+    context: StructuredLogEntry['context'],
+    error?: unknown
   ): void {
     this.#logSink.write({
       timestamp: new Date().toISOString(),
@@ -690,7 +742,7 @@ export class AdapterEventPipeline implements AdapterEventSink {
       runId: this.#runId,
       durationMs: undefined,
       context,
-      error: undefined
+      error: error === undefined ? undefined : serializeError(error)
     });
   }
 }

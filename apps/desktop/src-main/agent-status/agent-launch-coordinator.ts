@@ -230,7 +230,7 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
       // step. Left open, that producer could still submit valid events and
       // overwrite the failure we are about to record — while the fallback PTY
       // runs with no observation at all. Nothing may be accepted from here.
-      pipeline.close();
+      pipeline.stopAccepting();
       // The binding is already published, and it must not be left claiming a
       // healthy integration that does not exist. The Session keeps its Agent
       // identity — an Adapter is installed and compatible, only the bridge
@@ -243,12 +243,7 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
         detail: 'the Agent Observation Bridge could not be opened',
         axes: ['activity', 'attention']
       });
-      this.#log('warn', 'agent.bridge.failed', input.runId, {
-        sessionId: input.sessionId,
-        agentKind,
-        adapterVersion: probe.adapterVersion,
-        reason: 'observe_failed'
-      }, error);
+      pipeline.closeWithFailure('observe_failed', error);
       // The prepared launch points at a bridge that is not listening, so the
       // Run starts on the untouched original launch instead.
       return null;
@@ -313,8 +308,9 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
   /**
    * Disposal is idempotent and bounded: the entry is removed before anything
    * async runs, so a second notification for the same Run finds nothing to
-   * dispose. Clean teardown closes the pipeline without degrading — the
-   * model's own `runEnded` owns what an exited Run's axes read.
+   * dispose. Event intake stops synchronously, while the terminal bridge log
+   * waits for the disposal outcome. The model's own `runEnded` owns what an
+   * exited Run's axes read.
    */
   runFinished(input: AgentRunFinishedInput): void {
     // Observably idempotent. The runtime finishes the seam from both the exit
@@ -338,30 +334,25 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
       return;
     }
     this.#active.delete(input.runId);
-    active.pipeline.close();
+    active.pipeline.stopAccepting();
 
     // `dispose()` is declared async, but an Adapter may still throw
     // synchronously before it ever returns a Promise — in which case
-    // `.catch()` is never attached and this seam's non-throwing contract
-    // breaks. Both shapes land in the same report.
+    // `.then()` is never attached and this seam's non-throwing contract
+    // breaks. A successful disposal is the only path allowed to record a
+    // clean close; both failure shapes land in the same failure report.
     try {
-      void active.observation.dispose().catch((error: unknown) => {
-        this.#reportDisposeFailure(input, error);
-      });
+      void active.observation.dispose().then(
+        () => {
+          active.pipeline.close();
+        },
+        (error: unknown) => {
+          active.pipeline.closeWithFailure('dispose_failed', error);
+        }
+      );
     } catch (error) {
-      this.#reportDisposeFailure(input, error);
+      active.pipeline.closeWithFailure('dispose_failed', error);
     }
-  }
-
-  /**
-   * A failed teardown is reported, never rethrown: the Run is already gone
-   * and an Adapter cannot be allowed to break Run shutdown.
-   */
-  #reportDisposeFailure(input: AgentRunFinishedInput, error: unknown): void {
-    this.#log('warn', 'agent.bridge.failed', input.runId, {
-      sessionId: input.sessionId,
-      reason: 'dispose_failed'
-    }, error);
   }
 
   #log(
