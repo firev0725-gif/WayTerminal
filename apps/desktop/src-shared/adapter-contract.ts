@@ -135,6 +135,35 @@ export const adapterAgentEventSchema = z
 export type AdapterAgentEvent = z.infer<typeof adapterAgentEventSchema>;
 
 /**
+ * What a bridge actually hands to `AdapterEventSink.submit`. The per-Run
+ * authentication token rides outside the event envelope because the pipeline
+ * authenticates before it validates: an unauthenticated caller must never
+ * reach the schema stage, and the envelope itself stays a pure statement of
+ * agent facts with no credential in it.
+ *
+ * `event` is deliberately unknown here — `adapterAgentEventSchema` is applied
+ * by the pipeline's validate stage, so a malformed event is a typed
+ * `schema_invalid` rejection rather than a malformed submission.
+ */
+export const adapterBridgeSubmissionSchema = z
+  .object({
+    authToken: z.string().min(1),
+    event: z.unknown()
+  })
+  .strict();
+
+export type AdapterBridgeSubmission = z.infer<
+  typeof adapterBridgeSubmissionSchema
+>;
+
+/**
+ * The first `sequence` every Agent Session stream must carry. Streams start
+ * at zero and advance by exactly one, which is what makes a gap detectable
+ * from the very first event instead of only after an arbitrary baseline.
+ */
+export const ADAPTER_EVENT_INITIAL_SEQUENCE = 0;
+
+/**
  * The Main-owned Agent Status read model, revisioned like the WP5
  * interaction model. Three orthogonal axes — Agent Activity, Agent
  * Attention, Integration Health — plus the provenance needed to trace every
