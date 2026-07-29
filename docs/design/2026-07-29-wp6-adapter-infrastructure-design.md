@@ -356,7 +356,13 @@ Snapshot that keeps the requested `agentKind`, has null capabilities, reads
 both axes `unknown`, and carries the typed reason at `unavailable` health. A
 Run that asked for an Agent and did not get one must never be indistinguishable
 from a plain shell that never asked — which of the failures occurred is exactly
-what a user needs to diagnose it. These reasons are degradations, not events:
+what a user needs to diagnose it. **Only a `null` hint means unobserved**; a
+hint naming a kind nothing is registered for is an establishment failure
+(`not_installed`) like any other. When `observe` rejects the pipeline is
+closed before the failure is recorded, because `observe` may have retained the
+sink before failing a later step, and a retained producer could otherwise
+submit valid events that overwrite the failure while the fallback PTY runs
+with no observation at all. These reasons are degradations, not events:
 the wire health union excludes all of them, since a live bridge proves by
 existing that the Adapter was installed, version-detected, and launched.
 
