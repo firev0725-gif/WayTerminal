@@ -500,6 +500,7 @@ async function openWorkspaceInUi(client, workspaceId) {
 
 async function selectReadableSessionInUi(client, sessionId) {
   await client.send('Page.bringToFront');
+  startElectronFocusLease(electron);
   const snapshot = await bootstrap(client);
   const sessions = snapshot.activeWorkspace?.sessions ?? [];
   const index = sessions.findIndex(
@@ -529,6 +530,14 @@ async function selectReadableSessionInUi(client, sessionId) {
   `);
   await waitFor(
     async () => {
+      if (
+        focusLease.exitCode !== null ||
+        focusLease.signalCode !== null
+      ) {
+        throw new Error(
+          `Focus lease exited before activating Electron PID ${electron.child.pid}`
+        );
+      }
       const current = await bootstrap(client);
       const activeInMain =
         current.activeWorkspace?.layout?.activeSessionId ===
