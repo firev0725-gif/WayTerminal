@@ -369,8 +369,9 @@ pnpm build
 
 - **WP6-01 共享 Adapter 契约（PR #9，已合入 `main`）**：`AgentKind`（持久化 `AgentType` 的一等子集）、能力声明、类型化 probe/降级原因、严格 `AdapterAgentEvent` 信封（只承载事实，不健康 health 事件必须带类型化 reason 与 detail；wire reason 排除 `run_ended`）、revisioned `AgentStatusSnapshot`、`agentStatus:snapshot`/`agentStatus:updated` 通道、`SessionStartRequest` 可选 agent hint。
 - **WP6-02 Registry 与参考 Adapter（PR #10，已合入 `main`）**：Main 持有的 `AdapterRegistry`（重复 kind 抛错、`probe` 将每种结果映射为类型化 reason、失败探测保留已检测版本）、`AgentAdapter` 生命周期契约与运行时冻结的 launch input、仅测试的参考 Adapter（不进入生产组装）。
-- **WP6-03 事件流水线（PR #11，审核中）**：每个被观测 Run 一条 `AdapterEventPipeline`，事件进入状态的唯一路径；六阶段有序校验，每次拒绝都以类型化 reason 记入 `agent.event.rejected`，且不跨 bridge 抛异常。契约要点：per-Run token 位于提交包装层而非事件信封内；序列自 0 起步进 1，使 gap 从首个事件即可检测；拒绝只记录丢失、不卡死流（位置前进过本流出现过的任何序号且永不回退）；重复事件不降级。五个契约用例（断连、缺失、乱序、重复、版本不兼容）通过参考 Adapter 的 bridge 脚本化驱动。
-- **WP6-04–WP6-07 待交付。**
+- **WP6-03 事件流水线（PR #11，已合入 `main`）**：每个被观测 Run 一条 `AdapterEventPipeline`，事件进入状态的唯一路径；六阶段有序校验，每次拒绝都以类型化 reason 记入 `agent.event.rejected`，且不跨 bridge 抛异常。契约要点：per-Run token 位于提交包装层而非事件信封内；序列自 0 起步进 1，使 gap 从首个事件即可检测；拒绝只记录丢失、不卡死流（位置前进过本流出现过的任何序号且永不回退）；重复事件不降级。五个契约用例（断连、缺失、乱序、重复、版本不兼容）通过参考 Adapter 的 bridge 脚本化驱动。
+- **WP6-04 状态模型（PR #13，审核中）**：Main 持有的 `AgentStatusModel`，实现 `AdapterEventConsumer`，由流水线直接喂入，轴上不存在第二条写入路径。组合策略：能力门控在**组合时**施加而非存储时，已记录的值不会被后来的能力变更复活；两个 attention 能力都未声明时 `none` 无轴可描述，组合为 `unknown`；未观测形态为 kind/capabilities/source 全 null、两轴 `unknown`、health `healthy`（health 表达"链路正常"而非"存在链路"）；`bridge_disconnected`/`contract_version_mismatch` → `unavailable`，`authentication_failed`/`event_stream_violation` → `degraded`；`run_ended` 只动轴不动 health，且**不覆盖**链路故障自身的诊断；Run 退出只清**待定**轴（`turn_finished`/`none` 由真实事件落定）。revision 按 Session 跨 Run 单调；Snapshot 及嵌套状态冻结、capabilities 复制而非接管，任何状态变化都必须经过 revision 递增、日志与推送。同时关闭 WP6-03 延期的 #12。
+- **WP6-05–WP6-07 待交付。**
 
 范围：
 
