@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
+import { createAgentStatusApi } from './agent-status-api';
 import { createInteractionApi } from './interaction-api';
 import { createPromptApi } from './prompt-api';
 import {
@@ -28,6 +29,9 @@ contextBridge.exposeInMainWorld(
   'wayterminal',
   Object.freeze({
     terminal: Object.freeze(createTerminalApi(ipcRendererBoundary)),
+    agentStatus: Object.freeze(
+      createAgentStatusApi(ipcRendererBoundary)
+    ),
     interaction: Object.freeze(
       createInteractionApi(ipcRendererBoundary)
     ),

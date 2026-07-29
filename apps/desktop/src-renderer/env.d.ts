@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 
+import type { AgentStatusApi } from '../src-shared/adapter-contract';
 import type { LayoutApi } from '../src-shared/layout-contract';
 import type {
   InteractionApi,
@@ -16,6 +17,7 @@ declare global {
   interface Window {
     readonly wayterminal: {
       readonly terminal: TerminalApi;
+      readonly agentStatus: AgentStatusApi;
       readonly interaction: InteractionApi;
       readonly prompt: PromptApi;
       readonly workspace: InteractionWorkspaceApi;

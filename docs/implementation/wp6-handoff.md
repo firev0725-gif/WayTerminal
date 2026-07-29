@@ -1,7 +1,7 @@
 # Handoff: WayTerminal — WP6 Adapter Infrastructure, in implementation
 
 Date: 2026-07-29
-Repo: `D:\Work\WayTerminal`
+Repo: `C:\Users\11918\Code\Private\WayTerminal`
 Written for a fresh session. Read `AGENTS.md` first — its engineering rules
 and Sources of Truth are binding, not advisory.
 
@@ -11,13 +11,11 @@ and Sources of Truth are binding, not advisory.
 
 | | |
 |---|---|
-| `main` | `3ff75c2`, synced with `origin/main` |
-| Working branch | `feat/wp6-adapter-infrastructure`, local only, **1 commit, not pushed** |
+| `main` | `b726e63`, synced with `origin/main`; WP6-01 … WP6-05 merged |
+| Working branch | `feat/wp6-06-agent-status-store`, based on `b726e63` |
 | Working tree | clean |
 
-```
-78b7a2a docs: design wp6 adapter infrastructure
-```
+WP6-06 gate: 384/384 tests, lint, typecheck, production build.
 
 ## How we got here (compressed history of the previous session)
 
@@ -75,14 +73,16 @@ and Sources of Truth are binding, not advisory.
   in dependency order; on completing each, push and open a PR immediately —
   PRs carry automatic review. This is the per-task push/PR authorization
   for the WP6 tickets only.
-- **Progress (2026-07-29)**: WP6-01 contracts (PR #9) and WP6-02
-  AdapterRegistry + reference Adapter (PR #10) are **merged to `main`**;
-  issues #2 and #3 closed. Both carried automated-review fixes: the health
-  payload is discriminated (unhealthy events require a typed reason +
-  detail), the wire reason union excludes `run_ended`, the plan's capability
-  contract was synchronized, and failed probes keep the detected version in
-  their trace. WP6-03 AdapterEventPipeline is in flight on
-  `feat/wp6-03-adapter-event-pipeline`.
+- **Progress (2026-07-29)**: WP6-01 contracts (PR #9), WP6-02 Registry +
+  reference Adapter (PR #10), WP6-03 AdapterEventPipeline (PR #11), WP6-04
+  AgentStatusModel (PR #13), and WP6-05 Run-lifecycle seam + Main composition
+  (PR #15) are **merged to `main`**. WP6-06 is implemented on
+  `feat/wp6-06-agent-status-store`: Main/Preload validate both directions of
+  the AgentStatus IPC boundary, a successful snapshot subscribes the
+  Renderer to revisioned pushes, and a policy-free Pinia store hydrates the
+  Active Workspace only after WP5 ownership reconciliation. No UI chrome or
+  persistence was added. WP6-07 remains pending and is blocked by #14 and
+  #16.
 - **WP6-03 decisions worth carrying forward** (all recorded in the design
   doc): the per-Run token rides on a submission wrapper
   (`adapterBridgeSubmissionSchema`), never inside the event envelope;

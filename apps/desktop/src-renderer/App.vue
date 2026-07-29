@@ -52,6 +52,7 @@ import { PaneRepaintController } from './composables/pane-repaint';
 import { PromptComposerController } from './composables/prompt-composer-controller';
 import { SessionPaneRegistry } from './composables/session-pane-registry';
 import { SessionTerminalIo } from './composables/session-terminal-io';
+import { useAgentStatusStore } from './stores/agent-status-store';
 import { useSessionInteractionStore } from './stores/session-interaction-store';
 import type { InteractionWorkspaceCatalogSnapshot } from '../src-shared/interaction-contract';
 import type { PromptHistoryEntry } from '../src-shared/prompt-contract';
@@ -260,6 +261,7 @@ const promptComposerInput = ref<HTMLTextAreaElement | null>(null);
 /** Bumps when any pane lifecycle changes so computed status stays fresh. */
 const paneTick = ref(0);
 const paneRegistry = new SessionPaneRegistry();
+const agentStatusStore = useAgentStatusStore();
 const interactionStore = useSessionInteractionStore();
 const promptController = new PromptComposerController(
   window.wayterminal.prompt
@@ -300,6 +302,7 @@ const {
 
 let unsubscribeData: (() => void) | null = null;
 let unsubscribeExit: (() => void) | null = null;
+let unsubscribeAgentStatus: (() => void) | null = null;
 let unsubscribeInteraction: (() => void) | null = null;
 let unsubscribeInteractionFailure: (() => void) | null = null;
 let readabilityGeneration = 0;
@@ -588,6 +591,10 @@ onMounted(async () => {
     'visibilitychange',
     onRendererVisibilityChange
   );
+  unsubscribeAgentStatus =
+    window.wayterminal.agentStatus.onUpdated((update) => {
+      agentStatusStore.apply(update);
+    });
   unsubscribeInteraction =
     window.wayterminal.interaction.onChanged((update) => {
       interactionStore.apply(update);
@@ -658,6 +665,7 @@ onBeforeUnmount(() => {
   resizeObserver?.disconnect();
   unsubscribeData?.();
   unsubscribeExit?.();
+  unsubscribeAgentStatus?.();
   unsubscribeInteraction?.();
   unsubscribeInteractionFailure?.();
   window.removeEventListener('focus', onRendererFocus);
@@ -909,6 +917,7 @@ async function bootstrapWorkspace(): Promise<boolean> {
       return false;
     }
     applyCatalogSnapshot(result.value);
+    await hydrateAgentStatus(result.value);
     bootstrapReady.value = true;
     bumpPanes();
     return true;
@@ -921,6 +930,35 @@ async function bootstrapWorkspace(): Promise<boolean> {
       }`
     };
     return false;
+  }
+}
+
+async function hydrateAgentStatus(
+  snapshot: InteractionWorkspaceCatalogSnapshot
+): Promise<void> {
+  try {
+    const active = snapshot.activeWorkspace;
+    if (active === null) {
+      agentStatusStore.hydrate({ snapshots: [] });
+      return;
+    }
+    const result =
+      await window.wayterminal.agentStatus.snapshot({
+        workspaceId: active.workspace.id
+      });
+    if (!result.ok) {
+      throw new Error(
+        `${result.error.code}: ${result.error.message}`
+      );
+    }
+    agentStatusStore.hydrate(result.value);
+  } catch (cause) {
+    globalError.value = {
+      code: 'INTERNAL_ERROR',
+      message: `Failed to hydrate Agent Status: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    };
   }
 }
 
@@ -1123,6 +1161,7 @@ async function openWorkspace(workspaceId: string): Promise<void> {
     // Drop any late confirm/rollback from the previous Workspace batch.
     ratioPersistence.invalidatePendingAuthoritativeUpdates();
     applyCatalogSnapshot(result.value);
+    await hydrateAgentStatus(result.value);
     bumpPanes();
     await nextTick();
     fitAndResize();
@@ -1187,6 +1226,7 @@ async function confirmCreateWorkspace(): Promise<void> {
     createWorkspaceOpen.value = false;
     ratioPersistence.invalidatePendingAuthoritativeUpdates();
     applyCatalogSnapshot(result.value);
+    await hydrateAgentStatus(result.value);
     bootstrapReady.value = true;
     bumpPanes();
     await nextTick();
@@ -1228,6 +1268,7 @@ async function confirmRenameWorkspace(): Promise<void> {
     }
     renameWorkspaceOpen.value = false;
     applyCatalogSnapshot(result.value);
+    await hydrateAgentStatus(result.value);
     await confirmSelectedPaneReadable();
   } catch (cause) {
     globalError.value = {
