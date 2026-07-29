@@ -82,7 +82,12 @@ WP6-06 gate: 384/384 tests, lint, typecheck, production build.
   snapshot subscribes the Renderer to revisioned pushes, and a policy-free
   Pinia store hydrates the Active Workspace only after WP5 ownership
   reconciliation. No UI chrome or persistence was added. WP6-07 remains
-  pending and is blocked by #14 and #16.
+  pending and is blocked by #14, #16, and #18. #18 is the P2 from PR #17:
+  Main currently records only the subscriber sender, so a status change from
+  the previously active Workspace can enter the newly hydrated Workspace
+  store after a switch. It is a native blocker of #8; the preferred follow-up
+  keeps routing internal to Main by carrying `workspaceId` alongside model
+  change notifications rather than expanding the shared wire Snapshot.
 - **WP6-03 decisions worth carrying forward** (all recorded in the design
   doc): the per-Run token rides on a submission wrapper
   (`adapterBridgeSubmissionSchema`), never inside the event envelope;
