@@ -498,6 +498,44 @@ describe('AgentStatusModel revisions and observability', () => {
     ]);
   });
 
+  test('a consumer cannot change composed status behind the model', () => {
+    const { model, pushed } = harness();
+    model.applyEvent(
+      event({ payload: { type: 'activity', activity: 'working' } })
+    );
+
+    const snapshot = current(model);
+    // Nested state is model-owned: a status change is only real if it bumped
+    // the revision, logged, and pushed.
+    expect(() => {
+      (snapshot.capabilities as AdapterCapabilities).activity = false;
+    }).toThrow(TypeError);
+    expect(() => {
+      (snapshot as { revision: number }).revision = 99;
+    }).toThrow(TypeError);
+
+    expect(current(model)).toMatchObject({
+      activity: 'working',
+      capabilities: FULL_CAPABILITIES,
+      revision: 1
+    });
+    expect(pushed).toHaveLength(2);
+  });
+
+  test('the model does not adopt the caller’s capabilities object', () => {
+    const capabilities: AdapterCapabilities = {
+      activity: true,
+      attention: { approval: true, input: true }
+    };
+    const { model } = harness(observation({ capabilities }));
+
+    // The caller keeps its own object; editing it must not reach the model.
+    capabilities.activity = false;
+    capabilities.attention.approval = false;
+
+    expect(current(model).capabilities).toEqual(FULL_CAPABILITIES);
+  });
+
   test('list scopes Snapshots to one Workspace', () => {
     const { model } = harness();
     model.runStarted({

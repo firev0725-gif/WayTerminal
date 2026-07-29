@@ -323,6 +323,14 @@ Rules enforced inside the model (not by callers):
 - An event or degradation for a Run the model does not track is logged
   (`agent.status.ignored`), not silently dropped: it means Run-lifecycle
   wiring and the pipeline disagree about which Runs are observed.
+- Snapshots are frozen, nested state included, and the Adapter's declared
+  capabilities are copied rather than adopted. A status change is only real if
+  it went through the model, bumped the revision, logged, and pushed; a
+  consumer editing `snapshot.capabilities.activity` would change what later
+  Snapshots compose to at the same revision, with no push and no log — exactly
+  the untraceable mutation the revision counter exists to rule out. Freezing
+  happens where state is stored, not on each read, because the model only ever
+  replaces these objects and never edits them.
 
 ### Run-lifecycle seam
 
