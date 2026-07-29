@@ -519,20 +519,28 @@ export class SessionRuntime {
         'Session start'
       );
       rollingBack = true;
-      // The start path can fail after the Agent seam opened an observation —
-      // a throwing `ptyManager.start` never reaches `onExit`, which would
-      // otherwise leave the bridge, its pipeline, and the model's Run alive
-      // for the lifetime of the process. `runFinished` is idempotent, so
-      // calling it here is safe even when an exit callback did run.
-      this.#notifyAgentLayerRunFinished(session.id, run.id);
+      const ptyStillRunning =
+        pty !== undefined && this.ptyManager.hasActiveRun(pty.id);
+      if (!ptyStillRunning) {
+        // No process survives, so the observation can be torn down now. This
+        // is the path a throwing `ptyManager.start` takes: it never reaches
+        // `onExit`, which would otherwise leave the bridge, its pipeline, and
+        // the model's Run alive for the lifetime of the process.
+        this.#notifyAgentLayerRunFinished(session.id, run.id);
+      }
 
-      if (
-        pty !== undefined &&
-        this.ptyManager.hasActiveRun(pty.id)
-      ) {
+      if (ptyStillRunning && pty !== undefined) {
         try {
           await this.ptyManager.stop(pty.id, 'start-rollback');
+          // Rollback terminated the process, so any observation of it can go.
+          // `runFinished` is idempotent, so an exit callback that already
+          // fired makes this a no-op.
+          this.#notifyAgentLayerRunFinished(session.id, run.id);
         } catch (rollbackCause) {
+          // The PTY is still alive. Tearing the observation down here would
+          // detach a surviving Agent process from its own per-Run bridge
+          // permanently, so it stays attached and the rollback failure is
+          // surfaced instead.
           const rollbackError = new SessionRuntimeError(
             'INTERNAL_ERROR',
             `Session ${session.id} failed to start and PTY run ${pty.id} could not be rolled back`,

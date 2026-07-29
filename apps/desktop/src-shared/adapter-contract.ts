@@ -44,8 +44,17 @@ export type AdapterProbeFailureReason = z.infer<
  * Typed reasons Integration Health can degrade. `run_ended` is the absence
  * of fact (the Run exited; nothing is known), never a fabricated
  * `turn_finished`.
+ *
+ * The first three are failures to ever establish an integration, and they
+ * are degradations rather than "unobserved": a Session whose Run explicitly
+ * asked for an Agent, and did not get one, must not be indistinguishable
+ * from a plain shell that never asked. Which of them occurred is exactly
+ * what a user needs to diagnose why observation is unavailable.
  */
 export const adapterDegradationReasonSchema = z.enum([
+  'not_installed',
+  'version_detection_failed',
+  'adapter_launch_failed',
   'run_ended',
   'bridge_disconnected',
   'authentication_failed',
@@ -59,12 +68,18 @@ export type AdapterDegradationReason = z.infer<
 
 /**
  * Reasons a bridge may report for `degraded`/`unavailable` health events.
- * `run_ended` is excluded: it is a Main-owned Run-lifecycle reconciliation
- * fact, never an Adapter-reported event — a bridge submitting it would
- * falsely claim an active Run ended.
+ * Everything a live bridge cannot truthfully claim is excluded: `run_ended`
+ * is a Main-owned Run-lifecycle fact, and the three establishment failures
+ * are impossible to report from a bridge that, by existing, proves the
+ * Adapter was installed, version-detected, and launched.
  */
 export const adapterHealthEventReasonSchema =
-  adapterDegradationReasonSchema.exclude(['run_ended']);
+  adapterDegradationReasonSchema.exclude([
+    'run_ended',
+    'not_installed',
+    'version_detection_failed',
+    'adapter_launch_failed'
+  ]);
 
 export type AdapterHealthEventReason = z.infer<
   typeof adapterHealthEventReasonSchema

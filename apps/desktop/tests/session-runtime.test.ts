@@ -1281,6 +1281,57 @@ describe('SessionRuntime Agent launch seam', () => {
     expect(finished).toHaveLength(1);
   });
 
+  test('a surviving PTY keeps its observation when rollback fails', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new FakePtyManager();
+    pty.stopError = new PtyManagerError(
+      'PROCESS_TREE_KILL_FAILED',
+      'the process tree survived the stop'
+    );
+    const finished: string[] = [];
+    // Fail a post-spawn start step, so rollback is attempted — and also fails.
+    const failingPersistence = new Proxy(persistence, {
+      get(target, property, receiver): unknown {
+        if (property === 'markRunRunning') {
+          return () => {
+            throw new PersistenceError(
+              'INTERNAL_ERROR',
+              'markRunRunning refused'
+            );
+          };
+        }
+        const value: unknown = Reflect.get(target, property, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+    });
+    const runtime = new SessionRuntime(
+      failingPersistence,
+      pty as unknown as PtyManager,
+      new RunOwnershipRegistry(),
+      undefined,
+      undefined,
+      {
+        runStarting: () => Promise.resolve(null),
+        runFinished(input) {
+          finished.push(input.runId);
+        }
+      }
+    );
+
+    await expect(
+      runtime.startSession({
+        sessionId,
+        cols: 80,
+        rows: 24,
+        sender: new FakeWebContents(48)
+      })
+    ).rejects.toBeInstanceOf(SessionRuntimeError);
+
+    // The process is still alive; tearing its observation down would detach a
+    // surviving Agent from its own per-Run bridge permanently.
+    expect(finished).toEqual([]);
+  });
+
   test('the request Agent hint, not the persisted agentType, selects observation', async () => {
     const { persistence, sessionId } = createPersistence();
     const pty = new FakePtyManager();

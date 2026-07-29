@@ -1,4 +1,7 @@
-import type { AgentKind } from '../../src-shared/adapter-contract';
+import type {
+  AdapterDegradationReason,
+  AgentKind
+} from '../../src-shared/adapter-contract';
 import { AdapterEventPipeline } from '../adapters/adapter-event-pipeline';
 import type { AdapterRegistry } from '../adapters/adapter-registry';
 import {
@@ -111,28 +114,45 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
     const probe = await this.#registry.probe(agentKind);
     if (!probe.ok) {
       // A probe failure is an integration fact, not a launch failure: the Run
-      // starts unchanged and the Session reads unobserved.
-      this.#model.runStarted({
-        sessionId: input.sessionId,
-        workspaceId: input.workspaceId,
-        runId: input.runId,
-        observation: null
-      });
+      // starts unchanged. But it is not "unobserved" either — this Run asked
+      // for an Agent and did not get one, and which failure occurred is
+      // exactly what a user needs to diagnose it.
+      this.#failToEstablish(
+        input,
+        agentKind,
+        probe.reason,
+        probe.detail ?? `Adapter probe failed: ${probe.reason}`
+      );
       return null;
     }
 
-    const prepared = await adapter.prepareLaunch(
-      freezeLaunchInput({
-        sessionId: input.sessionId,
-        runId: input.runId,
-        workspaceId: input.workspaceId,
-        workspaceRoot: input.workspaceRoot,
-        command: input.launch.executablePath,
-        args: input.launch.args,
-        env: input.launch.env,
-        cwd: input.launch.cwd
-      })
-    );
+    let prepared;
+    try {
+      prepared = await adapter.prepareLaunch(
+        freezeLaunchInput({
+          sessionId: input.sessionId,
+          runId: input.runId,
+          workspaceId: input.workspaceId,
+          workspaceRoot: input.workspaceRoot,
+          command: input.launch.executablePath,
+          args: input.launch.args,
+          env: input.launch.env,
+          cwd: input.launch.cwd
+        })
+      );
+    } catch (error) {
+      // Nothing has been published for this Run yet, so without this the
+      // Session would show no Agent Status at all — or worse, whatever the
+      // previous Run left behind — while the base PTY runs on.
+      this.#failToEstablish(
+        input,
+        agentKind,
+        'adapter_launch_failed',
+        'the Adapter could not prepare the launch',
+        error
+      );
+      return null;
+    }
 
     this.#model.runStarted({
       sessionId: input.sessionId,
@@ -204,6 +224,41 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
       cwd: prepared.cwd,
       env: { ...prepared.env }
     };
+  }
+
+  /**
+   * The Run asked for an Agent and no observation could be established.
+   * Publishes a correlated Snapshot that keeps the requested identity and
+   * carries the typed reason, so the Session is diagnosable rather than
+   * indistinguishable from a plain shell that never asked. The PTY Run is
+   * untouched — this is an integration failure, not a launch failure.
+   */
+  #failToEstablish(
+    input: AgentRunStartInput,
+    agentKind: AgentKind,
+    reason: AdapterDegradationReason,
+    detail: string,
+    error?: unknown
+  ): void {
+    this.#model.runStarted({
+      sessionId: input.sessionId,
+      workspaceId: input.workspaceId,
+      runId: input.runId,
+      observation: null,
+      requestedAgentKind: agentKind
+    });
+    this.#model.degrade({
+      runId: input.runId,
+      agentSessionId: null,
+      reason,
+      detail,
+      axes: ['activity', 'attention']
+    });
+    this.#log('warn', 'agent.bridge.failed', input.runId, {
+      sessionId: input.sessionId,
+      agentKind,
+      reason
+    }, error);
   }
 
   /**

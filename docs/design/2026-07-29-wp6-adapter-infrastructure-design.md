@@ -348,11 +348,27 @@ only the bridge failed to open — and reporting that as "unobserved" would hide
 a real failure behind a plain shell's shape. The prepared launch is discarded
 in that case, because it points at a bridge that is not listening.
 
+**Every way an integration fails to be established is reported the same way**,
+because the reasoning above does not depend on which step failed. A failed
+probe (`not_installed`, `version_detection_failed`, `contract_version_mismatch`)
+and a rejecting `prepareLaunch` (`adapter_launch_failed`) both publish a
+Snapshot that keeps the requested `agentKind`, has null capabilities, reads
+both axes `unknown`, and carries the typed reason at `unavailable` health. A
+Run that asked for an Agent and did not get one must never be indistinguishable
+from a plain shell that never asked — which of the failures occurred is exactly
+what a user needs to diagnose it. These reasons are degradations, not events:
+the wire health union excludes all of them, since a live bridge proves by
+existing that the Adapter was installed, version-detected, and launched.
+
 The seam is finished from the **start-failure path as well as `onExit`**. A
 throwing `ptyManager.start` never reaches the exit callback, which would
 otherwise leave the bridge, its pipeline, and the model's Run alive for the
 lifetime of the process; `runFinished` is idempotent, so notifying from both
-is safe.
+is safe. The order matters: the observation is torn down only once **no
+process survives** — immediately when no PTY was ever created, and after a
+successful rollback otherwise. If rollback itself fails the PTY is still
+alive, and disposing its bridge there would permanently detach a surviving
+Agent process from its own per-Run observation.
 
 `SessionRuntime` gains one narrow notification point, not Adapter knowledge:
 after a Run is created and before it is returned, an optional
