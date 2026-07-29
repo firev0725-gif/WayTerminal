@@ -307,6 +307,76 @@ describe('AgentLaunchCoordinator', () => {
     ).toHaveLength(0);
   });
 
+  test('a repeated teardown notification is not reported as a wiring mismatch', async () => {
+    // The runtime finishes the seam from both the exit callback and the
+    // start-rollback path, and a real stop waits for that exit callback — so
+    // two notifications are routine, and must not fake the
+    // `agent.status.ignored` signal that means the wiring disagrees.
+    const { coordinator, entries } = harness();
+    await coordinator.runStarting(startInput(null));
+
+    coordinator.runFinished({ sessionId: SESSION_ID, runId: RUN_ID });
+    coordinator.runFinished({ sessionId: SESSION_ID, runId: RUN_ID });
+
+    expect(
+      entries.filter((entry) => entry.event === 'agent.status.ignored')
+    ).toEqual([]);
+  });
+
+  test('a synchronously throwing dispose is reported, not rethrown', async () => {
+    class SyncThrowingAdapter extends ReferenceAdapter {
+      override observe(
+        launch: Parameters<ReferenceAdapter['observe']>[0],
+        sink: Parameters<ReferenceAdapter['observe']>[1]
+      ): ReturnType<ReferenceAdapter['observe']> {
+        void sink;
+        return Promise.resolve({
+          runId: launch.bridge.runId,
+          // Declared async, but throws before ever returning a Promise.
+          dispose: (): Promise<void> => {
+            throw new Error('teardown exploded synchronously');
+          }
+        });
+      }
+    }
+    const { coordinator, entries } = harness(
+      new SyncThrowingAdapter({ agentKind: 'grok' })
+    );
+    await coordinator.runStarting(startInput('grok'));
+
+    expect(() => {
+      coordinator.runFinished({ sessionId: SESSION_ID, runId: RUN_ID });
+    }).not.toThrow();
+
+    expect(
+      entries.filter(
+        (entry) =>
+          entry.event === 'agent.bridge.failed' &&
+          entry.context.reason === 'dispose_failed'
+      )
+    ).toHaveLength(1);
+  });
+
+  test('an Adapter that breaks the probe still reports an establishment failure', async () => {
+    class UnprobeableAdapter extends ReferenceAdapter {
+      override capabilities(): never {
+        throw new Error('capabilities exploded');
+      }
+    }
+    const { coordinator, model } = harness(
+      new UnprobeableAdapter({ agentKind: 'grok' })
+    );
+
+    const replacement = await coordinator.runStarting(startInput('grok'));
+
+    expect(replacement).toBeNull();
+    expect(model.snapshot(SESSION_ID)).toMatchObject({
+      agentKind: 'grok',
+      integrationHealth: 'unavailable',
+      degradation: { reason: 'version_detection_failed' }
+    });
+  });
+
   test('bridge events after teardown cannot move a Session out of run_ended', async () => {
     const adapter = new ReferenceAdapter({
       agentKind: 'grok',

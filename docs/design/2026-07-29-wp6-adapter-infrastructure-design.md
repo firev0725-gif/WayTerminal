@@ -362,15 +362,30 @@ hint naming a kind nothing is registered for is an establishment failure
 closed before the failure is recorded, because `observe` may have retained the
 sink before failing a later step, and a retained producer could otherwise
 submit valid events that overwrite the failure while the fallback PTY runs
-with no observation at all. These reasons are degradations, not events:
+with no observation at all.
+
+**Adapter code may fail in either shape, and both are contained.** `probe`
+answers with a typed failure rather than rejecting — `capabilities()` is
+Adapter code like any other, and a caller cannot decide what an unprobeable
+Adapter means if the probe escapes instead of answering — and the coordinator
+still routes a rejected probe through the establishment path. Likewise
+`dispose()` is declared async but may throw synchronously before returning a
+Promise, so the invocation is guarded as well as the rejection; otherwise the
+`.catch` is never attached and the seam's non-throwing contract breaks on the
+shutdown path. These reasons are degradations, not events:
 the wire health union excludes all of them, since a live bridge proves by
 existing that the Adapter was installed, version-detected, and launched.
 
 The seam is finished from the **start-failure path as well as `onExit`**. A
 throwing `ptyManager.start` never reaches the exit callback, which would
 otherwise leave the bridge, its pipeline, and the model's Run alive for the
-lifetime of the process; `runFinished` is idempotent, so notifying from both
-is safe. The order matters: the observation is torn down only once **no
+lifetime of the process. `runFinished` is **observably** idempotent, which is
+a seam contract rather than a convenience: a real `PtyManager.stop` waits for
+the PTY exit callback, and that callback already finished the seam, so a
+routine rollback legitimately produces two notifications. A second call that
+reached `runEnded` would be logged as `agent.status.ignored`, whose meaning is
+that Run-lifecycle wiring and the pipeline disagree — a routine rollback must
+not fake that signal. The order matters: the observation is torn down only once **no
 process survives** — immediately when no PTY was ever created, and after a
 successful rollback otherwise. If rollback itself fails the PTY is still
 alive, and disposing its bridge there would permanently detach a surviving

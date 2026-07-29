@@ -59,7 +59,13 @@ export interface AgentLaunchSeam {
    * `null` to leave the resolved launch exactly as it was.
    */
   runStarting(input: AgentRunStartInput): Promise<AgentRunLaunch | null>;
-  /** The Run's PTY exited or was stopped. Disposes any observation. */
+  /**
+   * The Run's PTY exited or was stopped. Disposes any observation.
+   *
+   * Must be idempotent: the runtime reports a finished Run from both the exit
+   * callback and the start-rollback path, and a rollback that waits for the
+   * PTY to exit legitimately produces both.
+   */
   runFinished(input: AgentRunFinishedInput): void;
 }
 
@@ -82,6 +88,12 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
   readonly #model: AgentStatusModel;
   readonly #logSink: StructuredLogSink;
   readonly #active = new Map<string, ActiveObservation>();
+  /**
+   * Runs this coordinator has been told about and not yet finished, observed
+   * or not. It is what makes `runFinished` idempotent, and it is bounded by
+   * the live Runs rather than growing with the process.
+   */
+  readonly #live = new Set<string>();
 
   constructor(
     registry: AdapterRegistry,
@@ -96,6 +108,9 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
   async runStarting(
     input: AgentRunStartInput
   ): Promise<AgentRunLaunch | null> {
+    // Every Run the seam offers is live from here, observed or not, so its
+    // teardown is recognised exactly once whichever path reports it.
+    this.#live.add(input.runId);
     const agentKind = input.agentKind;
     if (agentKind === null) {
       // Unobserved — every Run in WP6 production, and the *only* shape that
@@ -124,7 +139,23 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
       return null;
     }
 
-    const probe = await this.#registry.probe(agentKind);
+    let probe;
+    try {
+      probe = await this.#registry.probe(agentKind);
+    } catch (error) {
+      // The registry answers with typed failures, but an Adapter can still
+      // break it in a way it did not anticipate. A rejected probe must not
+      // escape past the point where status is published, or the Session shows
+      // no Agent Status at all while the base PTY runs.
+      this.#failToEstablish(
+        input,
+        agentKind,
+        'version_detection_failed',
+        'the Adapter probe could not be completed',
+        error
+      );
+      return null;
+    }
     if (!probe.ok) {
       // A probe failure is an integration fact, not a launch failure: the Run
       // starts unchanged. But it is not "unobserved" either — this Run asked
@@ -286,6 +317,17 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
    * model's own `runEnded` owns what an exited Run's axes read.
    */
   runFinished(input: AgentRunFinishedInput): void {
+    // Observably idempotent. The runtime finishes the seam from both the exit
+    // callback and the start-rollback path, and a real `PtyManager.stop`
+    // waits for that exit callback — so a rollback legitimately produces two
+    // notifications. Without this the second would reach `runEnded` with a
+    // Run the model has already ended and be logged as
+    // `agent.status.ignored`, whose meaning is that Run-lifecycle wiring and
+    // the pipeline disagree. A routine rollback must not fake that signal.
+    if (!this.#live.delete(input.runId)) {
+      return;
+    }
+
     this.#model.runEnded({
       sessionId: input.sessionId,
       runId: input.runId
@@ -298,14 +340,28 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
     this.#active.delete(input.runId);
     active.pipeline.close();
 
-    void active.observation.dispose().catch((error: unknown) => {
-      // A failed teardown is reported, never rethrown: the Run is already
-      // gone and an Adapter cannot be allowed to break Run shutdown.
-      this.#log('warn', 'agent.bridge.failed', input.runId, {
-        sessionId: input.sessionId,
-        reason: 'dispose_failed'
-      }, error);
-    });
+    // `dispose()` is declared async, but an Adapter may still throw
+    // synchronously before it ever returns a Promise — in which case
+    // `.catch()` is never attached and this seam's non-throwing contract
+    // breaks. Both shapes land in the same report.
+    try {
+      void active.observation.dispose().catch((error: unknown) => {
+        this.#reportDisposeFailure(input, error);
+      });
+    } catch (error) {
+      this.#reportDisposeFailure(input, error);
+    }
+  }
+
+  /**
+   * A failed teardown is reported, never rethrown: the Run is already gone
+   * and an Adapter cannot be allowed to break Run shutdown.
+   */
+  #reportDisposeFailure(input: AgentRunFinishedInput, error: unknown): void {
+    this.#log('warn', 'agent.bridge.failed', input.runId, {
+      sessionId: input.sessionId,
+      reason: 'dispose_failed'
+    }, error);
   }
 
   #log(
