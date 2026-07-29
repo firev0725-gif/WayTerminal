@@ -3,6 +3,9 @@
 Date: 2026-07-29
 
 Roadmap: `docs/implementation/execution-roadmap.md` §12.
+
+Validation: `docs/implementation/wp6-validation.md`.
+
 Binding inputs: ADR-0003, ADR-0004, ADR-0005,
 `docs/research/agent-status-integration-survey.md`,
 `docs/design/2026-07-26-wp5-interaction-state-design.md`.
@@ -525,8 +528,9 @@ No test is written until the user confirms these seams:
 - Every typed degradation reason has one Integration Health level across
   bridge events and pipeline degradations; a mismatched wire pair rejects at
   validation and never touches status.
-- Duplicate `eventId` is dropped; stale/gapped `sequence` rejects; an event
-  for an unknown or foreign Run/Agent Session rejects; an incompatible
+- Duplicate `eventId` is dropped; stale/gapped `sequence` rejects; a foreign
+  Run or Agent kind rejects; the first correlating Agent Session binds the
+  Run and any later different Agent Session rejects; an incompatible
   `contractVersion` rejects and degrades.
 - `turn_finished` appears nowhere as business success.
 - With no registered Adapter, every WP1–WP5 behavior and gate is unchanged.

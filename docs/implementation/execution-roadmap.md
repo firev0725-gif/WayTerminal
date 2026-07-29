@@ -1,6 +1,6 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0–WP4.5、Preview Distribution 与主题系统已完成、验证并合入本地 `main`；WP5 已在 `feat/wp5-interaction-state` 实现并通过自动化、源码 Electron、`win-unpacked` 与已安装 Preview 门禁；WP6 已于 2026-07-29 出票（GitHub issues #2–#8，原生 blocking 关系，逐票 PR 与自动审核）并进入实现
+状态：WP0–WP4.5、Preview Distribution 与主题系统已完成、验证并合入本地 `main`；WP5 已在 `feat/wp5-interaction-state` 实现并通过自动化、源码 Electron、`win-unpacked` 与已安装 Preview 门禁；WP6 已于 2026-07-29 按 GitHub issues #2–#8 逐票实现并完成最终验收，证据见 `docs/implementation/wp6-validation.md`
 更新日期：2026-07-29
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
@@ -365,7 +365,7 @@ pnpm build
 
 在此之前不得实现任何 Agent 专属 Adapter。
 
-状态：2026-07-29 已按依赖序出票（#2–#8）并开始逐票交付。
+状态：2026-07-29 已按依赖序完成 #2–#8；最终验收见 [`wp6-validation.md`](wp6-validation.md)。
 
 - **WP6-01 共享 Adapter 契约（PR #9，已合入 `main`）**：`AgentKind`（持久化 `AgentType` 的一等子集）、能力声明、类型化 probe/降级原因、严格 `AdapterAgentEvent` 信封（只承载事实，不健康 health 事件必须带类型化 reason 与 detail；wire reason 排除 `run_ended`）、revisioned `AgentStatusSnapshot`、`agentStatus:snapshot`/`agentStatus:updated` 通道、`SessionStartRequest` 可选 agent hint。
 - **WP6-02 Registry 与参考 Adapter（PR #10，已合入 `main`）**：Main 持有的 `AdapterRegistry`（重复 kind 抛错、`probe` 将每种结果映射为类型化 reason、失败探测保留已检测版本）、`AgentAdapter` 生命周期契约与运行时冻结的 launch input、仅测试的参考 Adapter（不进入生产组装）。
@@ -373,10 +373,10 @@ pnpm build
 - **WP6-04 状态模型（PR #13，已合入 `main`）**：Main 持有的 `AgentStatusModel`，实现 `AdapterEventConsumer`，由流水线直接喂入，轴上不存在第二条写入路径。组合策略：能力门控在**组合时**施加而非存储时，已记录的值不会被后来的能力变更复活；两个 attention 能力都未声明时 `none` 无轴可描述，组合为 `unknown`；未观测形态为 kind/capabilities/source 全 null、两轴 `unknown`、health `healthy`（health 表达"链路正常"而非"存在链路"）；`bridge_disconnected`/`contract_version_mismatch` → `unavailable`，`authentication_failed`/`event_stream_violation` → `degraded`；`run_ended` 只动轴不动 health，且**不覆盖**链路故障自身的诊断；Run 退出只清**待定**轴（`turn_finished`/`none` 由真实事件落定）。revision 按 Session 跨 Run 单调；Snapshot 及嵌套状态冻结、capabilities 复制而非接管，任何状态变化都必须经过 revision 递增、日志与推送。同时关闭 WP6-03 延期的 #12。
 - **WP6-05 Run 生命周期接缝与 Main 组装（PR #15，已合入 `main`，`b726e63`）**：`SessionRuntime` 仅新增一个可选 `AgentLaunchSeam`，以运行时自身的词汇（一次启动、一个 Run、一个 Session）表述，因此运行时始终不知道 Adapter 为何物；Main 组装根把 Registry → 流水线 → 模型接到 `AgentLaunchCoordinator` 上。两处接缝调用都有守卫：Adapter 失败既不能阻止 Run 启动，也不能破坏 Run 关闭。未注册 Adapter 时接缝只是一次 `undefined` 判断，既有测试套件原样通过，即 bit-identical 保证。`runFinished` 是可观察的幂等契约，运行时有意从退出回调和启动回滚两条路径通知。
 - **WP6-06 Typed IPC 与 Renderer AgentStatus store（PR #17，已合入 `main`，`f73ce60`）**：Main 用共享 Zod schema 校验 Workspace-scoped `agentStatus:snapshot` 请求和自身输出，成功 hydration 后才订阅该 Renderer，并把每个 `AgentStatusModel.onChanged` 结果再次校验后通过 `agentStatus:updated` 推送；坏请求、未知 Workspace 与 Main 输出缺陷分别归入正确的类型化失败。Preload 在 sandbox 边界验证请求、响应与 push。Pinia store 不包含 capability/health 策略，以完整 Snapshot list 替换 hydration scope、保留已到达的更高 revision，并丢弃重复或陈旧 push。Renderer 只在 WP5 Workspace bootstrap 完成全局 Run ownership 对账后 hydrate Active Workspace；reload 从 Main runtime 恢复，完整应用重启从空状态开始。无新 UI chrome、无持久化变更。门禁：384/384 tests、lint、typecheck、production build。
-- **WP6-06 自动审核延期项 #18（PR #21，审核中）**：在 `fix/wp6-agent-status-workspace-scope` 修复 Main subscriber 原先只保存 sender、丢失最后一次成功 hydration 的 Workspace scope，导致 Workspace 切换后把旧 Workspace Snapshot 推入 Active Workspace store 的缺陷。修正后的 `AgentStatusModel.onChanged` 发出冻结的 Main-internal `{ workspaceId, snapshot }` envelope，每个 sender 用下一次成功 hydration 原子替换订阅 scope，并且只接收匹配 Workspace 的变化；共享 Renderer wire Snapshot 不扩张，也不在 push 路径读取 SQLite。Destroyed sender cleanup 先于 scope filter，skip/failure log 同时携带 update/subscriber Workspace。双 Workspace 合约测试钉住 matching delivery、foreign suppression 和 scope replacement。门禁：392/392 tests、lint、typecheck、production build。
+- **WP6-06 自动审核延期项 #18（PR #21，已合入 `main`，`65ca59c`）**：修复 Main subscriber 原先只保存 sender、丢失最后一次成功 hydration 的 Workspace scope，导致 Workspace 切换后把旧 Workspace Snapshot 推入 Active Workspace store 的缺陷。修正后的 `AgentStatusModel.onChanged` 发出冻结的 Main-internal `{ workspaceId, snapshot }` envelope，每个 sender 用下一次成功 hydration 原子替换订阅 scope，并且只接收匹配 Workspace 的变化；共享 Renderer wire Snapshot 不扩张，也不在 push 路径读取 SQLite。Destroyed sender cleanup 先于 scope filter，skip/failure log 同时携带 update/subscriber Workspace。双 Workspace 合约测试钉住 matching delivery、foreign suppression 和 scope replacement。门禁：392/392 tests、lint、typecheck、production build。
 - **WP6-07 blocker #14（PR #19，已合入 `main`，`72bd297`）**：在 `fix/wp6-health-reason-policy` 选择“wire narrows”而非让模型静默覆盖 Adapter 声明。共享契约按 reason 分组，只允许 `bridge_disconnected` / `contract_version_mismatch` 配 `unavailable`，`authentication_failed` / `event_stream_violation` 配 `degraded`；同一分组导出 `integrationHealthByDegradationReason`，Main 的 pipeline degradation 直接复用。矛盾 pair 在 validate stage 以 `schema_invalid` 拒绝并按 `event_stream_violation` 降级。桥接事件路径和 pipeline 路径的四种 reason 已用同一组字面量期望钉住。门禁：385/385 tests、lint、typecheck、production build。
 - **WP6-07 blocker #16（PR #20，已合入 `main`，`92b6b2d`）**：在 `fix/wp6-dispose-terminal-log` 把“停止事件入口”与“声明 clean close”拆开。Run teardown 一开始即同步 `stopAccepting()`，但只有 `dispose()` 成功才由 pipeline 记录 `agent.bridge.closed`；同步抛错、异步拒绝、2 秒超时和 `observe()` 建桥失败只记录一个 `agent.bridge.failed`。pipeline 统一拥有终态和完整 Adapter/Run/Session 关联，并阻止 clean/failed 双终态。自动审核 P2 揭示 fire-and-forget disposal 会被 `process.reallyExit()` 截断；修正后的 `runFinished` 返回同一 in-flight bounded Promise，SessionRuntime 从同步 exit callback 追踪它，并在 stop、rollback 和 Application Shutdown 成功完成前 drain。Adapter failure 仍被守卫和记录，不会让 Run shutdown reject。门禁：389/389 tests、lint、typecheck、production build。
-- **WP6-07 待交付**；#18 合入后执行最终验收与文档收口。
+- **WP6-07 已完成**：聚焦契约 56/56、全量 392/392（48 files）、lint、typecheck、production build 与隔离 fresh-Profile 的源码 Electron 矩阵 19/19 全绿。两次失败点漂移的裸 `waitFor` 时序假红均先检查 `report.json` 与 Main 日志后才复跑，未放宽任何 assertion。WP6 无生产 Adapter、UI chrome、持久化或打包配置变化，故 packaged matrices 按票据明确不在范围内。逐行验收矩阵与报告路径见 [`wp6-validation.md`](wp6-validation.md)。
 
 范围：
 
