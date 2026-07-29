@@ -295,6 +295,54 @@ describe('AgentStatusModel degradation and reconciliation', () => {
     expect(snapshot.integrationHealth).toBe('healthy');
   });
 
+  test('run exit keeps an axis an event already settled', () => {
+    const { model } = harness();
+
+    model.applyEvent(
+      event({ payload: { type: 'activity', activity: 'turn_finished' } })
+    );
+    model.applyEvent(
+      event({
+        eventId: 'event-1',
+        payload: { type: 'attention', attention: 'none' }
+      })
+    );
+    model.runEnded({ sessionId: SESSION_ID, runId: RUN_ID });
+
+    const snapshot = current(model);
+    // The agent really did finish its turn with nothing pending; the process
+    // exiting afterwards does not unmake that.
+    expect(snapshot.activity).toBe('turn_finished');
+    expect(snapshot.attention).toBe('none');
+    // Nothing became unknown, so there is no unknown for run_ended to explain.
+    expect(snapshot.degradation).toBeNull();
+    expect(snapshot.integrationHealth).toBe('healthy');
+  });
+
+  test('run exit preserves a link failure rather than overwriting its reason', () => {
+    const { model } = harness();
+
+    model.degrade({
+      runId: RUN_ID,
+      agentSessionId: AGENT_SESSION,
+      reason: 'bridge_disconnected',
+      detail: 'observer plugin exited',
+      axes: ['activity', 'attention']
+    });
+    model.runEnded({ sessionId: SESSION_ID, runId: RUN_ID });
+
+    const snapshot = current(model);
+    // Health still reflects the link failure, so the reason must still be the
+    // link failure — pairing `unavailable` with `run_ended` would name an
+    // unrelated cause and discard the diagnosis.
+    expect(snapshot.integrationHealth).toBe('unavailable');
+    expect(snapshot.degradation).toEqual({
+      reason: 'bridge_disconnected',
+      detail: 'observer plugin exited'
+    });
+    expect(snapshot.runId).toBeNull();
+  });
+
   test('a stale Run cannot clear a Session that has already moved on', () => {
     const { model } = harness();
 
@@ -390,11 +438,41 @@ describe('AgentStatusModel revisions and observability', () => {
         workspaceId: WORKSPACE_ID,
         agentKind: 'grok',
         adapterVersion: '1.4.0',
+        // Both sides of the transition: the resulting value alone cannot say
+        // what changed, and an incident is read from the transition.
+        previousActivity: 'unknown',
         activity: 'working',
+        previousIntegrationHealth: 'healthy',
         integrationHealth: 'healthy',
+        lastEventId: 'event-0',
         revision: 1
       }
     });
+  });
+
+  test('the run_ended log names the Run that ended', () => {
+    const { model, entries } = harness();
+
+    model.applyEvent(
+      event({ payload: { type: 'activity', activity: 'working' } })
+    );
+    model.runEnded({ sessionId: SESSION_ID, runId: RUN_ID });
+
+    const ended = entries.filter(
+      (entry) => entry.context.reason === 'run_ended'
+    );
+    // The Snapshot correctly drops runId; the trace still has to correlate
+    // the lifecycle transition with the Adapter events that preceded it.
+    expect(ended).toEqual([
+      expect.objectContaining({
+        runId: RUN_ID,
+        context: expect.objectContaining({
+          previousActivity: 'working',
+          activity: 'unknown',
+          lastEventId: 'event-0'
+        })
+      })
+    ]);
   });
 
   test('a health change logs agent.health.changed with the reason', () => {
