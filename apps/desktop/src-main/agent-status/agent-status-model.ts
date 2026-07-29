@@ -48,7 +48,17 @@ export interface RunEndedInput {
   readonly runId: string;
 }
 
-export type AgentStatusListener = (snapshot: AgentStatusSnapshot) => void;
+/**
+ * Main-internal routing envelope. Workspace ownership stays out of the
+ * Renderer wire Snapshot, but an IPC subscriber still needs the authoritative
+ * owner to decide whether this update belongs in its hydrated scope.
+ */
+export interface AgentStatusChange {
+  readonly workspaceId: string;
+  readonly snapshot: AgentStatusSnapshot;
+}
+
+export type AgentStatusListener = (change: AgentStatusChange) => void;
 
 /**
  * A frozen private copy of what an Adapter declared. Every nested value a
@@ -409,8 +419,12 @@ export class AgentStatusModel implements AdapterEventConsumer {
       },
       error: undefined
     });
+    const change = Object.freeze({
+      workspaceId: entry.workspaceId,
+      snapshot
+    });
     for (const listener of this.#listeners) {
-      listener(snapshot);
+      listener(change);
     }
   }
 

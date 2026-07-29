@@ -432,15 +432,24 @@ is registered, which keeps every WP1–WP5 gate meaningful.
 Pinia store beside `session-interaction-store`. It hydrates the Snapshot
 list with the workspace bootstrap and applies revisioned updates from a new
 IPC event; revisions guard out-of-order delivery exactly as in WP5. It owns
-no policy: capability gating and degradation are computed in Main.
+no policy: capability gating, degradation, and Workspace routing are computed
+in Main. `AgentStatusModel.onChanged` emits a frozen Main-internal
+`{ workspaceId, snapshot }` change; each IPC subscriber retains the Workspace
+from its latest successful hydration and receives only matching changes. The
+`workspaceId` is deliberately stripped at the IPC boundary — it is routing
+authority, not part of the UI read model. Destroyed senders are cleaned before
+scope filtering, and push skip/failure logs name both the update Workspace and
+the subscriber Workspace.
 
 ## Shared contracts and Typed IPC
 
 New `src-shared/adapter-contract.ts`, Zod-validated at both edges like the
 WP5 contracts:
 
-- Channel `agentStatus:snapshot` (invoke): Snapshot list for a Workspace.
-- Channel `agentStatus:updated` (event): revisioned Snapshot push.
+- Channel `agentStatus:snapshot` (invoke): Snapshot list for a Workspace; a
+  successful response atomically replaces that sender's Main-owned push scope.
+- Channel `agentStatus:updated` (event): revisioned Snapshot push, delivered
+  only when the Main-internal change Workspace matches the subscriber scope.
 - The bridge wire schema (`AdapterAgentEvent` envelope) lives here too, so
   Main and the WP7+ bridges validate against the same source of truth.
   Its health payload is discriminated by both level and reason:

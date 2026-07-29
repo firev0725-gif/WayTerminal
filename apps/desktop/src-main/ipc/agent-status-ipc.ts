@@ -42,16 +42,25 @@ interface RegisterAgentStatusIpcOptions {
   logSink?: StructuredLogSink;
 }
 
+interface AgentStatusSubscriber {
+  readonly sender: WebContentsBoundary;
+  readonly workspaceId: string;
+}
+
 export function registerAgentStatusIpcHandlers({
   ipcMain,
   persistence,
   model,
   logSink = consoleStructuredLogSink
 }: RegisterAgentStatusIpcOptions): () => void {
-  const subscribers = new Map<number, WebContentsBoundary>();
-  const unsubscribeModel = model.onChanged((snapshot) => {
+  const subscribers = new Map<number, AgentStatusSubscriber>();
+  const unsubscribeModel = model.onChanged(({ workspaceId, snapshot }) => {
     const payload = agentStatusSnapshotSchema.parse(snapshot);
-    for (const [senderId, sender] of subscribers) {
+    for (const [senderId, subscriber] of subscribers) {
+      const { sender } = subscriber;
+      // Destruction cleanup precedes routing. Otherwise a Renderer scoped
+      // to a quiet Workspace could stay retained forever merely because
+      // every later update belonged elsewhere.
       if (sender.isDestroyed()) {
         subscribers.delete(senderId);
         logSink.write({
@@ -65,10 +74,15 @@ export function registerAgentStatusIpcHandlers({
             channel: agentStatusChannels.updated,
             senderId,
             sessionId: payload.sessionId,
+            workspaceId,
+            subscriberWorkspaceId: subscriber.workspaceId,
             reason: 'renderer-destroyed'
           },
           error: undefined
         });
+        continue;
+      }
+      if (subscriber.workspaceId !== workspaceId) {
         continue;
       }
       try {
@@ -84,7 +98,9 @@ export function registerAgentStatusIpcHandlers({
           context: {
             channel: agentStatusChannels.updated,
             senderId,
-            sessionId: payload.sessionId
+            sessionId: payload.sessionId,
+            workspaceId,
+            subscriberWorkspaceId: subscriber.workspaceId
           },
           error: serializeError(cause)
         });
@@ -102,7 +118,10 @@ export function registerAgentStatusIpcHandlers({
         const value = agentStatusSnapshotListSchema.parse({
           snapshots: [...model.list(request.workspaceId)]
         });
-        subscribers.set(event.sender.id, event.sender);
+        subscribers.set(event.sender.id, {
+          sender: event.sender,
+          workspaceId: request.workspaceId
+        });
         logSink.write({
           timestamp: new Date().toISOString(),
           level: 'info',

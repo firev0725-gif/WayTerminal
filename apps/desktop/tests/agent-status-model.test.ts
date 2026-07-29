@@ -1,7 +1,10 @@
 import { describe, expect, test } from 'vitest';
 
 import { AgentStatusModel } from '../src-main/agent-status/agent-status-model';
-import type { AgentObservationBinding } from '../src-main/agent-status/agent-status-model';
+import type {
+  AgentObservationBinding,
+  AgentStatusChange
+} from '../src-main/agent-status/agent-status-model';
 import type { StructuredLogEntry } from '../src-main/observability/structured-logger';
 import {
   adapterAgentEventSchema,
@@ -37,13 +40,13 @@ function observation(
 
 function harness(binding: AgentObservationBinding | null = observation()) {
   const entries: StructuredLogEntry[] = [];
-  const pushed: AgentStatusSnapshot[] = [];
+  const pushed: AgentStatusChange[] = [];
   const model = new AgentStatusModel({
     write(entry: StructuredLogEntry) {
       entries.push(entry);
     }
   });
-  model.onChanged((snapshot) => pushed.push(snapshot));
+  model.onChanged((change) => pushed.push(change));
   model.runStarted({
     sessionId: SESSION_ID,
     workspaceId: WORKSPACE_ID,
@@ -438,7 +441,17 @@ describe('AgentStatusModel revisions and observability', () => {
     model.runEnded({ sessionId: SESSION_ID, runId: RUN_ID });
 
     // runStarted + two events + runEnded.
-    expect(pushed.map((snapshot) => snapshot.revision)).toEqual([0, 1, 2, 3]);
+    expect(
+      pushed.map(({ snapshot }) => snapshot.revision)
+    ).toEqual([0, 1, 2, 3]);
+    expect(
+      pushed.map(({ workspaceId }) => workspaceId)
+    ).toEqual([
+      WORKSPACE_ID,
+      WORKSPACE_ID,
+      WORKSPACE_ID,
+      WORKSPACE_ID
+    ]);
   });
 
   test('revisions stay monotonic across Runs in one Session', () => {
@@ -454,7 +467,9 @@ describe('AgentStatusModel revisions and observability', () => {
       observation: observation()
     });
 
-    const revisions = pushed.map((snapshot) => snapshot.revision);
+    const revisions = pushed.map(
+      ({ snapshot }) => snapshot.revision
+    );
     expect(revisions).toEqual([...revisions].sort((a, b) => a - b));
     expect(new Set(revisions).size).toBe(revisions.length);
   });
