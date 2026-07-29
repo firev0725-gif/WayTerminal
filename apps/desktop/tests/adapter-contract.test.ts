@@ -4,6 +4,7 @@ import { agentTypeSchema } from '../src-shared/persistence-contract';
 import {
   adapterAgentEventSchema,
   adapterCapabilitiesSchema,
+  adapterHealthEventReasonSchema,
   agentKindSchema,
   agentStatusSnapshotRequestSchema,
   agentStatusSnapshotResultSchema,
@@ -187,6 +188,25 @@ describe('adapter agent event envelope', () => {
         }
       }).success
     ).toBe(false);
+  });
+
+  test('run_ended is never a bridge-reported health reason', () => {
+    // run_ended is Main-owned Run-lifecycle reconciliation; a live bridge
+    // submitting it would falsely claim an active Run ended.
+    for (const health of ['degraded', 'unavailable'] as const) {
+      expect(
+        adapterAgentEventSchema.safeParse({
+          ...validEnvelope,
+          payload: {
+            type: 'health',
+            health,
+            reason: 'run_ended',
+            detail: 'run exited'
+          }
+        }).success
+      ).toBe(false);
+    }
+    expect(adapterHealthEventReasonSchema.options).not.toContain('run_ended');
   });
 });
 

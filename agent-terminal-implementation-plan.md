@@ -302,9 +302,10 @@ export type AgentIntegrationHealth =
 
 export interface AgentAdapterCapabilities {
   activity: boolean;
-  approvalAttention: boolean;
-  inputAttention: boolean;
-  resume: boolean;
+  attention: {
+    approval: boolean;
+    input: boolean;
+  };
 }
 
 export interface AgentStatusSnapshot {
@@ -1248,7 +1249,7 @@ tmux attach/create
 
 #### 路线 C：Agent 原生 Resume
 
-由具备 `resume` capability 的 Agent Adapter 生成恢复命令并保存对应 Agent Session ID。Grok Build 在 V1 中使用 WayTerminal 生成的 UUID：首次运行执行 `grok --session-id <uuid>`，后续新 Run 执行 `grok --resume <uuid>`。精确恢复失败时不得静默退回新会话。其他 Agent 的原生 Resume 只有在协议核验并单独确认范围后才进入 V1。
+由具备精确 Resume 支持的 Agent Adapter（V1 中仅 Grok Build）生成恢复命令并保存对应 Agent Session ID。Resume 不属于观测能力轴，不在 `AgentAdapterCapabilities` 中声明；它由 Adapter 的启动路径负责——从持久化绑定构造 `--session-id`/`--resume` 启动参数。Grok Build 在 V1 中使用 WayTerminal 生成的 UUID：首次运行执行 `grok --session-id <uuid>`，后续新 Run 执行 `grok --resume <uuid>`。精确恢复失败时不得静默退回新会话。其他 Agent 的原生 Resume 只有在协议核验并单独确认范围后才进入 V1。
 
 ### 14.3 关闭应用
 
@@ -1516,7 +1517,7 @@ PTY 创建失败                    Run State = failed
 - 把 Codex、OpenCode、Pi 和 Grok Build 的官方事件映射为各自可观测的状态轴
 - 保存来源、版本、最后事件 ID、观测时间和结构化错误
 - 事件源失联时显式降级，且不影响 PTY
-- 仅为具有 `resume` capability 的 Adapter 保存 Agent Session ID 和生成 Resume 命令
+- 仅为具备精确 Resume 支持的 Adapter（V1 中仅 Grok Build）保存 Agent Session ID 和生成 Resume 命令；Resume 是启动路径职责，不是 capabilities 中的声明轴
 - 为 Grok 首次 `--session-id <uuid>`、后续精确 `--resume <uuid>`、显式新建与恢复失败编写集成测试
 - 为正常事件、乱序、重复、缺失、断连和不兼容版本编写契约测试
 

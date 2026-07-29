@@ -166,6 +166,9 @@ order, each able to reject with a typed reason recorded to the log:
    `AdapterAgentEvent` envelope: `eventId`, `agentKind`, `contractVersion`,
    `runId`, `agentSessionId`, monotonic `sequence`, `occurredAt`, and a
    payload union (`activity`, `attention`, `health`, `session_bound`).
+   Unhealthy health events require a typed reason and detail; `healthy`
+   forbids them. The wire reason union excludes `run_ended` — Run exit is a
+   Main-owned reconciliation fact, so a bridge can never report it.
 3. **Version-gate** — envelope `contractVersion` must equal the negotiated
    version from `probe`; mismatch degrades health and rejects.
 4. **Correlate** — `runId` must be the observed Run; `agentSessionId` must be
