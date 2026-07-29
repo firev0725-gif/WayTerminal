@@ -525,7 +525,10 @@ export function registerWorkspaceSessionIpcHandlers({
             sessionId: request.sessionId,
             cols: request.cols,
             rows: request.rows,
-            sender: event.sender
+            sender: event.sender,
+            // The contract makes the hint the observation selector: absent
+            // means unobserved, which is every Run in WP6 production.
+            agent: request.agent
           });
           return { ok: true as const, value: started };
         }

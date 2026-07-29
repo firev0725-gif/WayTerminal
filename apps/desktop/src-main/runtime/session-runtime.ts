@@ -19,6 +19,7 @@ import type {
   AgentLaunchSeam,
   AgentRunStartInput
 } from '../agent-status/agent-launch-coordinator';
+import type { AgentKind } from '../../src-shared/adapter-contract';
 import {
   consoleStructuredLogSink,
   serializeError,
@@ -185,7 +186,7 @@ export class SessionRuntime {
         context: {
           sessionId: input.sessionId,
           workspaceId: input.workspaceId,
-          agentType: input.agentType
+          agentKind: input.agentKind
         },
         error: serializeError(error)
       });
@@ -222,6 +223,12 @@ export class SessionRuntime {
     cols: number;
     rows: number;
     sender: WebContentsBoundary;
+    /**
+     * The request's Agent observation hint. Absent means unobserved — the
+     * contract makes this the selector, not the Session's persisted
+     * `agentType`, so an omitted hint can never quietly enable observation.
+     */
+    agent?: { kind: AgentKind } | undefined;
   }): Promise<{ runId: string; pid: number; sessionId: string }> {
     const startedAt = performance.now();
     if (!this.#acceptingRunStarts) {
@@ -298,7 +305,7 @@ export class SessionRuntime {
           runId: run.id,
           workspaceId: workspace.id,
           workspaceRoot: workspace.cwd,
-          agentType: session.agentType,
+          agentKind: input.agent?.kind ?? null,
           launch: {
             executablePath: resolvedLaunch.executablePath,
             args: resolvedLaunch.args,
@@ -512,6 +519,12 @@ export class SessionRuntime {
         'Session start'
       );
       rollingBack = true;
+      // The start path can fail after the Agent seam opened an observation —
+      // a throwing `ptyManager.start` never reaches `onExit`, which would
+      // otherwise leave the bridge, its pipeline, and the model's Run alive
+      // for the lifetime of the process. `runFinished` is idempotent, so
+      // calling it here is safe even when an exit callback did run.
+      this.#notifyAgentLayerRunFinished(session.id, run.id);
 
       if (
         pty !== undefined &&

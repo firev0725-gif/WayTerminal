@@ -1168,7 +1168,9 @@ describe('SessionRuntime Agent launch seam', () => {
     });
 
     expect(starts).toHaveLength(1);
-    expect(starts[0]).toMatchObject({ sessionId, agentType: 'none' });
+    // No hint on the request, so the seam is offered an unobserved Run — and
+    // may still replace the launch.
+    expect(starts[0]).toMatchObject({ sessionId, agentKind: null });
     expect(pty.lastStartRequest).toMatchObject({
       executable: 'C:\\agents\\wrapped.exe',
       args: ['--observe']
@@ -1244,6 +1246,69 @@ describe('SessionRuntime Agent launch seam', () => {
     expect(finished).toEqual([started.runId]);
   });
 
+  test('a PTY that fails to start still finishes the Agent seam', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new FakePtyManager();
+    pty.startError = new PtyManagerError(
+      'PTY_SPAWN_FAILED',
+      'spawn refused'
+    );
+    const finished: string[] = [];
+    const runtime = createRuntime(
+      persistence,
+      pty,
+      new RunOwnershipRegistry(),
+      {
+        runStarting: () => Promise.resolve(null),
+        runFinished(input) {
+          finished.push(input.runId);
+        }
+      }
+    );
+
+    await expect(
+      runtime.startSession({
+        sessionId,
+        cols: 80,
+        rows: 24,
+        sender: new FakeWebContents(46)
+      })
+    ).rejects.toBeInstanceOf(SessionRuntimeError);
+
+    // onExit never runs when start throws, so without the rollback
+    // notification the bridge, its pipeline, and the model's Run would stay
+    // alive for the lifetime of the process.
+    expect(finished).toHaveLength(1);
+  });
+
+  test('the request Agent hint, not the persisted agentType, selects observation', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new FakePtyManager();
+    const starts: AgentRunStartInput[] = [];
+    const runtime = createRuntime(
+      persistence,
+      pty,
+      new RunOwnershipRegistry(),
+      {
+        runStarting(input) {
+          starts.push(input);
+          return Promise.resolve(null);
+        },
+        runFinished() {}
+      }
+    );
+
+    await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(47),
+      agent: { kind: 'grok' }
+    });
+
+    expect(starts[0]?.agentKind).toBe('grok');
+  });
+
   test('returning null leaves the resolved launch exactly as it was', async () => {
     const { persistence, sessionId } = createPersistence();
     const withoutSeam = new FakePtyManager();
@@ -1312,6 +1377,7 @@ class FakePtyManager {
   readonly stopCalls: Array<{ runId: string; reason: string }> = [];
   /** What the runtime actually asked to start — the Agent seam's output. */
   lastStartRequest: StartPtyRequest | undefined;
+  startError: PtyManagerError | undefined;
   stopError: PtyManagerError | undefined;
   exitDuringStart = false;
   #run: PtyRun | undefined;
@@ -1335,6 +1401,9 @@ class FakePtyManager {
     listeners: StartPtyListeners = {}
   ): PtyRun {
     this.lastStartRequest = request;
+    if (this.startError !== undefined) {
+      throw this.startError;
+    }
     const run = {
       id: request.id ?? crypto.randomUUID(),
       pid: 4_242,

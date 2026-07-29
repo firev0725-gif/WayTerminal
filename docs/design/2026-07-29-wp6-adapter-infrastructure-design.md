@@ -334,6 +334,26 @@ Rules enforced inside the model (not by callers):
 
 ### Run-lifecycle seam
 
+**The request's `agent` hint is the observation selector**, not the Session's
+persisted `agentType`. Absent means unobserved. Selecting on `agentType`
+instead would let an omitted hint quietly enable observation the moment an
+Adapter is registered, and would ignore an explicit hint on a differently
+typed Session.
+
+The observed binding is published before `observe` is called, so no event can
+arrive ahead of the Session it belongs to. If `observe` then fails, the
+binding is **degraded rather than left claiming health it does not have**: the
+Session keeps its Agent identity — an Adapter is installed and compatible,
+only the bridge failed to open — and reporting that as "unobserved" would hide
+a real failure behind a plain shell's shape. The prepared launch is discarded
+in that case, because it points at a bridge that is not listening.
+
+The seam is finished from the **start-failure path as well as `onExit`**. A
+throwing `ptyManager.start` never reaches the exit callback, which would
+otherwise leave the bridge, its pipeline, and the model's Run alive for the
+lifetime of the process; `runFinished` is idempotent, so notifying from both
+is safe.
+
 `SessionRuntime` gains one narrow notification point, not Adapter knowledge:
 after a Run is created and before it is returned, an optional
 `AgentLaunchCoordinator` (Main composition root wiring Registry → pipeline →
