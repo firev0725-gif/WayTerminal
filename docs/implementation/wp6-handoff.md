@@ -12,7 +12,7 @@ and Sources of Truth are binding, not advisory.
 | | |
 |---|---|
 | `main` | `b726e63`, synced with `origin/main`; WP6-01 … WP6-05 merged |
-| Working branch | `feat/wp6-06-agent-status-store`, based on `b726e63` |
+| Working branch | `feat/wp6-06-agent-status-store`, PR #17 open against `main` |
 | Working tree | clean |
 
 WP6-06 gate: 384/384 tests, lint, typecheck, production build.
@@ -77,12 +77,12 @@ WP6-06 gate: 384/384 tests, lint, typecheck, production build.
   reference Adapter (PR #10), WP6-03 AdapterEventPipeline (PR #11), WP6-04
   AgentStatusModel (PR #13), and WP6-05 Run-lifecycle seam + Main composition
   (PR #15) are **merged to `main`**. WP6-06 is implemented on
-  `feat/wp6-06-agent-status-store`: Main/Preload validate both directions of
-  the AgentStatus IPC boundary, a successful snapshot subscribes the
-  Renderer to revisioned pushes, and a policy-free Pinia store hydrates the
-  Active Workspace only after WP5 ownership reconciliation. No UI chrome or
-  persistence was added. WP6-07 remains pending and is blocked by #14 and
-  #16.
+  `feat/wp6-06-agent-status-store` and in review on PR #17: Main/Preload
+  validate both directions of the AgentStatus IPC boundary, a successful
+  snapshot subscribes the Renderer to revisioned pushes, and a policy-free
+  Pinia store hydrates the Active Workspace only after WP5 ownership
+  reconciliation. No UI chrome or persistence was added. WP6-07 remains
+  pending and is blocked by #14 and #16.
 - **WP6-03 decisions worth carrying forward** (all recorded in the design
   doc): the per-Run token rides on a submission wrapper
   (`adapterBridgeSubmissionSchema`), never inside the event envelope;
