@@ -5,6 +5,8 @@ import { AgentStatusModel } from '../src-main/agent-status/agent-status-model';
 import { AdapterRegistry } from '../src-main/adapters/adapter-registry';
 import type { StructuredLogEntry } from '../src-main/observability/structured-logger';
 
+import type { AgentKind } from '../src-shared/adapter-contract';
+
 import { ReferenceAdapter } from './support/reference-adapter';
 
 const SESSION_ID = 'c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f';
@@ -28,13 +30,13 @@ function harness(adapter?: ReferenceAdapter) {
   return { coordinator, model, entries };
 }
 
-function startInput(agentType: string | null) {
+function startInput(agentKind: AgentKind | null) {
   return {
     sessionId: SESSION_ID,
     runId: RUN_ID,
     workspaceId: WORKSPACE_ID,
     workspaceRoot: 'C:\\workspace',
-    agentType,
+    agentKind,
     launch: {
       executablePath: 'pwsh.exe',
       args: ['-NoLogo'],
@@ -48,7 +50,7 @@ describe('AgentLaunchCoordinator', () => {
   test('an unobserved Session leaves the launch untouched', async () => {
     const { coordinator, model } = harness();
 
-    const replacement = await coordinator.runStarting(startInput('none'));
+    const replacement = await coordinator.runStarting(startInput(null));
 
     expect(replacement).toBeNull();
     // The Session still gets a Snapshot, so the read model knows this Run
@@ -61,15 +63,16 @@ describe('AgentLaunchCoordinator', () => {
     });
   });
 
-  test('a launchable but unobservable Agent type never reaches the registry', async () => {
-    const { coordinator, model } = harness(
-      new ReferenceAdapter({ agentKind: 'grok' })
-    );
+  test('an omitted hint never enables observation, even with an Adapter registered', async () => {
+    const adapter = new ReferenceAdapter({ agentKind: 'grok' });
+    const { coordinator, model } = harness(adapter);
 
-    // 'generic' is a persisted AgentType with no Adapter kind.
-    const replacement = await coordinator.runStarting(startInput('generic'));
+    // The contract makes the request hint the selector; a Session whose
+    // persisted agentType is 'grok' is still unobserved without one.
+    const replacement = await coordinator.runStarting(startInput(null));
 
     expect(replacement).toBeNull();
+    expect(adapter.prepareLaunchCalls).toEqual([]);
     expect(model.snapshot(SESSION_ID)?.agentKind).toBeNull();
   });
 
@@ -140,6 +143,44 @@ describe('AgentLaunchCoordinator', () => {
       agentKind: null,
       integrationHealth: 'healthy'
     });
+  });
+
+  test('a bridge that fails to open never leaves a healthy observed binding', async () => {
+    class UnopenableAdapter extends ReferenceAdapter {
+      override observe(): Promise<never> {
+        return Promise.reject(new Error('loopback bind failed'));
+      }
+    }
+    const { coordinator, model, entries } = harness(
+      new UnopenableAdapter({ agentKind: 'grok' })
+    );
+
+    const replacement = await coordinator.runStarting(startInput('grok'));
+
+    // The prepared launch points at a bridge that is not listening, so the
+    // Run starts on the untouched original launch.
+    expect(replacement).toBeNull();
+
+    const snapshot = model.snapshot(SESSION_ID);
+    // The Session keeps its Agent identity — an Adapter is installed and
+    // compatible, only the bridge failed — but must not claim health it
+    // does not have.
+    expect(snapshot).toMatchObject({
+      agentKind: 'grok',
+      activity: 'unknown',
+      attention: 'unknown',
+      integrationHealth: 'unavailable',
+      degradation: {
+        reason: 'bridge_disconnected',
+        detail: 'the Agent Observation Bridge could not be opened'
+      }
+    });
+    expect(
+      entries.filter((entry) => entry.event === 'agent.bridge.opened')
+    ).toHaveLength(0);
+    expect(
+      entries.filter((entry) => entry.event === 'agent.bridge.failed')
+    ).toHaveLength(1);
   });
 
   test('run teardown disposes the observation exactly once and is idempotent', async () => {

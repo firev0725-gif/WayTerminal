@@ -1,7 +1,4 @@
-import {
-  agentKindSchema,
-  type AgentKind
-} from '../../src-shared/adapter-contract';
+import type { AgentKind } from '../../src-shared/adapter-contract';
 import { AdapterEventPipeline } from '../adapters/adapter-event-pipeline';
 import type { AdapterRegistry } from '../adapters/adapter-registry';
 import {
@@ -29,8 +26,13 @@ export interface AgentRunStartInput {
   readonly runId: string;
   readonly workspaceId: string;
   readonly workspaceRoot: string;
-  /** The Session's persisted Agent type; not every value is observable. */
-  readonly agentType: string | null;
+  /**
+   * The start request's Agent observation hint. `null` means unobserved.
+   * This is the selector, not the Session's persisted `agentType`: an
+   * omitted hint must never quietly enable observation once an Adapter is
+   * registered, and an explicit hint must not be ignored.
+   */
+  readonly agentKind: AgentKind | null;
   readonly launch: AgentRunLaunch;
 }
 
@@ -91,7 +93,7 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
   async runStarting(
     input: AgentRunStartInput
   ): Promise<AgentRunLaunch | null> {
-    const agentKind = this.#observableKind(input.agentType);
+    const agentKind = input.agentKind;
     const adapter =
       agentKind === null ? undefined : this.#registry.get(agentKind);
     if (agentKind === null || adapter === undefined) {
@@ -155,7 +157,34 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
       consumer: this.#model,
       logSink: this.#logSink
     });
-    const observation = await adapter.observe(prepared, pipeline);
+
+    let observation: AgentObservation;
+    try {
+      observation = await adapter.observe(prepared, pipeline);
+    } catch (error) {
+      // The binding is already published, and it must not be left claiming a
+      // healthy integration that does not exist. The Session keeps its Agent
+      // identity — an Adapter is installed and compatible, only the bridge
+      // failed to open, and reporting that as "unobserved" would hide a real
+      // failure behind a plain shell's shape.
+      this.#model.degrade({
+        runId: input.runId,
+        agentSessionId: null,
+        reason: 'bridge_disconnected',
+        detail: 'the Agent Observation Bridge could not be opened',
+        axes: ['activity', 'attention']
+      });
+      this.#log('warn', 'agent.bridge.failed', input.runId, {
+        sessionId: input.sessionId,
+        agentKind,
+        adapterVersion: probe.adapterVersion,
+        reason: 'observe_failed'
+      }, error);
+      // The prepared launch points at a bridge that is not listening, so the
+      // Run starts on the untouched original launch instead.
+      return null;
+    }
+
     this.#active.set(input.runId, {
       sessionId: input.sessionId,
       pipeline,
@@ -204,18 +233,6 @@ export class AgentLaunchCoordinator implements AgentLaunchSeam {
         reason: 'dispose_failed'
       }, error);
     });
-  }
-
-  /**
-   * The Adapter-addressable kinds are a subset of the persisted `AgentType`:
-   * `generic` and `none` Sessions are launchable but never observable.
-   */
-  #observableKind(agentType: string | null): AgentKind | null {
-    if (agentType === null) {
-      return null;
-    }
-    const parsed = agentKindSchema.safeParse(agentType);
-    return parsed.success ? parsed.data : null;
   }
 
   #log(
