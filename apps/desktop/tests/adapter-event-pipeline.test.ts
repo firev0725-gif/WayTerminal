@@ -809,6 +809,10 @@ describe('AdapterEventPipeline correlation and capability gating', () => {
     emit(wireEvent({ eventId: 'event-0', sequence: 0 }));
     pipeline.close();
     pipeline.close();
+    pipeline.closeWithFailure(
+      'dispose_failed',
+      new Error('late contradictory outcome')
+    );
 
     expect(pipeline.closed).toBe(true);
     // Run-lifecycle reconciliation owns what an ended Run's axes read.
@@ -816,5 +820,63 @@ describe('AdapterEventPipeline correlation and capability gating', () => {
     expect(
       entries.filter((entry) => entry.event === 'agent.bridge.closed')
     ).toHaveLength(1);
+    expect(
+      entries.filter((entry) => entry.event === 'agent.bridge.failed')
+    ).toHaveLength(0);
+  });
+
+  test('stopAccepting seals intake without a terminal claim until failure is known', () => {
+    const { pipeline, applied, degradations, entries } = harness();
+
+    pipeline.stopAccepting();
+
+    expect(pipeline.closed).toBe(true);
+    expect(
+      entries.filter(
+        (entry) =>
+          entry.event === 'agent.bridge.closed' ||
+          entry.event === 'agent.bridge.failed'
+      )
+    ).toEqual([]);
+
+    pipeline.submit(submission(wireEvent()));
+    expect(applied).toEqual([]);
+    expect(rejections(entries)).toEqual([
+      expect.objectContaining({
+        context: expect.objectContaining({
+          stage: 'closed',
+          reason: 'pipeline_closed'
+        })
+      })
+    ]);
+
+    pipeline.closeWithFailure(
+      'dispose_failed',
+      new Error('disposal rejected')
+    );
+    pipeline.close();
+
+    expect(degradations).toEqual([]);
+    expect(
+      entries.filter((entry) => entry.event === 'agent.bridge.closed')
+    ).toHaveLength(0);
+    expect(
+      entries.filter((entry) => entry.event === 'agent.bridge.failed')
+    ).toEqual([
+      expect.objectContaining({
+        component: 'adapter-event-pipeline',
+        context: expect.objectContaining({
+          agentKind: 'grok',
+          adapterVersion: ADAPTER_VERSION,
+          runId: RUN_ID,
+          sessionId: SESSION_ID,
+          reason: 'dispose_failed'
+        }),
+        error: expect.objectContaining({
+          name: 'Error',
+          message: 'disposal rejected'
+        })
+      })
+    ]);
   });
 });

@@ -151,7 +151,10 @@ interface AgentAdapter {
   invisibly: the input is immutable and the output is the only launch).
 - `observe` starts the Agent Observation Bridge for one Run and returns an
   `AgentObservation` handle exposing `dispose(): Promise<void>`. Disposal is
-  idempotent, bounded, and distinguishes clean teardown from bridge failure.
+  idempotent and bounded. Teardown seals event intake synchronously, then
+  records exactly one terminal outcome only after disposal settles: clean
+  close on success, bridge failure on synchronous throw or asynchronous
+  rejection.
 - `AdapterEventSink.submit(raw: unknown)` is the single entry for bridge
   output. It accepts unknown wire data; validation happens in the pipeline,
   never in the Adapter.
@@ -369,11 +372,12 @@ Run that asked for an Agent and did not get one must never be indistinguishable
 from a plain shell that never asked — which of the failures occurred is exactly
 what a user needs to diagnose it. **Only a `null` hint means unobserved**; a
 hint naming a kind nothing is registered for is an establishment failure
-(`not_installed`) like any other. When `observe` rejects the pipeline is
-closed before the failure is recorded, because `observe` may have retained the
-sink before failing a later step, and a retained producer could otherwise
+(`not_installed`) like any other. When `observe` rejects the pipeline stops
+accepting before the failure is recorded, because `observe` may have retained
+the sink before failing a later step, and a retained producer could otherwise
 submit valid events that overwrite the failure while the fallback PTY runs
-with no observation at all.
+with no observation at all. Stopping acceptance does not emit a clean close:
+the pipeline records `observe_failed` as that bridge's one terminal outcome.
 
 **Adapter code may fail in either shape, and both are contained.** `probe`
 answers with a typed failure rather than rejecting — `capabilities()` is
@@ -381,9 +385,14 @@ Adapter code like any other, and a caller cannot decide what an unprobeable
 Adapter means if the probe escapes instead of answering — and the coordinator
 still routes a rejected probe through the establishment path. Likewise
 `dispose()` is declared async but may throw synchronously before returning a
-Promise, so the invocation is guarded as well as the rejection; otherwise the
-`.catch` is never attached and the seam's non-throwing contract breaks on the
-shutdown path. These reasons are degradations, not events:
+Promise, so the invocation is guarded as well as the rejection; otherwise no
+Promise handler is attached and the seam's non-throwing contract breaks on
+the shutdown path. `runFinished` first calls `pipeline.stopAccepting()`, then
+finalizes the pipeline with `close()` only after disposal succeeds or
+`closeWithFailure('dispose_failed', error)` for either failure shape. The
+pipeline owns the one-terminal-event invariant and the full
+Adapter/Run/Session correlation; the coordinator owns only the knowledge of
+which lifecycle outcome occurred. These reasons are degradations, not events:
 the wire health union excludes all of them, since a live bridge proves by
 existing that the Adapter was installed, version-detected, and launched.
 
@@ -445,10 +454,11 @@ Required structured events (no content, IDs and versions only):
 
 - `agent.adapter.probed` — kind, probed version, compatible/reason.
 - `agent.bridge.opened` / `agent.bridge.closed` / `agent.bridge.failed` —
-  Run, agentSessionId, reason where applicable. The pipeline owns the two
-  terminal transitions and emits `closed` / `failed`; `opened` belongs to the
-  `observe` wiring in the Main composition root (WP6-05), which is what
-  actually opens the bridge.
+  Run, agentSessionId, reason where applicable. The pipeline owns both
+  terminal transitions and permits exactly one: `stopAccepting()` seals
+  intake without claiming an outcome, then `close()` or `closeWithFailure()`
+  emits `closed` or `failed`. `opened` belongs to the `observe` wiring in the
+  Main composition root (WP6-05), which is what actually opens the bridge.
 - `agent.event.rejected` — stage, typed reason, adapter kind, probed adapter
   version, Run, agentSessionId, last accepted eventId. Kind and version are
   not optional: with several Adapters, or several installations of one

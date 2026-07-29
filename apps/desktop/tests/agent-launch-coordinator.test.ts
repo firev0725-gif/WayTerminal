@@ -46,6 +46,14 @@ function startInput(agentKind: AgentKind | null) {
   };
 }
 
+function bridgeTerminalEntries(entries: readonly StructuredLogEntry[]) {
+  return entries.filter(
+    (entry) =>
+      entry.event === 'agent.bridge.closed' ||
+      entry.event === 'agent.bridge.failed'
+  );
+}
+
 describe('AgentLaunchCoordinator', () => {
   test('an unobserved Session leaves the launch untouched', async () => {
     const { coordinator, model } = harness();
@@ -283,6 +291,19 @@ describe('AgentLaunchCoordinator', () => {
     expect(
       entries.filter((entry) => entry.event === 'agent.bridge.failed')
     ).toHaveLength(1);
+    expect(
+      entries.filter((entry) => entry.event === 'agent.bridge.closed')
+    ).toHaveLength(0);
+    expect(bridgeTerminalEntries(entries)).toHaveLength(1);
+    expect(bridgeTerminalEntries(entries)[0]).toMatchObject({
+      component: 'adapter-event-pipeline',
+      context: {
+        sessionId: SESSION_ID,
+        agentKind: 'grok',
+        adapterVersion: '1.0.0-test',
+        reason: 'observe_failed'
+      }
+    });
   });
 
   test('run teardown disposes the observation exactly once and is idempotent', async () => {
@@ -295,6 +316,12 @@ describe('AgentLaunchCoordinator', () => {
 
     coordinator.runFinished({ sessionId: SESSION_ID, runId: RUN_ID });
     coordinator.runFinished({ sessionId: SESSION_ID, runId: RUN_ID });
+    // The terminal record describes the disposal outcome, so a clean close
+    // cannot be emitted before the disposal Promise settles successfully.
+    expect(
+      entries.filter((entry) => entry.event === 'agent.bridge.closed')
+    ).toHaveLength(0);
+    await Promise.resolve();
 
     expect(adapter.disposeCount).toBe(1);
     expect(model.snapshot(SESSION_ID)?.runId).toBeNull();
@@ -325,11 +352,13 @@ describe('AgentLaunchCoordinator', () => {
 
   test('a synchronously throwing dispose is reported, not rethrown', async () => {
     class SyncThrowingAdapter extends ReferenceAdapter {
+      retainedSink: Parameters<ReferenceAdapter['observe']>[1] | null = null;
+
       override observe(
         launch: Parameters<ReferenceAdapter['observe']>[0],
         sink: Parameters<ReferenceAdapter['observe']>[1]
       ): ReturnType<ReferenceAdapter['observe']> {
-        void sink;
+        this.retainedSink = sink;
         return Promise.resolve({
           runId: launch.bridge.runId,
           // Declared async, but throws before ever returning a Promise.
@@ -339,9 +368,8 @@ describe('AgentLaunchCoordinator', () => {
         });
       }
     }
-    const { coordinator, entries } = harness(
-      new SyncThrowingAdapter({ agentKind: 'grok' })
-    );
+    const adapter = new SyncThrowingAdapter({ agentKind: 'grok' });
+    const { coordinator, entries } = harness(adapter);
     await coordinator.runStarting(startInput('grok'));
 
     expect(() => {
@@ -353,6 +381,105 @@ describe('AgentLaunchCoordinator', () => {
         (entry) =>
           entry.event === 'agent.bridge.failed' &&
           entry.context.reason === 'dispose_failed'
+      )
+    ).toHaveLength(1);
+    expect(
+      entries.filter((entry) => entry.event === 'agent.bridge.closed')
+    ).toHaveLength(0);
+    expect(bridgeTerminalEntries(entries)).toHaveLength(1);
+    expect(bridgeTerminalEntries(entries)[0]).toMatchObject({
+      component: 'adapter-event-pipeline',
+      context: {
+        sessionId: SESSION_ID,
+        agentKind: 'grok',
+        adapterVersion: '1.0.0-test',
+        reason: 'dispose_failed'
+      }
+    });
+
+    adapter.retainedSink?.submit({
+      authToken: 'test-auth-token',
+      event: {
+        eventId: 'event-after-sync-failure',
+        agentKind: 'grok',
+        contractVersion: 1,
+        runId: RUN_ID,
+        agentSessionId: 'agent-session-1',
+        sequence: 0,
+        occurredAt: '2026-07-29T07:30:00.000Z',
+        payload: { type: 'activity', activity: 'working' }
+      }
+    });
+    expect(
+      entries.filter(
+        (entry) =>
+          entry.event === 'agent.event.rejected' &&
+          entry.context.reason === 'pipeline_closed'
+      )
+    ).toHaveLength(1);
+  });
+
+  test('an asynchronously rejected dispose records only failure and seals the pipeline', async () => {
+    class AsyncRejectingAdapter extends ReferenceAdapter {
+      retainedSink: Parameters<ReferenceAdapter['observe']>[1] | null = null;
+
+      override observe(
+        launch: Parameters<ReferenceAdapter['observe']>[0],
+        sink: Parameters<ReferenceAdapter['observe']>[1]
+      ): ReturnType<ReferenceAdapter['observe']> {
+        this.retainedSink = sink;
+        return Promise.resolve({
+          runId: launch.bridge.runId,
+          dispose: () => Promise.reject(new Error('async teardown failed'))
+        });
+      }
+    }
+    const adapter = new AsyncRejectingAdapter({ agentKind: 'grok' });
+    const { coordinator, entries } = harness(adapter);
+    await coordinator.runStarting(startInput('grok'));
+
+    coordinator.runFinished({ sessionId: SESSION_ID, runId: RUN_ID });
+    await Promise.resolve();
+
+    expect(
+      entries.filter(
+        (entry) =>
+          entry.event === 'agent.bridge.failed' &&
+          entry.context.reason === 'dispose_failed'
+      )
+    ).toHaveLength(1);
+    expect(
+      entries.filter((entry) => entry.event === 'agent.bridge.closed')
+    ).toHaveLength(0);
+    expect(bridgeTerminalEntries(entries)).toHaveLength(1);
+    expect(bridgeTerminalEntries(entries)[0]).toMatchObject({
+      component: 'adapter-event-pipeline',
+      context: {
+        sessionId: SESSION_ID,
+        agentKind: 'grok',
+        adapterVersion: '1.0.0-test',
+        reason: 'dispose_failed'
+      }
+    });
+
+    adapter.retainedSink?.submit({
+      authToken: 'test-auth-token',
+      event: {
+        eventId: 'event-after-async-failure',
+        agentKind: 'grok',
+        contractVersion: 1,
+        runId: RUN_ID,
+        agentSessionId: 'agent-session-1',
+        sequence: 0,
+        occurredAt: '2026-07-29T07:31:00.000Z',
+        payload: { type: 'activity', activity: 'working' }
+      }
+    });
+    expect(
+      entries.filter(
+        (entry) =>
+          entry.event === 'agent.event.rejected' &&
+          entry.context.reason === 'pipeline_closed'
       )
     ).toHaveLength(1);
   });
