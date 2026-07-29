@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   closeSync,
   existsSync,
@@ -17,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const desktopDirectory = path.resolve(scriptDirectory, '..');
+const projectRoot = path.resolve(desktopDirectory, '..', '..');
 const require = createRequire(import.meta.url);
 const externalExecutable =
   process.env['WAYTERMINAL_VALIDATION_EXECUTABLE'];
@@ -56,6 +58,15 @@ const allInOneRoot = path.join(rootsDirectory, 'AllInOne');
 const deployRoot = path.join(rootsDirectory, 'Deploy');
 const missingRoot = path.join(rootsDirectory, 'MissingRoot');
 const reportPath = path.join(validationDirectory, 'report.json');
+const screenshotPath = process.env['WAYTERMINAL_VALIDATION_SCREENSHOT'];
+if (screenshotPath !== undefined) {
+  assert.equal(
+    path.isAbsolute(screenshotPath),
+    true,
+    `Validation screenshot path must be absolute: ${screenshotPath}`
+  );
+  mkdirSync(path.dirname(screenshotPath), { recursive: true });
+}
 const ansiCsiPattern = new RegExp(
   `${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`,
   'gu'
@@ -738,30 +749,35 @@ async function assertPrimaryActionAffordances(client) {
           borderTopWidth: style.borderTopWidth,
           borderTopStyle: style.borderTopStyle,
           borderTopColor: style.borderTopColor,
-          visibleBorder:
-            Number.parseFloat(style.borderTopWidth) > 0 &&
-            style.borderTopStyle !== 'none' &&
-            style.borderTopColor !== 'rgba(0, 0, 0, 0)',
+          visibleBorder: [
+            ['Top', style.borderTopWidth, style.borderTopStyle, style.borderTopColor],
+            ['Right', style.borderRightWidth, style.borderRightStyle, style.borderRightColor],
+            ['Bottom', style.borderBottomWidth, style.borderBottomStyle, style.borderBottomColor],
+            ['Left', style.borderLeftWidth, style.borderLeftStyle, style.borderLeftColor]
+          ].some(
+            ([, width, borderStyle, color]) =>
+              Number.parseFloat(width) > 0 &&
+              borderStyle !== 'none' &&
+              color !== 'rgba(0, 0, 0, 0)'
+          ),
           visibleBackground:
             style.backgroundColor !== 'rgba(0, 0, 0, 0)'
         };
       };
       const titlebar = document.querySelector('.window-bar');
       const titlebarRect = titlebar?.getBoundingClientRect();
-      const titlebarItems = [
-        '.brand-button',
-        '.window-title',
-        '.workspace-selector',
-        '.window-actions'
-      ].map((selector) => {
+      const titlebarItems = ['.brand-button', '.workspace-selector'].map((selector) => {
         const rect = document.querySelector(selector)?.getBoundingClientRect();
         return rect === undefined
           ? null
           : {
               selector,
+              left: rect.left,
+              right: rect.right,
               top: rect.top,
               bottom: rect.bottom,
-              center: rect.top + rect.height / 2
+              center: rect.top + rect.height / 2,
+              height: rect.height
             };
       });
       const titlebarCenter =
@@ -782,29 +798,23 @@ async function assertPrimaryActionAffordances(client) {
             panel instanceof HTMLElement &&
             getComputedStyle(panel).display === 'none';
         })(),
-        titlebarAlignment:
+        titlebarGeometry:
           titlebarRect === undefined ||
           titlebarCenter === null ||
           titlebarItems.some((item) => item === null)
             ? null
             : {
-                allInside: titlebarItems.every(
-                  (item) =>
-                    item.top >= titlebarRect.top &&
-                    item.bottom <= titlebarRect.bottom
-                ),
-                maxCenterDelta: Math.max(
-                  ...titlebarItems.map((item) =>
-                    Math.abs(item.center - titlebarCenter)
-                  )
-                ),
+                titlebarTop: titlebarRect.top,
+                titlebarBottom: titlebarRect.bottom,
+                titlebarCenter,
+                viewportWidth: window.innerWidth,
                 items: titlebarItems
               }
       };
     })()
   `);
   const {
-    titlebarAlignment,
+    titlebarGeometry,
     promptDefaultCollapsed,
     ...actions
   } = result;
@@ -836,21 +846,29 @@ async function assertPrimaryActionAffordances(client) {
       `${name} button has no visible background: ${JSON.stringify(measurement)}`
     );
   }
-  assert.notEqual(titlebarAlignment, null, 'titlebar items are missing');
+  assert.notEqual(titlebarGeometry, null, 'titlebar items are missing');
   assert.equal(
     promptDefaultCollapsed,
     true,
     'Prompt Composer is not collapsed by default'
   );
+  const [brandGeometry, selectorGeometry] = titlebarGeometry.items;
   assert.equal(
-    titlebarAlignment.allInside,
+    brandGeometry.top >= titlebarGeometry.titlebarTop &&
+      brandGeometry.bottom <= titlebarGeometry.titlebarBottom &&
+      Math.abs(brandGeometry.center - titlebarGeometry.titlebarCenter) <= 1,
     true,
-    `titlebar items overflow their row: ${JSON.stringify(titlebarAlignment)}`
+    `brand is not centered inside the native titlebar: ${JSON.stringify(titlebarGeometry)}`
   );
   assert.equal(
-    titlebarAlignment.maxCenterDelta <= 1,
+    selectorGeometry.left >= 0 &&
+      selectorGeometry.right <= titlebarGeometry.viewportWidth &&
+      selectorGeometry.top >= titlebarGeometry.titlebarTop &&
+      selectorGeometry.top < titlebarGeometry.titlebarBottom &&
+      selectorGeometry.bottom > titlebarGeometry.titlebarBottom &&
+      selectorGeometry.height >= 48,
     true,
-    `titlebar items are not vertically centered: ${JSON.stringify(titlebarAlignment)}`
+    `floating Workspace capsule does not bridge titlebar and canvas: ${JSON.stringify(titlebarGeometry)}`
   );
   return actions;
 }
@@ -1058,12 +1076,15 @@ async function stopSession(client, sessionId) {
 
 async function assertRunCwd(client, live, expectedRoot, marker) {
   await client.evaluate('window.__wp45DataEvents = []');
-  const expectedSignature = Buffer.from(expectedRoot, 'utf8').toString(
-    'base64'
-  );
+  const expectedSignature = createHash('sha256')
+    .update(expectedRoot, 'utf8')
+    .digest('hex')
+    .toUpperCase()
+    .slice(0, 32);
   const command =
-    `[Convert]::ToBase64String(` +
-    `[Text.Encoding]::UTF8.GetBytes((Get-Location).Path))\r`;
+    `([Convert]::ToHexString(` +
+    `[Security.Cryptography.SHA256]::HashData(` +
+    `[Text.Encoding]::UTF8.GetBytes((Get-Location).Path)))).Substring(0,32)\r`;
   expectOk(
     await client.evaluate(`
       window.wayterminal.terminal.write(${JSON.stringify({
@@ -1099,14 +1120,11 @@ async function assertRunCwd(client, live, expectedRoot, marker) {
       .map((event) => event.data)
       .join('');
     const compact = compactTerminalText(text);
-    const decodedPaths = collectBase64WindowsPaths(compact);
     const diagnostics = {
       matchingEventCount: matchingEvents.length,
       receivedByteLength: Buffer.byteLength(text, 'utf8'),
       expectedSignatureSeen: compact.includes(expectedSignature),
-      decodedPathCandidates: decodedPaths.map((candidate) =>
-        candidate.replaceAll(validationDirectory, '<validation>')
-      )
+      observedSignatures: compact.match(/[A-F0-9]{32}/gu) ?? []
     };
     throw new Error(
       `${marker} output diagnostics: ${JSON.stringify(diagnostics)}`,
@@ -1592,15 +1610,129 @@ function compactTerminalText(text) {
     .replaceAll(/\r\n|\n|\r/gu, '');
 }
 
-function collectBase64WindowsPaths(text) {
-  const paths = new Set();
-  for (const token of text.match(/[A-Za-z0-9+/]{16,}={0,2}/gu) ?? []) {
-    const decoded = Buffer.from(token, 'base64').toString('utf8');
-    if (path.win32.isAbsolute(decoded)) {
-      paths.add(decoded);
+async function captureRendererScreenshot(client, outputPath) {
+  const width = 1704;
+  const height = 923;
+  await client.send('Emulation.setDeviceMetricsOverride', {
+    width,
+    height,
+    deviceScaleFactor: 1,
+    mobile: false,
+    screenWidth: width,
+    screenHeight: height
+  });
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const viewport = await client.evaluate(`
+    ({
+      width: window.innerWidth,
+      height: window.innerHeight,
+      devicePixelRatio: window.devicePixelRatio
+    })
+  `);
+  assert.equal(viewport.width, width);
+  assert.equal(viewport.height, height);
+  assert.equal(
+    Math.abs(viewport.devicePixelRatio - 1) < 0.000_001,
+    true,
+    `Expected devicePixelRatio 1, got ${viewport.devicePixelRatio}`
+  );
+  const capture = await client.send('Page.captureScreenshot', {
+    format: 'png',
+    fromSurface: true,
+    captureBeyondViewport: false
+  });
+  writeFileSync(outputPath, Buffer.from(capture.data, 'base64'));
+  await client.send('Emulation.clearDeviceMetricsOverride');
+  return viewport;
+}
+
+async function assertGlassShellResponsive(client) {
+  const results = [];
+  for (const width of [1120, 800]) {
+    await client.send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height: 923,
+      deviceScaleFactor: 1,
+      mobile: false,
+      screenWidth: width,
+      screenHeight: 923
+    });
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    const result = await client.evaluate(`
+      (() => {
+        const isVisible = (selector) => {
+          const element = document.querySelector(selector);
+          if (!(element instanceof HTMLElement)) {
+            return false;
+          }
+          const rect = element.getBoundingClientRect();
+          return getComputedStyle(element).display !== 'none' &&
+            rect.width > 0 && rect.height > 0;
+        };
+        const insideViewport = (selector) => {
+          const element = document.querySelector(selector);
+          if (!(element instanceof HTMLElement)) {
+            return false;
+          }
+          const rect = element.getBoundingClientRect();
+          return rect.left >= 0 && rect.right <= window.innerWidth &&
+            rect.top >= 0 && rect.bottom <= window.innerHeight;
+        };
+        const heading = document.querySelector('.terminal-heading');
+        const breadcrumb = document.querySelector('.breadcrumb');
+        const headingMeta = document.querySelector('.terminal-heading-meta');
+        const headingRect = heading?.getBoundingClientRect();
+        const breadcrumbRect = breadcrumb?.getBoundingClientRect();
+        const headingMetaRect = headingMeta?.getBoundingClientRect();
+        return {
+          width: window.innerWidth,
+          horizontalOverflow:
+            document.documentElement.scrollWidth > window.innerWidth,
+          sessionVisible: isVisible('.session-sidebar'),
+          filesVisible: isVisible('.file-sidebar'),
+          tabsToggleVisible: isVisible('.window-actions .tabs-toggle'),
+          filesToggleVisible: isVisible('.window-actions .files-toggle'),
+          selectorInside: insideViewport('.workspace-selector'),
+          statusbarInside: insideViewport('.terminal-statusbar'),
+          headingFits:
+            headingRect !== undefined &&
+            breadcrumbRect !== undefined &&
+            headingMetaRect !== undefined &&
+            breadcrumbRect.left >= headingRect.left &&
+            breadcrumbRect.right <= headingMetaRect.left &&
+            headingMetaRect.right <= headingRect.right
+        };
+      })()
+    `);
+    assert.equal(result.width, width);
+    assert.equal(
+      result.horizontalOverflow,
+      false,
+      `glass shell overflows horizontally at ${width}px: ${JSON.stringify(result)}`
+    );
+    assert.equal(result.selectorInside, true);
+    assert.equal(result.statusbarInside, true);
+    assert.equal(
+      result.headingFits,
+      true,
+      `terminal heading overflows at ${width}px: ${JSON.stringify(result)}`
+    );
+    if (width === 1120) {
+      assert.equal(result.sessionVisible, true);
+      assert.equal(result.filesVisible, false);
+      assert.equal(result.tabsToggleVisible, false);
+      assert.equal(result.filesToggleVisible, true);
+    } else {
+      assert.equal(result.sessionVisible, false);
+      assert.equal(result.filesVisible, false);
+      assert.equal(result.tabsToggleVisible, true);
+      assert.equal(result.filesToggleVisible, true);
     }
+    results.push(result);
   }
-  return [...paths];
+  await client.send('Emulation.clearDeviceMetricsOverride');
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  return results;
 }
 
 class CdpClient {
@@ -1691,7 +1823,7 @@ try {
   assert.deepEqual(empty.liveRuns, []);
   record('fresh empty database', 'zero Workspaces and zero live Runs');
 
-  let snapshot = await createWorkspace(cdp, 'AllInOne', allInOneRoot);
+  let snapshot = await createWorkspace(cdp, 'WayTerminal', allInOneRoot);
   const allInOneId = snapshot.activeWorkspace.workspace.id;
   const initialAllInOneSessionId =
     snapshot.activeWorkspace.sessions[0].session.id;
@@ -1708,7 +1840,7 @@ try {
   );
   record(
     'create two Workspaces',
-    `AllInOne=${allInOneId}, Deploy=${deployId}, idle Sessions only`
+    `WayTerminal=${allInOneId}, Deploy=${deployId}, idle Sessions only`
   );
 
   const duplicate = await cdp.evaluate(`
@@ -1732,7 +1864,7 @@ try {
   const actionAffordances = await assertPrimaryActionAffordances(cdp);
   record(
     'primary action affordances',
-    `New Workspace ${actionAffordances.newWorkspace.width}px, New session ${actionAffordances.newSession.width}px, and collapsed Prompt ${actionAffordances.promptToggle.width}px; all unclipped, uncovered, bordered, and filled; titlebar groups share one centered row`
+    `New Workspace ${actionAffordances.newWorkspace.width}px, New session ${actionAffordances.newSession.width}px, and collapsed Prompt ${actionAffordances.promptToggle.width}px; all unclipped, uncovered, bordered, and filled; the brand stays centered in native chrome while the Workspace capsule bridges chrome and canvas`
   );
   const newSessionId = await createSessionFromUi(cdp);
   let live = await waitForStartedSession(
@@ -1770,17 +1902,69 @@ try {
     'Ctrl+V and Shift+Insert each reached the PTY exactly once'
   );
 
+  if (screenshotPath !== undefined) {
+    expectOk(
+      await cdp.evaluate(`
+        window.wayterminal.terminal.write(
+          ${JSON.stringify({
+            runId: live.run.id,
+            data: '\u0003\r'
+          })}
+        )
+      `),
+      'terminal.write(glass-shell clear pending input)'
+    );
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const captureCommand =
+      `Set-Location -LiteralPath ${JSON.stringify(projectRoot)}; codex\r`;
+    expectOk(
+      await cdp.evaluate(`
+        window.wayterminal.terminal.write(${JSON.stringify({
+          runId: live.run.id,
+          data: captureCommand
+        })})
+      `),
+      'terminal.write(glass-shell capture content)'
+    );
+    await waitFor(
+      async () => {
+        const events = await cdp.evaluate(
+          'window.__wp45DataEvents ?? []'
+        );
+        return compactTerminalText(
+          events
+            .filter((event) => event.runId === live.run.id)
+            .map((event) => event.data)
+            .join('')
+        ).includes('OpenAI Codex');
+      },
+      'glass-shell Codex capture content',
+      40_000
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    const captureViewport = await captureRendererScreenshot(
+      cdp,
+      screenshotPath
+    );
+    record(
+      'glass-shell implementation screenshot',
+      `${screenshotPath} at ${captureViewport.width}x${captureViewport.height} CSS pixels`
+    );
+    const responsiveResults = await assertGlassShellResponsive(cdp);
+    record(
+      'glass-shell responsive collapse',
+      `1120px hides Files and exposes its toggle; 800px hides both sidebars and exposes both toggles; selectors, heading, dock, and document remain inside the viewport (${responsiveResults.map((result) => result.width).join(' / ')}px)`
+    );
+  }
+
   /*
-   * The light shell is withdrawn — see AVAILABLE_THEMES in
-   * src-renderer/composables/app-theme.ts. A half-applied withdrawal is the
-   * real risk here: a reachable toggle, an unclamped stored choice, or a
-   * native overlay left on the other theme would each put the illegible
-   * light-shell-plus-dark-agent-TUI combination back in front of the user.
-   * This check proves the withdrawal holds across a real Renderer reload,
-   * and that the shipped dark surfaces stay achromatic.
+   * The selected glass-shell prototype ships one deterministic light shell.
+   * Terminal presentation remains independently pinnable, but a stored dark
+   * application choice must not make this prototype silently boot a different
+   * chrome or native title-bar overlay.
    */
   const themeToggleSelector = '.window-actions button[title$="theme"]';
-  const shippedTheme = 'dark';
+  const shippedTheme = 'light';
   const themeBefore = await cdp.evaluate(`
     (() => ({
       theme: document.documentElement.dataset['theme'] ?? null,
@@ -1803,25 +1987,22 @@ try {
   assert.equal(
     themeBefore.toggles,
     0,
-    'a withdrawn theme must not be reachable from a toggle'
+    'the single prototype shell must not expose a theme toggle'
   );
   assert.equal(
     themeBefore.paper,
-    '#2e2e2e',
-    'the dark shell --paper must stay the neutral grey the xterm palette mirrors'
+    '#f7f8f9',
+    'the light glass shell --paper must match its xterm base surface'
   );
-  const xtermChannels =
-    /^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/u.exec(themeBefore.xtermBackground);
-  assert.ok(
-    xtermChannels !== null &&
-      xtermChannels[1] === xtermChannels[2] &&
-      xtermChannels[2] === xtermChannels[3],
-    `xterm background must be achromatic, got ${themeBefore.xtermBackground}`
+  assert.equal(
+    themeBefore.xtermBackground,
+    'rgb(247, 248, 249)',
+    'xterm background must stay flush with the pearl-white terminal surface'
   );
 
-  // A choice stored by an earlier build must clamp, never paint a light shell.
+  // A choice stored by another build must clamp to this prototype shell.
   await cdp.evaluate(`
-    localStorage.setItem('wayterminal.theme', 'light')
+    localStorage.setItem('wayterminal.theme', 'dark')
   `);
   await reloadRenderer(cdp);
   await waitFor(
@@ -1835,7 +2016,7 @@ try {
           document.querySelector('.xterm-scrollable-element')
         ).backgroundColor === ${JSON.stringify(themeBefore.xtermBackground)}
       `)) === true,
-    'stored light choice clamped to the shipped shell after Renderer reload'
+    'stored dark choice clamped to the shipped shell after Renderer reload'
   );
   await cdp.evaluate(`
     localStorage.removeItem('wayterminal.theme')
@@ -1858,8 +2039,8 @@ try {
     'native title bar overlay application in Main logs'
   );
   record(
-    'withdrawn light shell stays withdrawn end to end',
-    `boot theme ${shippedTheme} with no reachable toggle and achromatic surfaces (--paper ${themeBefore.paper}, xterm ${themeBefore.xtermBackground}); a stored light choice clamped back across a Renderer reload; Main logged ui.theme.applied only for ${shippedTheme}`
+    'selected light glass shell stays coherent end to end',
+    `boot theme ${shippedTheme} with no reachable toggle and flush surfaces (--paper ${themeBefore.paper}, xterm ${themeBefore.xtermBackground}); a stored dark choice clamped back across a Renderer reload; Main logged ui.theme.applied only for ${shippedTheme}`
   );
   await stopSession(cdp, newSessionId);
   const firstRunId = live.run.id;
@@ -1930,7 +2111,7 @@ try {
   );
   record(
     'independent Session lists and layouts',
-    'AllInOne horizontal; Deploy vertical; Session identities disjoint'
+    'WayTerminal horizontal; Deploy vertical; Session identities disjoint'
   );
 
   const beforeRename = snapshot;

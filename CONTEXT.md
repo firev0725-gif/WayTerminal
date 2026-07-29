@@ -2,6 +2,10 @@
 
 WayTerminal 管理本地终端型 Coding Agent 的工作槽位及其执行生命周期，使用户能够在多个项目和任务之间持续定位工作上下文。
 
+## Experimental UI branch (2026-07-29)
+
+`prototype/fullscreen-glass-shell` 把用户选定的珍珠白半透明全面屏稿实现为可运行原型：应用 chrome 在该分支上只交付 light，Session 终端面板仍独立提供 `follow-app`／`light`／`dark`。这是一项尚未合并的视觉实验，不覆盖 `main` 与 Preview 已验证的 dark-shell 决策；真实 Codex 会自行绘制深色 composer，WayTerminal 仍不得改写其 ANSI。恢复工作与验证边界见 `docs/implementation/fullscreen-glass-shell-handoff.md`。
+
 ## Language
 
 **Workspace**:

@@ -6,7 +6,7 @@ import {
   DEFAULT_TERMINAL_APPEARANCE,
   type TerminalAppearance
 } from '../../src-shared/persistence-contract';
-import { AVAILABLE_THEMES, clampToAvailableTheme } from './app-theme';
+import { clampToAvailableTheme } from './app-theme';
 import {
   attachTerminalTuiWheelHandler,
   type TerminalWheelDiagnostic
@@ -46,10 +46,10 @@ export interface SessionPane {
  */
 const terminalThemes: Record<AppTheme, ITheme> = {
   light: {
-    background: '#fbfbf8',
-    foreground: '#303330',
-    cursor: '#267a57',
-    cursorAccent: '#fbfbf8',
+    background: '#f7f8f9',
+    foreground: '#252b30',
+    cursor: '#2a9a62',
+    cursorAccent: '#f7f8f9',
     selectionBackground: '#79c9e84d',
     black: '#202321',
     brightBlack: '#7f827d',
@@ -94,14 +94,24 @@ const terminalThemes: Record<AppTheme, ITheme> = {
 };
 
 /**
- * Resolves the concrete xterm palette for one pane. A Session pinned to a
- * theme this build no longer ships still has to render, so the pin is clamped
- * onto an available palette rather than left to paint an unshipped one.
+ * Application chrome and terminal presentation are separate decisions. The
+ * pearl-white prototype ships one shell, while Sessions retain both concrete
+ * pane palettes for Agent compatibility and explicit user control.
+ */
+export const AVAILABLE_TERMINAL_PALETTES: readonly AppTheme[] = [
+  'light',
+  'dark'
+];
+
+/**
+ * Resolves the concrete xterm palette for one pane. Shell theme selection does
+ * not remove a concrete pane palette; the optional `available` list exists for
+ * focused tests and future palette packaging.
  */
 export function resolvePanePalette(
   theme: AppTheme,
   appearance: TerminalAppearance,
-  available: readonly AppTheme[] = AVAILABLE_THEMES
+  available: readonly AppTheme[] = AVAILABLE_TERMINAL_PALETTES
 ): AppTheme {
   return clampToAvailableTheme(
     appearance === 'follow-app' ? theme : appearance,
@@ -119,7 +129,10 @@ export class SessionPaneRegistry {
   >();
   readonly #confirmedStops = new Map<string, string>();
   readonly #appearances = new Map<string, TerminalAppearance>();
-  #theme: AppTheme = clampToAvailableTheme('light');
+  #theme: AppTheme = clampToAvailableTheme(
+    'light',
+    AVAILABLE_TERMINAL_PALETTES
+  );
   #onPaneStateChanged: (() => void) | null = null;
 
   /**
@@ -153,7 +166,7 @@ export class SessionPaneRegistry {
       cursorStyle: 'bar',
       fontFamily:
         '"Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, monospace',
-      fontSize: 14,
+      fontSize: 15,
       lineHeight: 1.28,
       scrollback: 10_000,
       theme: {

@@ -22,10 +22,12 @@ import {
   PhFolder,
   PhFolderPlus,
   PhFolderOpen,
+  PhGear,
   PhMagnifyingGlass,
   PhMoon,
   PhPaintBrushBroad,
   PhPaperPlaneRight,
+  PhPencilSimple,
   PhPlay,
   PhPlus,
   PhRobot,
@@ -43,14 +45,16 @@ import '@xterm/xterm/css/xterm.css';
 
 import LayoutTreeView from './components/LayoutTreeView.vue';
 import {
-  AVAILABLE_THEMES,
   createAppTheme,
   themeLabels
 } from './composables/app-theme';
 import { LayoutRatioPersistence } from './composables/layout-ratio-persistence';
 import { PaneRepaintController } from './composables/pane-repaint';
 import { PromptComposerController } from './composables/prompt-composer-controller';
-import { SessionPaneRegistry } from './composables/session-pane-registry';
+import {
+  AVAILABLE_TERMINAL_PALETTES,
+  SessionPaneRegistry
+} from './composables/session-pane-registry';
 import { SessionTerminalIo } from './composables/session-terminal-io';
 import { useAgentStatusStore } from './stores/agent-status-store';
 import { useSessionInteractionStore } from './stores/session-interaction-store';
@@ -459,16 +463,15 @@ watch(selectedSessionId, (sessionId) => {
 });
 
 /**
- * Palette pins this build still offers. The persisted contract keeps accepting
- * every palette so Sessions pinned by an earlier build stay readable, but a
- * withdrawn one is not offered again and shows as the default it now renders
- * as — see `resolvePanePalette`, which clamps the pin the same way.
+ * Shell availability and Session terminal palettes are independent. The
+ * prototype chrome is light-only, while both concrete pane palettes remain
+ * available for Agent compatibility.
  */
 const paletteOptions = computed<
   { value: TerminalAppearance; label: string }[]
 >(() => [
   { value: DEFAULT_TERMINAL_APPEARANCE, label: 'Palette: App theme' },
-  ...AVAILABLE_THEMES.map((value) => ({
+  ...AVAILABLE_TERMINAL_PALETTES.map((value) => ({
     value,
     label: `Palette: ${themeLabels[value]}`
   }))
@@ -2428,10 +2431,15 @@ function iconForEntry(entry: ProjectEntry): Component {
           class="toolbar-button workspace-rename-button"
           type="button"
           title="Rename Workspace"
+          aria-label="Rename Workspace"
           :disabled="workspace === null"
           @click="beginRenameWorkspace"
         >
-          Rename
+          <PhPencilSimple
+            :size="14"
+            weight="regular"
+          />
+          <span class="sr-only">Rename Workspace</span>
         </button>
       </div>
 
@@ -2469,7 +2477,7 @@ function iconForEntry(entry: ProjectEntry): Component {
           <span class="sr-only">Toggle color theme</span>
         </button>
         <button
-          class="icon-button"
+          class="icon-button tabs-toggle"
           :class="{ selected: showTabs }"
           type="button"
           title="Toggle terminal tabs"
@@ -2483,7 +2491,7 @@ function iconForEntry(entry: ProjectEntry): Component {
           <span class="sr-only">Toggle terminal tabs</span>
         </button>
         <button
-          class="toolbar-button"
+          class="toolbar-button files-toggle"
           :class="{ selected: showFiles }"
           type="button"
           title="Toggle project files"
@@ -2512,7 +2520,7 @@ function iconForEntry(entry: ProjectEntry): Component {
         aria-label="Terminal tabs and adapter roadmap"
       >
         <div class="panel-heading">
-          <span>TABS</span>
+          <span>SESSIONS</span>
           <button
             class="icon-button subtle"
             type="button"
@@ -2608,7 +2616,7 @@ function iconForEntry(entry: ProjectEntry): Component {
           aria-labelledby="adapter-roadmap-heading"
         >
           <div class="section-label">
-            <span id="adapter-roadmap-heading">NEXT ADAPTERS</span>
+            <span id="adapter-roadmap-heading">AGENTS</span>
             <span>V1</span>
           </div>
           <div
@@ -2625,15 +2633,31 @@ function iconForEntry(entry: ProjectEntry): Component {
           </div>
         </section>
 
-        <div class="sidebar-note">
-          <PhFileMd
-            :size="16"
-            weight="regular"
-          />
-          <span>
-            <strong>Implementation plan</strong>
-            <small>WP5 · Interaction State</small>
-          </span>
+        <div class="sidebar-footer">
+          <button
+            class="icon-button subtle"
+            type="button"
+            title="Settings are outside this visual prototype"
+            aria-label="Settings are outside this visual prototype"
+            disabled
+          >
+            <PhGear
+              :size="16"
+              weight="regular"
+            />
+          </button>
+          <button
+            class="icon-button subtle"
+            type="button"
+            title="Hide terminal sessions"
+            aria-label="Hide terminal sessions"
+            @click="toggleTabs"
+          >
+            <PhSidebarSimple
+              :size="16"
+              weight="regular"
+            />
+          </button>
         </div>
       </aside>
 
@@ -3010,7 +3034,10 @@ function iconForEntry(entry: ProjectEntry): Component {
           </div>
 
           <div class="terminal-controls">
-            <span :title="terminalHistoryHintDetail">
+            <span
+              class="terminal-history-copy"
+              :title="terminalHistoryHintDetail"
+            >
               Ctrl+C copy/interrupt · Ctrl+V paste ·
               {{ terminalHistoryHint }}
             </span>
@@ -3095,7 +3122,7 @@ function iconForEntry(entry: ProjectEntry): Component {
               Split V
             </button>
             <button
-              class="text-button"
+              class="text-button close-pane-button"
               type="button"
               title="Close pane (keeps session)"
               aria-label="Close pane"

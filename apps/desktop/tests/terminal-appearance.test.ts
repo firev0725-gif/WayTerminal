@@ -25,10 +25,10 @@ describe('Session terminal appearance', () => {
     expect(resolvePanePalette('dark', 'light', both)).toBe('light');
   });
 
-  test('clamps a pin this build no longer ships onto an available palette', () => {
-    // The persisted contract still accepts `light`, so a Session pinned by an
-    // earlier build must keep rendering rather than paint an unshipped shell.
-    expect(resolvePanePalette('dark', 'light')).toBe('dark');
+  test('keeps both concrete pane palettes available beside the light shell', () => {
+    expect(resolvePanePalette('light', 'dark')).toBe('dark');
+    expect(resolvePanePalette('light', 'light')).toBe('light');
+    expect(resolvePanePalette('dark', 'light')).toBe('light');
     expect(resolvePanePalette('dark', 'follow-app')).toBe('dark');
     expect(resolvePanePalette('dark', 'dark')).toBe('dark');
   });

@@ -1,4 +1,91 @@
-# OTTY-inspired shell design QA
+# Fullscreen pearl-white glass shell design QA
+
+final result: passed
+
+## Comparison target
+
+- Source visual truth:
+  `docs/design/2026-07-29-fullscreen-glass-shell-reference.png`
+- Final browser-rendered Electron screenshot:
+  `docs/implementation/fullscreen-glass-shell-implementation-pass6.png`
+- Inspected full-view comparison, source left and implementation right:
+  `docs/implementation/fullscreen-glass-shell-comparison-pass5.jpg`
+- Inspected focused center comparison, source above and implementation below:
+  `docs/implementation/fullscreen-glass-shell-focus-center-pass5.jpg`
+
+## Viewport, density, and state
+
+- Source pixels: `1704 x 923`.
+- Implementation CSS viewport and capture: `1704 x 923` at
+  `devicePixelRatio = 1`.
+- No density resampling was used for the source or final implementation capture.
+  The side-by-side JPEG scales each full image equally to one half width only for
+  a single comparison input.
+- State: light-only application shell, Session and Files panels visible, Prompt
+  Composer collapsed, one PowerShell Run hosting real Codex v0.145.0, and pane
+  palette following the application.
+- Pass 5 and pass 6 share the same 1704 px visual state. Pass 6 adds runtime
+  assertions at 1120 px and 800 px.
+
+## Findings
+
+No actionable P0, P1, or P2 shell findings remain.
+
+- Fonts and typography: system UI text and Cascadia terminal text preserve the
+  reference hierarchy. Terminal font size is 15 px; path truncation remains
+  readable and the 1120/800 px heading boundaries do not overlap.
+- Spacing and layout rhythm: the floating Workspace capsule, center heading,
+  sidebar tops/bottoms, and bottom command dock align with the reference after
+  the pass-4/pass-5 geometry correction. The terminal is the base surface rather
+  than another card.
+- Colors and visual tokens: the shell uses pearl white and neutral greys with
+  cyan/green semantic accents, translucent white layers, restrained borders,
+  backdrop blur, and soft elevation. There are no decorative gradients.
+- Image quality and asset fidelity: the target contains no product imagery.
+  Visible interface icons use the existing Phosphor library; no generated asset
+  was replaced by CSS art, custom SVG, emoji, or text glyphs.
+- Copy and content: labels remain product-native (`SESSIONS`, `AGENTS`, `FILES`,
+  `New Workspace`, `Prompt`, `Split H/V`). Dynamic Workspace paths, Session rows,
+  Codex usage messages, and process IDs legitimately differ from the generated
+  source.
+- Interaction and accessibility: real controls retain semantic buttons/selects,
+  labels, focus behavior, and visible state. The isolated Electron matrix covers
+  Workspace/Session actions, Prompt, Split, reload, and responsive sidebar
+  collapse. The disabled Settings icon is explicitly marked as outside prototype
+  scope.
+
+## Expected implementation constraint
+
+Real Codex v0.145.0 paints its own composer with hardcoded dark RGB values. That
+dark band is visible in the implementation but not in the generated reference.
+It is application-owned output, not an actionable shell mismatch: rewriting ANSI,
+setting `NO_COLOR`, or inferring a palette from Agent type is prohibited. The
+supported mitigation is the existing per-Session Dark palette option.
+
+## Comparison history
+
+- Pass 1 found a P1 capture-state error: clipboard validation text remained in
+  the PowerShell input line. The capture path now interrupts and clears pending
+  input first.
+- Pass 2 removed that corruption, but used controlled terminal text rather than
+  the real target application (P2 state mismatch). Pass 3 launched real Codex.
+- Pass 3 found P2 geometry drift: the Workspace capsule was too high/small, the
+  center content began about 30 px too early, and the bottom dock/sidebar bottoms
+  sat about 30-60 px too low.
+- Pass 4/5 corrected the capsule size/position, center vertical padding, sidebar
+  height, command-dock position, centering offset, and terminal type scale.
+- The pass-5 full and focused comparisons show the corrected geometry. Pass 6
+  retained it and added passing 1120/800 px runtime boundary assertions.
+
+## Residual test gaps
+
+- Full `pnpm test` and packaged Preview matrices were not rerun before handoff.
+  They are merge gates, documented in
+  `docs/implementation/fullscreen-glass-shell-handoff.md`.
+
+---
+
+# Historical OTTY-inspired shell design QA
 
 final result: passed
 

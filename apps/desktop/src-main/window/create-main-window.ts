@@ -9,8 +9,8 @@ export const titleBarOverlays: Record<
   AppTheme,
   { color: string; symbolColor: string; height: number }
 > = {
-  light: { color: '#efeee9', symbolColor: '#62655f', height: 42 },
-  dark: { color: '#232323', symbolColor: '#b7b7b7', height: 42 }
+  light: { color: '#f7f8f9', symbolColor: '#252a2d', height: 54 },
+  dark: { color: '#232323', symbolColor: '#b7b7b7', height: 54 }
 };
 
 /**
@@ -18,11 +18,11 @@ export const titleBarOverlays: Record<
  * Renderer's boot theme or the window flashes the other shell; the Renderer
  * rolls an unsynchronized boot theme back to this same baseline.
  */
-export const BOOT_THEME: AppTheme = 'dark';
+export const BOOT_THEME: AppTheme = 'light';
 
 /** Mirrors --canvas for the matching boot theme. */
 const bootBackgrounds: Record<AppTheme, string> = {
-  light: '#d9dde1',
+  light: '#f5f6f7',
   dark: '#1a1a1a'
 };
 

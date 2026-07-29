@@ -13,18 +13,12 @@ export const THEME_STORAGE_KEY = 'wayterminal.theme';
 /**
  * Themes this build ships to the user.
  *
- * The light shell is temporarily withdrawn. Agent TUIs measured against this
- * build hardcode a dark palette and ignore the terminal's reported background:
- * Codex v0.145.0 queries `OSC 10/11` and paints `48;2;41;41;41` with
- * `187;187;187` foregrounds whatever the reply says, and Grok repaints
- * `48;2;20;20;20` in the normal buffer. On a light shell that means unreadable
- * greys plus a hard repaint seam wherever the agent's frame stops. See
- * `docs/implementation/terminal-tui-scroll-validation.md`.
- *
- * Everything below still implements both themes end to end — restoring the
- * light shell and its toggle is `['dark', 'light']` here and nothing else.
+ * This prototype deliberately ships the selected pearl-white glass shell as
+ * its only application theme. Terminal palettes stay independently selectable
+ * per Session, so an Agent that paints a hardcoded dark frame can still be
+ * hosted on a dark pane without WayTerminal rewriting ANSI output.
  */
-export const AVAILABLE_THEMES: readonly AppTheme[] = ['dark'];
+export const AVAILABLE_THEMES: readonly AppTheme[] = ['light'];
 
 /** Human labels for the palette pickers, kept next to the availability list. */
 export const themeLabels: Record<AppTheme, string> = {
