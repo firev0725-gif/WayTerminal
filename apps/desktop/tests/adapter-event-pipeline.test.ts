@@ -246,6 +246,71 @@ describe('AdapterEventPipeline contract cases', () => {
     expect(degradations).toEqual([]);
   });
 
+  test('duplicate: an exact replay stays benign even with a later payload in flight', async () => {
+    const { emit, applied, degradations, pipeline } = await observedHarness();
+
+    const working = wireEvent({
+      eventId: 'event-1',
+      sequence: 1,
+      payload: { type: 'activity', activity: 'working' }
+    });
+    emit(wireEvent({ eventId: 'event-0', sequence: 0 }));
+    emit(working);
+    // Byte-identical redelivery: the bridge retried, nothing was lost.
+    emit({ ...working });
+
+    expect(applied.map((event) => event.eventId)).toEqual([
+      'event-0',
+      'event-1'
+    ]);
+    expect(degradations).toEqual([]);
+    expect(pipeline.stats.duplicates).toBe(1);
+  });
+
+  test('duplicate: an eventId reused for a different fact is a stream violation', async () => {
+    // Dropping this as a "duplicate" would silently discard a real fact and
+    // leave the axes stale with nothing recording why.
+    const { emit, applied, degradations, entries, pipeline } =
+      await observedHarness();
+
+    emit(wireEvent({ eventId: 'event-0', sequence: 0 }));
+    emit(
+      wireEvent({
+        eventId: 'event-1',
+        sequence: 1,
+        payload: { type: 'activity', activity: 'working' }
+      })
+    );
+    // Same id, different fact — a conflicting reuse, not a retry.
+    emit(
+      wireEvent({
+        eventId: 'event-1',
+        sequence: 2,
+        payload: { type: 'activity', activity: 'turn_finished' }
+      })
+    );
+
+    expect(applied.map((event) => event.eventId)).toEqual([
+      'event-0',
+      'event-1'
+    ]);
+    expect(pipeline.stats.duplicates).toBe(0);
+    expect(degradations).toEqual([
+      expect.objectContaining({
+        reason: 'event_stream_violation',
+        detail: 'bridge reused an accepted eventId for a different event'
+      })
+    ]);
+    expect(rejections(entries)).toEqual([
+      expect.objectContaining({
+        context: expect.objectContaining({
+          stage: 'dedupe',
+          reason: 'event_id_reused'
+        })
+      })
+    ]);
+  });
+
   test('missing: a sequence gap rejects and flags both axes for degradation', async () => {
     const { emit, applied, degradations, entries } = await observedHarness();
 
@@ -379,7 +444,11 @@ describe('AdapterEventPipeline contract cases', () => {
     ).toHaveLength(1);
     expect(rejections(entries)).toEqual([
       expect.objectContaining({
-        context: expect.objectContaining({ reason: 'pipeline_closed' })
+        // Not attributed to a stage that never ran.
+        context: expect.objectContaining({
+          stage: 'closed',
+          reason: 'pipeline_closed'
+        })
       })
     ]);
 
@@ -428,9 +497,16 @@ describe('AdapterEventPipeline correlation and capability gating', () => {
       expect.objectContaining({
         context: expect.objectContaining({
           stage: 'correlate',
-          reason: 'binding_conflict'
+          reason: 'binding_conflict',
+          // The trace names the offender, not the session it conflicted
+          // with — otherwise the one identity worth having is the one lost.
+          agentSessionId: 'agent-session-2'
         })
       })
+    ]);
+    // The degradation describes our own stream, which is the bound one.
+    expect(degradations).toEqual([
+      expect.objectContaining({ agentSessionId: AGENT_SESSION })
     ]);
   });
 

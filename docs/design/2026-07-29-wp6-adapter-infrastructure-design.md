@@ -187,9 +187,14 @@ order, each able to reject with a typed reason recorded to the log:
    accepted event establishes the binding (`session_bound` is the explicit
    way to do it); a second Agent Session on one Run is a binding conflict and
    rejects.
-5. **Dedupe** — `eventId` repeats are dropped and counted, never applied.
-   A repeat does **not** degrade: at-least-once delivery is normal bridge
-   behavior, not a stream violation.
+5. **Dedupe** — an **exact replay** of an accepted `eventId` is dropped and
+   counted, never applied, and does **not** degrade: at-least-once delivery is
+   normal bridge behavior. An `eventId` reused for a *different* event is not
+   a replay — dropping it as one would silently discard a real fact (a
+   `turn_finished` behind a stale `working`) and leave the axes wrong with
+   nothing recording why. Accepted events therefore keep a canonical
+   fingerprint, and a conflicting reuse rejects as `event_id_reused` with an
+   `event_stream_violation`.
 6. **Order** — per `agentSessionId`, `sequence` starts at
    `ADAPTER_EVENT_INITIAL_SEQUENCE` (0) and advances by exactly one. Starting
    the stream at a fixed origin is what makes a gap detectable from the very
@@ -202,7 +207,15 @@ throws across the bridge; it logs and, where the semantics require, degrades.
 Typed rejection reasons: `pipeline_closed`, `authentication_failed`,
 `schema_invalid`, `contract_version_mismatch`, `capability_not_declared`,
 `foreign_run`, `foreign_agent_kind`, `binding_conflict`, `duplicate`,
-`out_of_order`, `missing`.
+`event_id_reused`, `out_of_order`, `missing`. A submission refused because the
+pipeline is closed is logged against the stage `closed`, not one of the six —
+attributing it to `authenticate` would name a stage that never ran.
+
+A rejection's `agentSessionId` is the **submitted** event's, because the
+rejection's subject is that submission: logging a `binding_conflict` against
+the session it conflicted with would hide the only identity worth having. A
+degradation's `agentSessionId` is the **bound** session, because a degradation
+describes the stream whose axes go `unknown`. The two differ deliberately.
 
 **A rejection records what was lost; it never wedges the stream.** A bridge
 numbers its events monotonically and never learns that one was refused, so the
@@ -229,8 +242,15 @@ Session; the allowance exists so a single malformed identity cannot lock a Run
 out of observation, not so an authenticated but malfunctioning bridge can
 invent identities forever and grow Main's heap. Past the cap the bridge is
 failed rather than trusted further: `event_stream_violation`, both axes
-`unknown`, pipeline closed. (The dedupe set needs no such cap — only accepted
-events enter it, so rejected traffic cannot grow it.)
+`unknown`, pipeline closed. (The dedupe map needs no such cap — only accepted
+events enter it, so rejected traffic cannot grow it.) Closing the pipeline,
+cleanly or by failure, drops both, since neither can be reached again.
+
+The consumer is Main-owned and must not throw. The pipeline deliberately does
+not guard it: a bridge is untrusted input and its failures are typed
+rejections, but a consumer that throws is a Main-side defect, and no
+degradation reason could describe it honestly — recording it as an Adapter
+integration fault would blame the Adapter for our own bug.
 
 A stream violation degrades **both** observable axes, because a pipeline that
 cannot account for what it missed cannot claim either axis still holds. The
