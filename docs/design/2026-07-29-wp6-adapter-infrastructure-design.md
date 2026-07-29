@@ -392,7 +392,10 @@ finalizes the pipeline with `close()` only after disposal succeeds or
 `closeWithFailure('dispose_failed', error)` for either failure shape. The
 pipeline owns the one-terminal-event invariant and the full
 Adapter/Run/Session correlation; the coordinator owns only the knowledge of
-which lifecycle outcome occurred. These reasons are degradations, not events:
+which lifecycle outcome occurred. The coordinator enforces a 2-second hard
+bound around Adapter disposal; exceeding it is the same contained
+`dispose_failed` outcome, so broken Adapter code cannot hold application
+shutdown indefinitely. These reasons are degradations, not events:
 the wire health union excludes all of them, since a live bridge proves by
 existing that the Adapter was installed, version-detected, and launched.
 
@@ -409,14 +412,20 @@ not fake that signal. The order matters: the observation is torn down only once 
 process survives** — immediately when no PTY was ever created, and after a
 successful rollback otherwise. If rollback itself fails the PTY is still
 alive, and disposing its bridge there would permanently detach a surviving
-Agent process from its own per-Run observation.
+Agent process from its own per-Run observation. Duplicate notifications while
+disposal is pending return the same Promise.
 
 `SessionRuntime` gains one narrow notification point, not Adapter knowledge:
 after a Run is created and before it is returned, an optional
 `AgentLaunchCoordinator` (Main composition root wiring Registry → pipeline →
 model) may replace the prepared launch; on Run exit/stop it is notified to
-dispose the observation. The runtime's behavior is bit-identical when no
-Adapter is registered, which keeps every WP1–WP5 gate meaningful.
+dispose the observation. `runFinished` is awaitable even though the PTY exit
+callback is synchronous: the runtime tracks each returned Promise, awaits it
+on explicit stop and rollback, and drains every remaining teardown before
+`shutdownAll` can return to the application termination path. Unexpected seam
+throws or rejections are logged and contained so Adapter failure still cannot
+reject Run shutdown. The runtime's behavior is bit-identical when no Adapter
+is registered, which keeps every WP1–WP5 gate meaningful.
 
 ### Renderer AgentStatus store
 

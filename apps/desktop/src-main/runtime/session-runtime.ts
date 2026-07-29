@@ -138,6 +138,10 @@ export class SessionRuntime {
     string,
     Promise<void>
   >();
+  readonly #inFlightAgentTeardowns = new Map<
+    string,
+    Promise<void>
+  >();
   #acceptingRunStarts = true;
 
   constructor(
@@ -197,25 +201,98 @@ export class SessionRuntime {
   /**
    * Tells the Agent layer a Run is over. Guarded for the same reason as the
    * launch offer: teardown of an observation must never break Run shutdown.
+   * The returned Promise is tracked even when the caller is a synchronous
+   * PTY exit callback, so application shutdown can drain every teardown
+   * before Main reaches its termination boundary.
    */
-  #notifyAgentLayerRunFinished(sessionId: string, runId: string): void {
+  #notifyAgentLayerRunFinished(
+    sessionId: string,
+    runId: string
+  ): Promise<void> {
+    const existing = this.#inFlightAgentTeardowns.get(runId);
+    if (existing !== undefined) {
+      return existing;
+    }
     if (this.agentLaunchSeam === undefined) {
+      return Promise.resolve();
+    }
+
+    let teardown: Promise<void>;
+    try {
+      teardown = Promise.resolve(
+        this.agentLaunchSeam.runFinished({ sessionId, runId })
+      );
+    } catch (error) {
+      this.#logAgentTeardownFailure(sessionId, runId, error);
+      return Promise.resolve();
+    }
+
+    const guarded = teardown.catch((error: unknown) => {
+      this.#logAgentTeardownFailure(sessionId, runId, error);
+    });
+    const tracked = guarded.then(() => {
+      this.#inFlightAgentTeardowns.delete(runId);
+    });
+    this.#inFlightAgentTeardowns.set(runId, tracked);
+    return tracked;
+  }
+
+  #logAgentTeardownFailure(
+    sessionId: string,
+    runId: string,
+    error: unknown
+  ): void {
+    this.logSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'error',
+      component: 'session-runtime',
+      event: 'session.run.agent_teardown.failed',
+      runId,
+      durationMs: undefined,
+      context: { sessionId },
+      error: serializeError(error)
+    });
+  }
+
+  async #waitForAgentTeardown(runId: string): Promise<void> {
+    const teardown = this.#inFlightAgentTeardowns.get(runId);
+    if (teardown !== undefined) {
+      await teardown;
+    }
+  }
+
+  async #waitForInFlightAgentTeardowns(): Promise<void> {
+    const pending = [...this.#inFlightAgentTeardowns.entries()];
+    if (pending.length === 0) {
       return;
     }
-    try {
-      this.agentLaunchSeam.runFinished({ sessionId, runId });
-    } catch (error) {
-      this.logSink.write({
-        timestamp: new Date().toISOString(),
-        level: 'error',
-        component: 'session-runtime',
-        event: 'session.run.agent_teardown.failed',
-        runId,
-        durationMs: undefined,
-        context: { sessionId },
-        error: serializeError(error)
-      });
-    }
+    this.logSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'info',
+      component: 'session-runtime',
+      event: 'session.run.agent_teardown_drain.started',
+      runId: undefined,
+      durationMs: undefined,
+      context: {
+        runCount: pending.length,
+        runIds: pending.map(([runId]) => runId).join(',')
+      },
+      error: undefined
+    });
+    await Promise.all(pending.map(([, teardown]) => teardown));
+    this.logSink.write({
+      timestamp: new Date().toISOString(),
+      level: 'info',
+      component: 'session-runtime',
+      event: 'session.run.agent_teardown_drain.succeeded',
+      runId: undefined,
+      durationMs: undefined,
+      context: {
+        runCount: pending.length,
+        runIds: pending.map(([runId]) => runId).join(',')
+      },
+      error: undefined
+    });
   }
 
   async startSession(input: {
@@ -345,7 +422,7 @@ export class SessionRuntime {
         // The Agent seam's other half. It runs before any of the exit
         // bookkeeping so a Snapshot can never outlive its Run, and it is
         // guarded so teardown cannot break Run shutdown.
-        this.#notifyAgentLayerRunFinished(session.id, run.id);
+        void this.#notifyAgentLayerRunFinished(session.id, run.id);
         if (rollingBack) {
           this.#releaseOwnership(run.id);
           return;
@@ -487,6 +564,7 @@ export class SessionRuntime {
             `PTY Run ${pty.id} was inactive when start returned but persistence did not record a terminal state`
           );
         }
+        await this.#waitForAgentTeardown(run.id);
       }
 
       this.logSink.write({
@@ -526,7 +604,7 @@ export class SessionRuntime {
         // is the path a throwing `ptyManager.start` takes: it never reaches
         // `onExit`, which would otherwise leave the bridge, its pipeline, and
         // the model's Run alive for the lifetime of the process.
-        this.#notifyAgentLayerRunFinished(session.id, run.id);
+        await this.#notifyAgentLayerRunFinished(session.id, run.id);
       }
 
       if (ptyStillRunning && pty !== undefined) {
@@ -535,7 +613,7 @@ export class SessionRuntime {
           // Rollback terminated the process, so any observation of it can go.
           // `runFinished` is idempotent, so an exit callback that already
           // fired makes this a no-op.
-          this.#notifyAgentLayerRunFinished(session.id, run.id);
+          await this.#notifyAgentLayerRunFinished(session.id, run.id);
         } catch (rollbackCause) {
           // The PTY is still alive. Tearing the observation down here would
           // detach a surviving Agent process from its own per-Run bridge
@@ -929,6 +1007,7 @@ export class SessionRuntime {
 
     try {
       await this.ptyManager.stop(runId, reason);
+      await this.#waitForAgentTeardown(runId);
       const exitTransitionError =
         this.#exitTransitionErrors.get(runId);
       if (exitTransitionError !== undefined) {
@@ -1108,6 +1187,7 @@ export class SessionRuntime {
       this.#pendingTerminalReports.delete(runId);
       this.#exitTransitionErrors.delete(runId);
     }
+    await this.#waitForInFlightAgentTeardowns();
 
     return {
       reason: request.reason,

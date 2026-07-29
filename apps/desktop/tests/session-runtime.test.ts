@@ -1156,7 +1156,9 @@ describe('SessionRuntime Agent launch seam', () => {
             env: { ...input.launch.env, WAY_BRIDGE: '1' }
           });
         },
-        runFinished() {}
+        runFinished() {
+          return Promise.resolve();
+        }
       }
     );
 
@@ -1226,6 +1228,7 @@ describe('SessionRuntime Agent launch seam', () => {
       },
       runFinished(input) {
         finished.push(input.runId);
+        return Promise.resolve();
       }
     };
     const runtime = createRuntime(
@@ -1246,6 +1249,55 @@ describe('SessionRuntime Agent launch seam', () => {
     expect(finished).toEqual([started.runId]);
   });
 
+  test('application shutdown waits for tracked Agent teardown before returning', async () => {
+    const { persistence, sessionId } = createPersistence();
+    const pty = new FakePtyManager();
+    let releaseTeardown: () => void = () => undefined;
+    const teardown = new Promise<void>((resolve) => {
+      releaseTeardown = resolve;
+    });
+    const finished: string[] = [];
+    const runtime = createRuntime(
+      persistence,
+      pty,
+      new RunOwnershipRegistry(),
+      {
+        runStarting: () => Promise.resolve(null),
+        runFinished(input) {
+          finished.push(input.runId);
+          return teardown;
+        }
+      }
+    );
+    const started = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender: new FakeWebContents(49)
+    });
+
+    let shutdownSettled = false;
+    const shutdown = runtime
+      .shutdownAll({
+        reason: 'app-shutdown',
+        gracefulDeadlineMs: 1_250
+      })
+      .then((report) => {
+        shutdownSettled = true;
+        return report;
+      });
+    await vi.waitFor(() => {
+      expect(finished).toEqual([started.runId]);
+    });
+    await Promise.resolve();
+
+    expect(shutdownSettled).toBe(false);
+    releaseTeardown();
+    await expect(shutdown).resolves.toMatchObject({
+      runs: [{ runId: started.runId }]
+    });
+  });
+
   test('a PTY that fails to start still finishes the Agent seam', async () => {
     const { persistence, sessionId } = createPersistence();
     const pty = new FakePtyManager();
@@ -1262,6 +1314,7 @@ describe('SessionRuntime Agent launch seam', () => {
         runStarting: () => Promise.resolve(null),
         runFinished(input) {
           finished.push(input.runId);
+          return Promise.resolve();
         }
       }
     );
@@ -1314,6 +1367,7 @@ describe('SessionRuntime Agent launch seam', () => {
         runStarting: () => Promise.resolve(null),
         runFinished(input) {
           finished.push(input.runId);
+          return Promise.resolve();
         }
       }
     );
@@ -1345,7 +1399,9 @@ describe('SessionRuntime Agent launch seam', () => {
           starts.push(input);
           return Promise.resolve(null);
         },
-        runFinished() {}
+        runFinished() {
+          return Promise.resolve();
+        }
       }
     );
 
@@ -1376,7 +1432,9 @@ describe('SessionRuntime Agent launch seam', () => {
     const withSeam = new FakePtyManager();
     await createRuntime(second, withSeam, new RunOwnershipRegistry(), {
       runStarting: () => Promise.resolve(null),
-      runFinished() {}
+      runFinished() {
+        return Promise.resolve();
+      }
     }).startSession({
       sessionId: secondSession,
       cols: 80,
