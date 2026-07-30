@@ -1050,6 +1050,14 @@ p {
   min-width: 0;
   min-height: 0;
   height: 100%;
+  /*
+   * The per-cell inset lives here, not on .terminal-host: xterm's FitAddon
+   * measures the direct parent's computed (border-box) width and subtracts
+   * only the scrollbar, so padding on the parent inflates the grid past the
+   * real content box. Agents that paint full-width backgrounds (Codex's
+   * composer) then visibly overflow the terminal card.
+   */
+  padding: 10px 15px 8px;
 }
 
 /*
@@ -1150,7 +1158,7 @@ p {
   height: 100%;
   min-width: 0;
   min-height: 0;
-  padding: 10px 15px 8px;
+  /* No padding here — see .layout-pane for why FitAddon must measure it bare. */
 }
 
 .terminal-host .xterm {
@@ -1896,7 +1904,7 @@ p {
   background: var(--paper);
 }
 
-.terminal-host {
+.layout-pane {
   padding: 15px 22px 10px;
 }
 

@@ -60,6 +60,16 @@ variant or generated image was deleted.
 - Replaced the CWD probe's width-sensitive full-path Base64 output with the first
   32 hexadecimal characters of SHA-256. This still verifies the exact path while
   remaining stable in narrow split panes.
+- Fixed a pane-geometry desync exposed by the dark Codex pane (2026-07-30):
+  the per-cell inset moved from `.terminal-host` to `.layout-pane`. xterm's
+  FitAddon measures the direct parent's computed border-box width and subtracts
+  only the scrollbar, so padding on the parent inflated the grid past the real
+  content box (screen 773 px vs element 746 px at verification) and Codex's
+  full-width composer band visibly overflowed the terminal card. After the
+  move, screen 729 px fits the 746 px element with the normal scrollbar
+  reserve; the visual inset is unchanged. The same latent inflation (13 px)
+  existed on `main`, invisible only because the dark shell is flush with the
+  dark pane.
 
 ## Known product constraint
 
@@ -68,6 +78,18 @@ even when xterm reports a light background. The final real-Codex screenshot
 therefore contains a dark horizontal composer band that the generated reference
 does not show.
 
+Re-measured 2026-07-30 against v0.146.0 (this machine, node-pty/ConPTY probe,
+NO_COLOR stripped from the harness environment): the composer background is
+still `48;2;41;41;41` and v0.146.0 no longer even emits OSC 10/11 queries
+(v0.145.0 queried but ignored the reply), so there is no reply channel to
+adapt to. The only colour-related config remains `tui.theme`, which the
+official config reference defines as a syntax-highlighting theme override —
+it does not touch the composer. Upstream issue openai/codex#2020 (light
+background support) is still open. As a side observation, running Codex with
+`NO_COLOR=1` drops the dark band entirely but renders the whole TUI
+monochrome; that is a user-side trade-off, not something WayTerminal may set
+(PTY environment declares emulator capabilities only).
+
 Do not “fix” this by parsing PTY output, rewriting ANSI, setting `NO_COLOR`, or
 inferring a palette from Agent type. Those violate the established terminal
 contract. The supported mitigation is the visible per-Session palette picker:
@@ -75,6 +97,16 @@ the user may pin that terminal pane to Dark while the application shell remains
 white.
 
 ## Validation completed
+
+Re-verified 2026-07-30 after the pane-geometry fix: focused theme and
+terminal-appearance tests 21/21, `pnpm lint`, `pnpm typecheck`, `pnpm build`,
+and the source Electron matrix 21/21 including screenshot capture and the
+1120 px / 800 px responsive assertions. Report:
+`C:\Users\11918\AppData\Local\Temp\wayterminal-wp45-validation-20260730021011\report.json`.
+Screenshot after the fix:
+`C:\Users\11918\AppData\Local\Temp\glass-shell-after-geometry-fix.png`.
+The earlier validation rounds below remain the baseline for the rest of the
+branch.
 
 - Focused theme and terminal-appearance tests: 21/21 passed.
 - `pnpm typecheck`: passed before the final CSS/validation-only refinements.
