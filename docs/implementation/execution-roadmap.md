@@ -1,7 +1,7 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0–WP6 与 Preview 基线保持已验证；`feat/git-workbench` 在 `feat/ephemeral-session-shell` 上完成用户批准的 Git 工作台第一切片，包括多 Workspace Repository 发现、FILES／CHANGES 右栏、整文件 stage／unstage、类型化全高 Diff 与 Commit Set 校验。源码与聚焦 Electron 门禁见 `docs/implementation/git-workbench-validation.md`；该可选切片仍不阻塞 V1，也不改写历史 Preview 证据。
-更新日期：2026-07-30
+状态：WP0–WP6 与 Preview 基线保持已验证；`feat/git-workbench` 在 `feat/ephemeral-session-shell` 上完成并推送用户批准的 Git 工作台第一切片，包括多 Workspace Repository 发现、FILES／CHANGES 右栏、整文件 stage／unstage、类型化全高 Diff 与 Commit Set 校验。源码与聚焦 Electron 门禁见 `docs/implementation/git-workbench-validation.md`。用户于 2026-07-31 再次确认 WP7–WP10 继续延期，因为四个 CLI 已可直接从终端启动，而快速 Diff 当前更能提升工作效率；后继分支 `feat/git-diff-review-mode` 的第二切片及用户确认的 rail A 可读性 pass 已实现，合并门禁为 543/543 tests 与 20/20 聚焦源码 Electron，证据见 `docs/implementation/git-diff-review-mode-validation.md`。
+更新日期：2026-07-31
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
 
@@ -16,7 +16,7 @@
 - WP4.5 Multi-Workspace 已合入 `main` 并完成自动化与隔离真实 Electron 双 Workspace 验收；证据见 `docs/implementation/wp45-validation.md`，设计见 `docs/design/2026-07-25-wp45-multi-workspace-design.md`，决策见 ADR-0010
 - `feat/preview-packaging` 完成的 Windows x64 Preview Distribution 与 light/dark 主题系统已在 `a40606b` 合入本地 `main`：隔离数据 Profile、单实例、官方原生预构建校验、ASAR、`win-unpacked`、NSIS 安装器、事务化原生/Renderer 主题同步，以及可机器检索的清理和产物锁失败；证据见 `docs/implementation/preview-packaging-validation.md`，决策见 ADR-0011。它不关闭 WP11
 - `feat/wp5-interaction-state` 已从本地 `main` 创建并完成 WP5 实现与验证；设计见 `docs/design/2026-07-26-wp5-interaction-state-design.md`，证据见 `docs/implementation/wp5-validation.md`
-- `apps/desktop` 在当前实验分支包含 durable Workspace、Main-lifetime Session／Run、Session-owned PTY 生命周期、fullscreen glass 三栏 UI、受 Main containment 保护的 live FILES，以及可选 Git 工作台第一切片
+- `apps/desktop` 在当前实验分支包含 durable Workspace、Main-lifetime Session／Run、Session-owned PTY 生命周期、fullscreen glass 三栏 UI、受 Main containment 保护的 live FILES，以及已验证的可选 Git 工作台第一、第二切片
 - 当前没有 `.codegraph`
 - 已建立 pnpm workspace、锁文件、Electron/Vue/TypeScript 构建和测试入口
 - WP1 的证据以 `docs/implementation/wp1-validation.md` 为准；OTTY 证据见 `design-qa.md`；WP2 证据见 `docs/implementation/wp2-validation.md`
@@ -37,6 +37,8 @@
 9. 开始 Agent Adapter 前阅读 `docs/research/agent-status-integration-survey.md`
 10. 在 `feat/ephemeral-session-shell` 或其后继分支修改启动、Session、布局或 Prompt 行为前阅读 ADR-0012 和 `docs/implementation/ephemeral-session-shell-handoff.md`
 11. 修改 Git 工作台前阅读 `docs/design/2026-07-30-git-workbench-design.md`、ADR-0015 和 `docs/implementation/git-workbench-validation.md`
+12. 修改 Git Diff Review Mode 前阅读 `docs/design/2026-07-31-git-diff-review-mode-design.md` 与 `docs/implementation/git-diff-review-mode-validation.md`
+13. 修改 Git Workspace rail 的宽度、Change Entry 层级、filter 或 collapse 前阅读 `docs/design/2026-07-31-git-workbench-rail-a-design.md`
 
 如果实现需要改变已经锁定的产品或架构方向，先停止编码，更新实施方案、`CONTEXT.md`、`AGENTS.md` 和相应 ADR，再继续。
 
@@ -403,10 +405,10 @@ pnpm build
 
 ## 13. Work Package 7：Grok Build
 
-排期状态（2026-07-29）：用户决定先测试
-`0.1.0-preview.2`，因此 WP7–WP10 暂停。该暂停不表示任何 Adapter
-已验收，也不调整 Grok → Codex → OpenCode → Pi 的顺序。Preview
-证据见
+排期状态（2026-07-31）：用户确认 WP7–WP10 继续暂停。四个 CLI
+已经能作为普通终端命令使用，当前优先投入能直接缩短代码审阅循环的 Git Diff
+工作台。该暂停不表示任何 Adapter 已验收，也不调整 Grok → Codex → OpenCode → Pi
+的顺序。Preview 证据见
 [`preview-0.1.0-preview.2-validation.md`](preview-0.1.0-preview.2-validation.md)。
 
 必须首先阅读 ADR-0006、ADR-0007 和 Agent 状态调研。
@@ -467,9 +469,11 @@ WP11 在 Preview Distribution 基础上完成正式发布加固，而不是重�
 
 ## 16. 可选后续：Git 工作台
 
-它不是 V1 硬门禁，不得延迟 Multi-Workspace、Agent Adapter 或 Windows 发布。
+它不是 V1 硬门禁。用户已明确在 WP7–WP10 延期期间把快速 Diff 设为当前开发优先项；
+这不把任何 Adapter 标记为完成，也不改变其恢复后的固定顺序。
 
-状态（2026-07-30）：用户批准的第一切片已在 `feat/git-workbench` 实现。架构见
+状态（2026-07-31）：用户批准的第一切片已在 `feat/git-workbench` 实现、review
+hardened，并以 `8a48ead` 推送。架构见
 ADR-0015，完整设计见 `docs/design/2026-07-30-git-workbench-design.md`，可复现证据见
 `docs/implementation/git-workbench-validation.md`。
 
@@ -490,7 +494,37 @@ ADR-0015，完整设计见 `docs/design/2026-07-30-git-workbench-design.md`，�
 - Git 状态不持久化、不轮询；只在 CHANGES 打开、显式刷新和 mutation 后更新，并以
   generation 丢弃 prior-Workspace 迟到响应
 
-首版不做：
+第二切片（`feat/git-diff-review-mode`，2026-07-31 已实现并验证）：
+
+- 以一次 status 投影形成 transient Diff Review Queue，身份为精确
+  `(Staging Group, path)`，partially staged 文件保留两个不同方向的审阅项
+- 覆盖层持续打开，通过 Previous／Next、位置指示和覆盖层内键盘操作连续审阅
+- 复用现有 typed Diff，在 Renderer 增加 inline／side-by-side 呈现
+- 当前项可 whole-file Stage & Next／Unstage & Next；rename 继续处理双 path
+- 外部改动只通过显式 Refresh 重建队列；不加 watcher、polling、window-focus refresh
+  或后台 Diff 预取
+- 复用现有六个 `git:*` channel，不新增 Main／Preload 能力、持久化或 native dependency
+- mutation 不确定时进入 stale，只允许 Refresh／Close，绝不自动重放
+- 完整设计见 `docs/design/2026-07-31-git-diff-review-mode-design.md`；538/538 tests、
+  lint、typecheck、production build 与 14/14 聚焦源码 Electron 证据见
+  `docs/implementation/git-diff-review-mode-validation.md`
+
+Rail A 可读性 pass（2026-07-31 已实现并验证）：
+
+- Workspace rail 默认 `420px`，Renderer-local pointer／keyboard resize 限制在
+  `300px`–`520px`；现有 `1120px` collapse boundary 保持
+- Change Entry 以 basename 为主行、parent path 为 quiet 次行，typed kind 收口为
+  单字符 marker，hover／focus 才显 Diff affordance
+- UNSTAGED 默认展开；UNTRACKED／STAGED count-visible collapsed；本地 filter
+  临时展开匹配并在清空时恢复先前 collapse
+- title bar 只保留一个 icon-only Workspace rail toggle，rail 内不重复 collapse
+- 不改变 status／Review Queue／Commit Set／selection authority，不新增 IPC、刷新、
+  polling、watcher 或 persistence
+- 设计见 `docs/design/2026-07-31-git-workbench-rail-a-design.md`；合并门禁为
+  543/543 tests、lint、typecheck、production build、whitespace check 与 20/20
+  聚焦源码 Electron
+
+继续不做：
 
 - 行级或 hunk 级暂存
 - Changelist

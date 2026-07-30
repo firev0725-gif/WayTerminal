@@ -13,6 +13,7 @@
     "src-main/**/*.ts",
     "src-preload/**/*.ts",
     "src-renderer/composables/**/*.ts",
+    "src-renderer/git/**/*.ts",
     "src-renderer/stores/**/*.ts",
     "src-renderer/terminal/**/*.ts",
     "src-renderer/env.d.ts",

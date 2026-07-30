@@ -1,3 +1,147 @@
+# Git Workbench rail A design QA
+
+final result: passed
+
+## Comparison target
+
+- User-approved ImageGen visual truth:
+  `docs/design/2026-07-31-git-workbench-rail-a-reference.png`
+- Final real Electron implementation:
+  `docs/implementation/git-workbench-rail-a-pass1.png`
+- Full-view combined comparison, source left and implementation right:
+  `docs/implementation/git-workbench-rail-a-comparison-full-pass1.png`
+- Focused right-rail combined comparison, source left and implementation right:
+  `docs/implementation/git-workbench-rail-a-comparison-focus-pass1.png`
+
+The visual truth was generated from the user's current full-screen WayTerminal
+capture and then explicitly approved as scheme A. Runtime repository name,
+branch, Change Entry count, paths, Session state, and terminal text remain
+dynamic; the reference is authoritative for hierarchy, density, control
+placement, filename/path treatment, and the dark glass language.
+
+## Viewport, density, and state
+
+- Source pixels: `1690 x 931`.
+- Implementation pixels and CSS viewport: `1690 x 931` at
+  `devicePixelRatio = 1`.
+- Full comparison: both equal-size views are bicubic-scaled to `845 x 466` and
+  placed side by side without cropping.
+- Focused comparison: the same rightmost `460 x 881` region from each
+  equal-size image is placed side by side at original pixel density.
+- State: dark shell; left Session rail, terminal, and right Workspace rail
+  visible; CHANGES selected; UNTRACKED and STAGED collapsed; UNSTAGED expanded;
+  commit controls visible. The implementation adds a tracked modified
+  `src/main/java/com/example/orders/application/OrderService.java` fixture to
+  prove the filename-first deep-path state.
+
+## Findings
+
+No actionable P0, P1, or P2 finding remains.
+
+- Fonts and typography: existing Windows system UI and Cascadia／Consolas stacks
+  are preserved. Change Entry basename is the `12px` primary line and the parent
+  path is a quiet `10px` secondary line; both match the reference hierarchy.
+  Full paths truncate only on the secondary line and remain available through
+  title text. Group, tab, branch, filter, action, and commit labels remain
+  legible without wrapping or clipping.
+- Spacing and layout rhythm: the implementation uses the approved `420px`
+  default within the `300px`–`520px` resize range. The generated reference is
+  approximately 27px wider, but that image also scales the existing left rail
+  differently; preserving WayTerminal's current left-rail responsive track
+  leaves the terminal at essentially the same dominant width. Tabs, repository
+  picker, branch actions, filter, 49px file rows, collapsed group headers, and
+  anchored commit controls retain the reference rhythm. No document overflow
+  occurs.
+- Colors and visual tokens: all new fills and borders resolve through the
+  existing dark `--raised`／`--border-pane` recipes. Achromatic shell surfaces,
+  restrained dividers, cyan Review emphasis, green Commit state, quiet path
+  text, and typed file markers align with the reference; no light-only white
+  slab or decorative gradient was introduced.
+- Image quality and asset fidelity: the screen requires no photography or
+  illustration. Every visible UI icon uses `@phosphor-icons/vue`, including the
+  rail toggle, resize grip, filter, branch, refresh, file, and Diff affordance.
+  No custom SVG, CSS drawing, emoji, text-glyph icon, placeholder, or rasterized
+  UI substitute was added.
+- Copy and content: app-owned labels match the approved direction (`FILES`,
+  `CHANGES`, `Filter changed files`, group names, `Review`, `Stage`, `Unstage`,
+  `COMMIT SET`, `Commit`). Repository, branch, counts, filenames, and terminal
+  text differ only because the source is illustrative and the implementation
+  uses isolated real Git repositories.
+- Affordances and responsiveness: the title bar contains one icon-only
+  Workspace rail toggle and the duplicate inner collapse action is absent. The
+  resize grip is visible and supports pointer plus keyboard input. Filter,
+  collapsible groups, checkboxes, full-row Diff activation, hover／focus Diff
+  affordance, Review, refresh, staging, commit, and FILES／CHANGES navigation are
+  live controls rather than static chrome. The existing `1120px` responsive
+  rail-collapse boundary remains unchanged.
+
+## Interaction and runtime evidence
+
+The isolated real Electron matrix passed **20/20** checks using two temporary
+Git repositories through the real Renderer／Preload／IPC／Main path. It verified
+dark theme application, default and adjusted rail widths, pointer and keyboard
+resize, focused group defaults, local filter, the deep Java-style path,
+hover／focus Diff affordance, no horizontal overflow, Review navigation,
+inline／side-by-side presentation, real index mutations, stale recovery,
+FILES round-trip, and a clean Renderer console with no `console.error` or
+uncaught exception.
+
+Automated source gate:
+
+- `pnpm test` — **543/543**, **61/61** files
+- `pnpm lint` — passed
+- `pnpm typecheck` — passed
+- `pnpm build` — passed
+- `git diff --check` — passed
+
+## Comparison history
+
+### Isolated light-profile capture — blocked
+
+- [P1] The first implementation screenshot used the fresh validation Profile's
+  OS-light default while the approved source is dark.
+  - Impact: colors, contrast, elevation, and rail density could not be judged
+    against the selected visual truth.
+  - Fix: the matrix now explicitly applies and waits for the dark application
+    theme before visual capture.
+
+### Dark capture with keyboard focus — blocked
+
+- [P2] Programmatically focusing the nested Change Entry correctly painted the
+  global cyan accessibility focus ring, while the source depicts a neutral
+  list with one hover-style Diff affordance.
+  - Impact: the capture compared different interaction states and overstated the
+    row border.
+  - Fix: the matrix separately verifies the focused affordance reaches full
+    opacity, then blurs the row and captures the same neutral state as the
+    source. The product focus ring remains unchanged.
+
+### Same-state full and focused comparison — passed
+
+- Source and final implementation were inspected together at the exact same
+  `1690 x 931` viewport, then the right rails were inspected together at
+  original pixel density.
+- Filename/path hierarchy, control ordering, group focus, filter, bottom
+  actions, dark tokens, and terminal-first composition contain no actionable
+  P0/P1/P2 drift.
+
+## Implementation checklist
+
+- [x] Default `420px` rail with `300px`–`520px` pointer／keyboard resize
+- [x] Filename-first two-line Change Entries
+- [x] Local filter and restorable group collapse
+- [x] Compact typed markers and hover／focus Diff affordance
+- [x] One icon-only title-bar Workspace rail toggle
+- [x] Existing terminal resize and Git authority paths preserved
+- [x] Exact-size source and implementation inspected in combined inputs
+- [x] No actionable P0／P1／P2 findings remain
+
+## Follow-up polish
+
+No P3 visual change is required for this pass.
+
+---
+
 # Dark glass contrast refinement design QA
 
 final result: passed

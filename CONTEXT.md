@@ -22,6 +22,28 @@ AI、push／PR、hunk staging、冲突编辑、历史或 rebase，
 不改变“不把 WayTerminal 做成通用 IDE”的边界。决策见 ADR-0015，设计见
 `docs/design/2026-07-30-git-workbench-design.md`。
 
+## Git Diff Review Mode (2026-07-31)
+
+用户决定继续延期 WP7–WP10 的 Agent 专属 Adapter：四个 CLI 已可作为普通终端命令
+使用，当前更高价值是缩短「Agent 改代码 → 用户查看 Diff」循环。后继分支
+`feat/git-diff-review-mode` 已完成 Git 第二切片：一次 status 读取形成 transient
+Diff Review Queue，按精确 `(Staging Group, path)` 连续导航 Change Entry，并在现有
+typed Diff 上提供 inline／side-by-side、显式 Refresh 和 whole-file
+Stage & Next／Unstage & Next。mutation 不确定时 Review 进入 stale，只能 Refresh
+或关闭，不会自动重放。它复用现有六个 `git:*` channel，不新增 Main 能力、持久化、
+polling、watcher、后台预取或终端全局快捷键。门禁为 538/538 tests、lint、
+typecheck、production build 与 14/14 聚焦源码 Electron；设计和证据见
+`docs/design/2026-07-31-git-diff-review-mode-design.md` 与
+`docs/implementation/git-diff-review-mode-validation.md`。
+
+同日用户基于当前全屏终端确认 rail A 可读性方案：Workspace rail 默认 `420px`，
+可在 `300px`–`520px` 内调整；Change Entry 第一行只显示文件名，第二行以 quiet
+小字显示 parent path；UNSTAGED 默认展开，UNTRACKED／STAGED 保留 count 并折叠；
+本地 filter 只过滤现有投影，hover／focus 才显示 Diff affordance。顶栏以唯一图标
+开关整个 FILES／CHANGES rail，栏内不再重复关闭动作。该 pass 不改变 Git authority、
+Review Queue 或 wire boundary；合并后的门禁为 543/543 tests 与 20/20 源码
+Electron。设计见 `docs/design/2026-07-31-git-workbench-rail-a-design.md`。
+
 ## Language
 
 **Workspace**:
@@ -59,6 +81,14 @@ _Avoid_: Changelist、单一文件状态枚举、把部分暂存折叠成一个�
 **Commit Set**:
 用户在 CHANGES 中确认要提交的那一组 staged Change Entry。Renderer 提交时必须一并上报它向用户展示过的集合；Main 在写入提交前重新读取实际 staged 集合并要求两者一致，不一致就拒绝且不提交——同一个 Workspace 里正在运行的 Agent 或外部进程可能在用户确认的间隙改动 index，此时按新集合提交就等于提交了用户没看过的内容。它永不由 `-a` 隐式扩大，不支持 `--amend`，也不触发 push。
 _Avoid_: staged 集合的镜像、隐式全部暂存、amend、静默按最新 index 提交、由 AI 直接决定并执行的提交范围
+
+**Diff Review Queue**:
+用户开始连续 Diff 审阅时，由当前 Workspace Repository 的一次 status 投影形成的 Renderer-only 有序 Change Entry 快照。它按 untracked、unstaged、staged 分组和确定性路径顺序排列，只保存元数据、逐项 lazy 读取 Diff；显式 Refresh 才重建，stage／unstage 只修剪已处理身份。它不持久化、不缓存文件内容、不是 Commit Set，也不能直接驱动提交。
+_Avoid_: Review Session、Changelist、Commit Set、仓库级聚合 Diff、后台预取队列、持久化审阅状态
+
+**Diff Review Cursor**:
+Diff Review Queue 中当前审阅项的精确 `(Staging Group, repository-relative path)` 身份。只用 path 或 staged boolean 都不充分，因为同一 partially staged 文件会同时拥有 unstaged 与 staged 两个不同方向的 Change Entry。Workspace／Repository 改变必须清空它；显式 Refresh 后只能按精确身份或原 ordinal 显式重定位。
+_Avoid_: 文件选择、path-only identity、staged flag、Session、跨 Workspace 游标
 
 **Session**:
 Workspace 中由用户命名、仅在当前 Electron Main 生命周期内保持身份的工作槽位；SQLite 为 Renderer reload、Workspace 切换和 Main 权威关系提供支持，但完整应用重启会永久删除该身份及其 Run、Layout 和 Prompt 数据。

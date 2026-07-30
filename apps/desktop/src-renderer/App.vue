@@ -13,6 +13,7 @@ import {
   PhCaretDown,
   PhCaretRight,
   PhCircle,
+  PhDotsSixVertical,
   PhFile,
   PhFileCode,
   PhFileMd,
@@ -84,6 +85,20 @@ interface VisibleWorkspaceFileEntry extends WorkspaceFileEntry {
 const showTabs = ref(true);
 const showFiles = ref(true);
 const rightRailTab = ref<'files' | 'changes'>('files');
+const WORKSPACE_RAIL_MIN_WIDTH = 300;
+const WORKSPACE_RAIL_DEFAULT_WIDTH = 420;
+const WORKSPACE_RAIL_MAX_WIDTH = 520;
+const workspaceRailWidth = ref(WORKSPACE_RAIL_DEFAULT_WIDTH);
+const workspaceFrameStyle = computed<Record<string, string>>(() => ({
+  '--workspace-rail-width': `${workspaceRailWidth.value}px`
+}));
+let workspaceRailResize:
+  | {
+      pointerId: number;
+      startClientX: number;
+      startWidth: number;
+    }
+  | null = null;
 const gitWorkbench = createGitWorkbenchController(
   window.wayterminal.git
 );
@@ -582,7 +597,10 @@ function onHostRef(
 }
 
 function focusSelectedPane(): void {
-  if (selectedSessionId.value === null) {
+  if (
+    selectedSessionId.value === null ||
+    gitWorkbench.state.value.review !== null
+  ) {
     return;
   }
   // The pane may have been unmeasurable when the last fit ran — a hidden
@@ -1239,7 +1257,7 @@ async function startTerminal(
       becameRunning &&
       selectedSessionId.value === sessionId
     ) {
-      paneRegistry.get(sessionId)?.terminal.focus();
+      focusSelectedPane();
     }
   } catch (cause) {
     const error = {
@@ -1985,6 +2003,78 @@ function toggleFiles(): void {
   refitAfterLayoutChange();
 }
 
+function startWorkspaceRailResize(event: PointerEvent): void {
+  if (event.button !== 0) {
+    return;
+  }
+  const target = event.currentTarget;
+  if (!(target instanceof HTMLElement)) {
+    throw new Error('Workspace rail resize has no element target');
+  }
+  workspaceRailResize = {
+    pointerId: event.pointerId,
+    startClientX: event.clientX,
+    startWidth: workspaceRailWidth.value
+  };
+  target.setPointerCapture(event.pointerId);
+  event.preventDefault();
+}
+
+function continueWorkspaceRailResize(event: PointerEvent): void {
+  const resize = workspaceRailResize;
+  if (resize === null || resize.pointerId !== event.pointerId) {
+    return;
+  }
+  workspaceRailWidth.value = clampWorkspaceRailWidth(
+    resize.startWidth + resize.startClientX - event.clientX
+  );
+}
+
+function finishWorkspaceRailResize(event: PointerEvent): void {
+  const resize = workspaceRailResize;
+  if (resize === null || resize.pointerId !== event.pointerId) {
+    return;
+  }
+  workspaceRailResize = null;
+  const target = event.currentTarget;
+  if (
+    target instanceof HTMLElement &&
+    target.hasPointerCapture(event.pointerId)
+  ) {
+    target.releasePointerCapture(event.pointerId);
+  }
+}
+
+function resizeWorkspaceRailWithKeyboard(event: KeyboardEvent): void {
+  const step = event.shiftKey ? 40 : 20;
+  let nextWidth: number;
+  switch (event.key) {
+    case 'ArrowLeft':
+      nextWidth = workspaceRailWidth.value + step;
+      break;
+    case 'ArrowRight':
+      nextWidth = workspaceRailWidth.value - step;
+      break;
+    case 'Home':
+      nextWidth = WORKSPACE_RAIL_MIN_WIDTH;
+      break;
+    case 'End':
+      nextWidth = WORKSPACE_RAIL_MAX_WIDTH;
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+  workspaceRailWidth.value = clampWorkspaceRailWidth(nextWidth);
+}
+
+function clampWorkspaceRailWidth(width: number): number {
+  return Math.min(
+    WORKSPACE_RAIL_MAX_WIDTH,
+    Math.max(WORKSPACE_RAIL_MIN_WIDTH, Math.round(width))
+  );
+}
+
 function selectRightRailTab(tab: 'files' | 'changes'): void {
   if (rightRailTab.value === tab) {
     return;
@@ -2256,18 +2346,19 @@ function iconForEntry(entry: VisibleWorkspaceFileEntry): Component {
           <span class="sr-only">Toggle terminal tabs</span>
         </button>
         <button
-          class="toolbar-button files-toggle"
+          class="icon-button files-toggle"
           :class="{ selected: showFiles }"
           type="button"
-          title="Toggle project files"
+          title="Toggle Workspace rail"
           :aria-pressed="showFiles"
           @click="toggleFiles"
         >
-          <PhFolder
-            :size="16"
+          <PhSidebarSimple
+            class="right-rail-toggle-icon"
+            :size="17"
             weight="regular"
           />
-          <span>Files</span>
+          <span class="sr-only">Toggle Workspace rail</span>
         </button>
       </nav>
     </header>
@@ -2278,6 +2369,7 @@ function iconForEntry(entry: VisibleWorkspaceFileEntry): Component {
         'tabs-hidden': !showTabs,
         'files-hidden': !showFiles
       }"
+      :style="workspaceFrameStyle"
     >
       <aside
         v-if="showTabs"
@@ -2678,6 +2770,31 @@ function iconForEntry(entry: VisibleWorkspaceFileEntry): Component {
         </div>
       </section>
 
+      <div
+        v-if="showFiles"
+        class="workspace-rail-resizer"
+        role="separator"
+        tabindex="0"
+        aria-label="Resize Workspace rail"
+        aria-orientation="vertical"
+        :aria-valuemin="WORKSPACE_RAIL_MIN_WIDTH"
+        :aria-valuemax="WORKSPACE_RAIL_MAX_WIDTH"
+        :aria-valuenow="workspaceRailWidth"
+        title="Drag to resize Workspace rail"
+        @pointerdown="startWorkspaceRailResize"
+        @pointermove="continueWorkspaceRailResize"
+        @pointerup="finishWorkspaceRailResize"
+        @pointercancel="finishWorkspaceRailResize"
+        @lostpointercapture="finishWorkspaceRailResize"
+        @keydown="resizeWorkspaceRailWithKeyboard"
+      >
+        <PhDotsSixVertical
+          :size="17"
+          weight="bold"
+          aria-hidden="true"
+        />
+      </div>
+
       <aside
         v-if="showFiles"
         class="file-sidebar"
@@ -2714,18 +2831,6 @@ function iconForEntry(entry: VisibleWorkspaceFileEntry): Component {
               CHANGES
             </button>
           </div>
-          <button
-            class="icon-button subtle"
-            type="button"
-            title="Hide Workspace rail"
-            aria-label="Hide Workspace rail"
-            @click="toggleFiles"
-          >
-            <PhSidebarSimple
-              :size="16"
-              weight="regular"
-            />
-          </button>
         </div>
 
         <template v-if="rightRailTab === 'files'">

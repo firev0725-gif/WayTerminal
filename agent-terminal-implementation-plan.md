@@ -4,11 +4,30 @@
 >
 > 执行模型从 [`docs/implementation/execution-roadmap.md`](docs/implementation/execution-roadmap.md) 开始；本文保存完整设计依据。
 
-实施状态（2026-07-29）：WP0–WP6、Windows x64 Preview Distribution、主题/终端可用性加固均已实现并验证；基线证据见 [`wp45-validation.md`](docs/implementation/wp45-validation.md)、[`preview-packaging-validation.md`](docs/implementation/preview-packaging-validation.md)、[`wp5-validation.md`](docs/implementation/wp5-validation.md)、[`terminal-tui-scroll-validation.md`](docs/implementation/terminal-tui-scroll-validation.md) 与 [`wp6-validation.md`](docs/implementation/wp6-validation.md)。WP6 按 issues #2–#8 逐票交付并经自动审核：PR #9、#10、#11、#13、#15、#17 建立共享契约、Registry、事件流水线、三轴状态模型、Run 生命周期接缝和 Workspace-scoped IPC/Renderer store；follow-up #14 / PR #19 固化 degradation reason 的唯一 health 映射，#16 / PR #20 使 Bridge teardown 具备唯一、有界且可等待的终态，#18 / PR #21（`65ca59c`）阻止跨 Workspace 状态推送。WP6-07 最终门禁为 56/56 聚焦契约、392/392 全量测试、lint、typecheck、production build 与 19/19 源码 Electron 矩阵；无生产 Adapter、UI chrome、持久化或打包配置变化，因此 packaged matrices 按范围不执行。用户于 2026-07-29 决定先暂停 WP7–WP10 的 Agent 专属适配并测试 `0.1.0-preview.2`；该 Preview 已通过源码门禁、`win-unpacked` 19/19、临时安装版 19/19 与卸载，证据见 [`preview-0.1.0-preview.2-validation.md`](docs/implementation/preview-0.1.0-preview.2-validation.md)。这只是排期暂停，不改变 Grok → Codex → OpenCode → Pi 的顺序或验收边界；Git 工作台仍不属于 V1 门禁。
+实施状态（2026-07-31）：WP0–WP6、Windows x64 Preview Distribution、主题/终端可用性加固均已实现并验证；基线证据见 [`wp45-validation.md`](docs/implementation/wp45-validation.md)、[`preview-packaging-validation.md`](docs/implementation/preview-packaging-validation.md)、[`wp5-validation.md`](docs/implementation/wp5-validation.md)、[`terminal-tui-scroll-validation.md`](docs/implementation/terminal-tui-scroll-validation.md) 与 [`wp6-validation.md`](docs/implementation/wp6-validation.md)。WP6 按 issues #2–#8 逐票交付并经自动审核：PR #9、#10、#11、#13、#15、#17 建立共享契约、Registry、事件流水线、三轴状态模型、Run 生命周期接缝和 Workspace-scoped IPC/Renderer store；follow-up #14 / PR #19 固化 degradation reason 的唯一 health 映射，#16 / PR #20 使 Bridge teardown 具备唯一、有界且可等待的终态，#18 / PR #21（`65ca59c`）阻止跨 Workspace 状态推送。WP6-07 最终门禁为 56/56 聚焦契约、392/392 全量测试、lint、typecheck、production build 与 19/19 源码 Electron 矩阵；无生产 Adapter、UI chrome、持久化或打包配置变化，因此 packaged matrices 按范围不执行。`0.1.0-preview.2` 已通过源码门禁、`win-unpacked` 19/19、临时安装版 19/19 与卸载，证据见 [`preview-0.1.0-preview.2-validation.md`](docs/implementation/preview-0.1.0-preview.2-validation.md)。用户于 2026-07-31 再次确认 WP7–WP10 的 Agent 专属适配继续延期：四个 CLI 已可作为普通终端命令启动，当前优先投入能直接缩短代码审阅循环的 Git Diff 工作台。这不改变 Grok → Codex → OpenCode → Pi 的恢复顺序或验收边界；Git 工作台仍不属于 V1 门禁。
 
 实验状态（2026-07-30）：分支 `feat/ephemeral-session-shell` 继承珍珠白毛玻璃全面屏原型，恢复 light／dark 应用主题，并实现用户确认的终端优先布局和 ephemeral Session 生命周期。Workspace 跨完整重启保留；Session、Run、Layout 和 Prompt 数据在 Main 启动事务中永久删除，随后挂载并自动启动唯一 `Shell 1`。终端标题行、AGENTS 路线图、Start／Stop／Restart、Prompt 和底部 Dock 不再出现在 UI；Split、Repaint 和 Close 位于精确 Session 的右键菜单；FILES 通过受 Workspace Root 约束的窄 IPC 懒加载真实目录，双击只用系统默认应用打开已验证的 Root 内文件。暗色 follow-up 将 active Session、`New session`、Files search、rail highlight 与 dialog 的共享毛玻璃填充收口为当前主题的语义 surface，实机校验其 achromatic fill 合成后只比 rail 高 4–16 RGB levels，不再出现浅色原型白块。决策见 [ADR-0012](docs/adr/0012-ephemeral-sessions-and-automatic-shell-on-launch.md) 与 [ADR-0013](docs/adr/0013-scope-workspace-files-and-default-application-open.md)，交接与验证见 [`ephemeral-session-shell-handoff.md`](docs/implementation/ephemeral-session-shell-handoff.md)。既有 WP 与 Preview 文档仍是 `main` 的历史证据。
 
-Git 工作台状态（2026-07-30）：用户批准的第一切片已在 `feat/git-workbench` 实现。一个 Workspace 可发现并显式选择 Root 自身或直接子目录中的多个 Workspace Repository；右栏以 FILES／CHANGES 分段切换，支持按 Staging Group 展示 Change Entry、整文件 stage／unstage、全高行内统一 Diff，以及由 Main 重新读取并验证 Commit Set 后提交。Git 只经 `execFile` 参数数组 runner 执行，不走 PTY，不持久化或轮询状态；切换 Active Workspace 清空状态并以 generation 丢弃迟到响应。该切片不含 AI、push／PR、hunk staging、冲突编辑、历史或 rebase。决策见 [ADR-0015](docs/adr/0015-discover-workspace-repositories-and-verify-the-commit-set.md)，设计与证据见 [`2026-07-30-git-workbench-design.md`](docs/design/2026-07-30-git-workbench-design.md) 和 [`git-workbench-validation.md`](docs/implementation/git-workbench-validation.md)。
+Git 工作台状态（2026-07-31）：用户批准的第一切片已在 `feat/git-workbench` 实现、review hardened，并以 `8a48ead` 推送。一个 Workspace 可发现并显式选择 Root 自身或直接子目录中的多个 Workspace Repository；右栏以 FILES／CHANGES 分段切换，支持按 Staging Group 展示 Change Entry、整文件 stage／unstage、全高行内统一 Diff，以及由 Main 重新读取并验证 Commit Set 后提交。Git 只经 `execFile` 参数数组 runner 执行，不走 PTY，不持久化或轮询状态；切换 Active Workspace 清空状态并以 generation 丢弃迟到响应。该切片不含 AI、push／PR、hunk staging、冲突编辑、历史或 rebase。决策见 [ADR-0015](docs/adr/0015-discover-workspace-repositories-and-verify-the-commit-set.md)，设计与证据见 [`2026-07-30-git-workbench-design.md`](docs/design/2026-07-30-git-workbench-design.md) 和 [`git-workbench-validation.md`](docs/implementation/git-workbench-validation.md)。
+
+Git Diff Review Mode（2026-07-31）：后继分支 `feat/git-diff-review-mode` 已完成
+第二切片。一次 status 投影形成 transient Diff Review Queue，以精确
+`(Staging Group, path)` 连续导航，复用现有 typed Diff 增加 inline／side-by-side，
+并在覆盖层提供显式 Refresh 与 whole-file Stage & Next／Unstage & Next；mutation
+不确定性进入 stale 且不会自动重放。它没有增加 Main／Preload channel、polling、
+watcher、后台预取、持久化、全局终端快捷键、hunk staging、push／PR 或 AI。门禁为
+538/538 tests、lint、typecheck、production build 与 14/14 聚焦源码 Electron。设计与
+证据见 [`2026-07-31-git-diff-review-mode-design.md`](docs/design/2026-07-31-git-diff-review-mode-design.md)
+和 [`git-diff-review-mode-validation.md`](docs/implementation/git-diff-review-mode-validation.md)。
+
+Git rail A 可读性 pass（2026-07-31）：用户基于当前全屏终端确认效果图后，CHANGES
+rail 改为默认 `420px`、可在 `300px`–`520px` 内 pointer／keyboard 调整；Change
+Entry 以 basename 为主行、parent path 为 quiet 次行，并加入本地 filter、默认聚焦
+UNSTAGED 的可折叠分组、单字符 typed marker 与 hover／focus Diff affordance。顶栏只
+保留一个图标式 Workspace rail 开关，删除栏内重复 collapse。它只改变 Renderer
+presentation，不增加 Git refresh、IPC 或持久化；合并门禁为 543/543 tests 与
+20/20 聚焦源码 Electron。设计见
+[`2026-07-31-git-workbench-rail-a-design.md`](docs/design/2026-07-31-git-workbench-rail-a-design.md)。
 
 ---
 
@@ -1816,6 +1835,22 @@ mutation 同时处理 current／original path，仓库探测失败不会降级�
 用户 Git 配置；状态不持久化、不轮询。第一切片明确不做 hunk staging、Changelist、
 冲突编辑、历史图、rebase、push／PR／`gh`、AI 或 IDEA 功能对齐。后续任何一项都需要
 新的范围批准；发送 Workspace 内容到外部 AI 服务还需要独立信任边界 ADR。
+
+2026-07-31 已实现并验证的第二切片只优化逐文件 Diff 审阅：transient Diff Review Queue、
+Previous／Next、inline／side-by-side、覆盖层显式 Refresh、modal keyboard/focus，
+以及整文件 Stage & Next／Unstage & Next。它逐文件 lazy 读取，不新增 wire contract、
+仓库级聚合 Diff、后台预取、polling、watcher 或持久化。该范围已批准实施，详细
+interface、游标重定位和完成门禁见
+[`2026-07-31-git-diff-review-mode-design.md`](docs/design/2026-07-31-git-diff-review-mode-design.md)；
+538/538 tests 与 14/14 聚焦源码 Electron 证据见
+[`git-diff-review-mode-validation.md`](docs/implementation/git-diff-review-mode-validation.md)。
+
+用户随后批准的 rail A pass 只深化现有 CHANGES presentation：420px 默认 rail、
+300–520px resize、filename-first two-line rows、本地 filter、focused collapse 与
+单一 title-bar rail toggle。它不改变本节任何 Git authority／security／scope
+边界；详细设计见
+[`2026-07-31-git-workbench-rail-a-design.md`](docs/design/2026-07-31-git-workbench-rail-a-design.md)，
+合并门禁更新为 543/543 tests 与 20/20 聚焦源码 Electron。
 
 仍然不建议扩展成：
 

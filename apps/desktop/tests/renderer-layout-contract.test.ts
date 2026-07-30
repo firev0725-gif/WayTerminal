@@ -133,9 +133,13 @@ describe('renderer terminal layout contract', () => {
     expect(findButtonAttributes(template, 'Toggle terminal tabs')).toContain(
       '@click="toggleTabs"'
     );
-    expect(findButtonAttributes(template, 'Files')).toContain(
+    expect(
+      findButtonAttributes(template, 'Toggle Workspace rail')
+    ).toContain(
       '@click="toggleFiles"'
     );
+    expect(template).not.toContain('<span>Files</span>');
+    expect(template).not.toContain('title="Hide Workspace rail"');
   });
 
   test('Session close is direct and pane actions are scoped to the right-click target', () => {
