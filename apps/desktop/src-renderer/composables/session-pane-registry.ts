@@ -104,6 +104,27 @@ export const AVAILABLE_TERMINAL_PALETTES: readonly AppTheme[] = [
 ];
 
 /**
+ * Emulator-side legibility floor, WCAG AA. An Agent that hardcodes one half of
+ * a colour pair strands the other half on the terminal default: measured on
+ * Codex v0.146.0, composer glyphs carry no foreground SGR while the band is a
+ * hardcoded `48;2;41;41;41`, so on the light palette the pane's own `#252b30`
+ * default lands at 1.02:1 against `#292929` — typed input is invisible.
+ *
+ * xterm resolves this per cell at render time (`ensureContrastRatio` over the
+ * cell's actual resolved background, truecolor included) and only touches
+ * pairs that already fail the floor. The buffer keeps the attributes the
+ * application wrote; nothing inspects, parses, or rewrites PTY bytes, and no
+ * palette is inferred from Agent type. It does mean a rendered foreground may
+ * differ from the requested one — a deliberate, documented concession, see
+ * docs/implementation/fullscreen-glass-shell-handoff.md.
+ */
+export const TERMINAL_MINIMUM_CONTRAST_RATIO = 4.5;
+
+/** Exported so palette regressions are asserted against the shipped values. */
+export const TERMINAL_PALETTES: Readonly<Record<AppTheme, ITheme>> =
+  terminalThemes;
+
+/**
  * Resolves the concrete xterm palette for one pane. Shell theme selection does
  * not remove a concrete pane palette; the optional `available` list exists for
  * focused tests and future palette packaging.
@@ -168,6 +189,7 @@ export class SessionPaneRegistry {
         '"Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, monospace',
       fontSize: 15,
       lineHeight: 1.28,
+      minimumContrastRatio: TERMINAL_MINIMUM_CONTRAST_RATIO,
       scrollback: 10_000,
       theme: {
         ...terminalThemes[resolvePanePalette(this.#theme, appearance)]

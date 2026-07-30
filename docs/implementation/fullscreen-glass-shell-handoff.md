@@ -107,9 +107,75 @@ monochrome; that is a user-side trade-off, not something WayTerminal may set
 
 Do not “fix” this by parsing PTY output, rewriting ANSI, setting `NO_COLOR`, or
 inferring a palette from Agent type. Those violate the established terminal
-contract. The supported mitigation is the visible per-Session palette picker:
-the user may pin that terminal pane to Dark while the application shell remains
-white.
+contract. The visible per-Session palette picker remains supported: the user may
+pin that terminal pane to Dark while the application shell remains white.
+
+## Pane legibility floor (accepted presentation concession, 2026-07-30)
+
+The palette pin cannot repair a colour pair the Agent only half-specifies, and
+the pin is manual, per Session, and easy to lose — a pin written straight into
+the Profile database while the app is running is overwritten by the running
+Renderer, which is how this defect resurfaced after the 2026-07-30 measurement.
+Panes therefore now carry an emulator-side contrast floor:
+`TERMINAL_MINIMUM_CONTRAST_RATIO = 4.5` (WCAG AA), passed to every
+`new Terminal()` in `session-pane-registry.ts`.
+
+Why this stays inside the terminal contract:
+
+- xterm resolves it per cell at render time (`ensureContrastRatio` over the
+  cell's own resolved background, truecolor included). WayTerminal inspects
+  nothing, parses nothing, and rewrites no PTY bytes.
+- The buffer keeps exactly the attributes the application wrote. Selection,
+  copy, and any future scrape see the original colours.
+- It is keyed on rendered contrast, never on Agent type, process name, or
+  output content, so it cannot become a disguised Agent-inference channel.
+- It only acts on pairs that already fail the floor. Measured: the light
+  palette's `#252b30` default sits at **1.02:1** against Codex's hardcoded
+  `#292929` band — invisible, not merely poor — while ordinary pane text
+  (`#252b30` on `#f7f8f9`) is 13.5:1 and is left untouched.
+
+The concession, stated plainly: a rendered foreground may differ from the one
+the application requested. This is a deliberate deviation from byte-faithful
+presentation, bounded to cells that would otherwise be unreadable. The
+trade-off was accepted because an unreadable cell conveys nothing anyway, so
+fidelity there is worth less than legibility. A known side effect: colours that
+were already borderline get nudged too — the light palette's `brightBlack`
+(`#7f827d`, 3.7:1 on `#f7f8f9`) renders slightly darker than requested. If a
+future case needs the original colours preserved exactly, lower the floor to
+3.0 rather than removing it; below that the composer band stops being legible.
+
+This does not supersede the dark pin, and both were kept: the dark palette never
+had the defect (`#dcdcdc` on `#292929` is 10.6:1), so pinning Dark remains a
+legitimate user choice rather than a workaround the floor makes redundant.
+
+Coverage: `apps/desktop/tests/terminal-appearance.test.ts` holds the floor at
+AA or better and records the measured defect; the real Electron matrix drives a
+`48;2;41;41;41` band with no foreground SGR through the real PTY and asserts the
+*rendered* foreground clears the floor, reading the floor value out of the
+renderer source so the matrix cannot assert a number production no longer uses.
+Measured end to end: `rgb(141, 145, 147)` on `rgb(41, 41, 41)` = **4.58:1**.
+
+Visual evidence with real Codex v0.146.0 on a light pane:
+`fullscreen-glass-shell-contrast-floor.png`. The composer placeholder
+(`Improve documentation in @filename`) is legible inside the dark band; before
+the floor that band rendered as an empty black strip, which is what the user
+originally reported.
+
+### Harness environment trap found while validating this
+
+The matrix now strips `NO_COLOR` from the environment it hands to Electron
+(`validationChildEnvironment`). WayTerminal itself is unchanged and still
+correct: `createPtyEnvironment` passes the user's environment through and only
+overlays `TERM`/`COLORTERM`/`TERM_PROGRAM`, which is the documented contract —
+inheriting a user's own `NO_COLOR` is their explicit preference, not a leak.
+The problem was the harness: some agent and CI shells export `NO_COLOR=1`, and
+PowerShell 7 honours it by switching `$PSStyle.OutputRendering` to PlainText,
+stripping SGR from child output before the emulator ever sees it. Inherited into
+the matrix, that made a colour probe look alive while measuring nothing — the
+marker text still arrived, only the colour was gone. The probe's failure path
+now names that signature explicitly (`strippedBeforeEmulator`) instead of
+reporting a bare timeout. Verified by running the full matrix from a shell with
+`NO_COLOR=1` exported: 22/22.
 
 ## Validation completed
 
@@ -147,11 +213,73 @@ Final report from this machine:
 
 `C:\Users\11918\AppData\Local\Temp\wayterminal-glass-shell-validation-20260729134039\report.json`
 
-Not run in this handoff due to the user's remaining usage budget:
+Re-verified 2026-07-30 after the pane legibility floor: full `pnpm test`
+**396/396** (this was the first full-suite run on the branch and it surfaced two
+failures left by `48cfb93` — that commit added the viewport-gutter sync without
+updating `session-pane-registry.test.ts`, whose element fakes had no
+`querySelector`; the fakes were completed rather than the production narrowing
+weakened), `pnpm lint`, `pnpm typecheck`, `pnpm build`, and the real Electron
+matrix **22/22** with screenshot capture and the responsive assertions, run from
+a shell exporting `NO_COLOR=1` to prove the matrix no longer depends on the
+caller's environment. Report:
+`C:\Users\11918\AppData\Local\Temp\wayterminal-wp45-validation-20260730032333\report.json`.
 
-- full `pnpm test` suite;
-- packaged `win-unpacked` and installed Preview matrices;
-- NSIS install/uninstall acceptance.
+Packaged gates completed 2026-07-30:
+
+- `pnpm validate:preview:package` — **20/20**, including the pane legibility
+  floor on the packaged build (4.58:1). Report:
+  `%TEMP%\wayterminal-preview-package-validation-20260730034054\report.json`.
+- NSIS install/uninstall acceptance — **pass**: silent per-user install, the
+  full installed-app matrix (20 checks), and silent uninstall with no project
+  directory touched. Reports:
+  `%TEMP%\wayterminal-preview-installer-validation-G0Cj6e\report.json` and
+  `%TEMP%\wayterminal-preview-installed-validation-20260730040047\report.json`.
+
+The NSIS result above is a clean end-to-end `pnpm validate:preview:installer`
+run with no step skipped: `package:win` rebuilt the installer (vite build,
+electron-builder, NSIS/7-zip, signing, block map) and the acceptance then drove
+that fresh artifact. Started with 9.43 GB free physical and 17.88 GB commit
+free, with no `WayTerminal.exe` or `electron` process running.
+
+### Resource requirement, measured
+
+An earlier attempt at this gate built the installer successfully and then failed
+with the installed app exiting `3221225794` = `0xC0000142` =
+`STATUS_DLL_INIT_FAILED` — process initialisation, before any app code ran. It
+was resource exhaustion, not a regression, and the discriminator was that the
+*same build* had just passed `validate:preview:package` 20/20, proving the
+binaries launch. Sampled afterwards at 2-second intervals across a full
+`package:win` (52 samples, baseline 9.42 GB free):
+
+| Phase | Peak draw on free physical | Commit added |
+| --- | --- | --- |
+| `package:win` (7-zip compression peak, `node` at 900 MB) | **1.78 GB** | 1.59 GB |
+| installed-app matrix + uninstall | ≲1 GB | — |
+
+So the gate needs roughly **2–2.5 GB of transient headroom**. The failing run
+had 4.69 GB free measured after it died, which puts the compression peak at
+about 2.9 GB free — on the ~3 GB threshold where this suite is already known to
+produce timing false positives, with a full Electron app still to launch on top.
+
+Recommended before running it: **≥8 GB free physical**, nothing else large
+resident, and not as the third packaged run of a session. The gap between the
+~2.5 GB mechanical requirement and the 8 GB recommendation is deliberate — the
+sampling above measures physical memory and commit only, not desktop heap, and a
+previous false positive occurred at 7.26 GB free with a concurrent `pnpm dev`
+instance, so accumulated process count is a factor this measurement cannot see.
+
+Operational warning for whoever runs that gate next: it installs to a disposable
+TEMP directory, but electron-builder's `allowOnlyOneInstallerInstance.nsh`
+tasklist fallback matches running processes **by executable name only**
+(`taskkill /IM WayTerminal.exe /FI "USERNAME eq %USERNAME%"`), so it terminates
+any `WayTerminal.exe` the user has running — including a separately installed
+Preview at another path, taking its live Runs with it. Close running instances
+first and warn the user. tasklist CSV lines appearing in the run's stdout are
+the tell that this path was taken. A run that dies mid-flight leaves three
+per-user artifacts to remove: the TEMP install tree, an HKCU `Uninstall` key
+(same GUID as an all-users install but a different hive, so the real
+registration is *not* overwritten), and
+`%APPDATA%\...\Start Menu\Programs\WayTerminal.lnk` pointing into TEMP.
 
 These remain required before merging this experiment into `main` or publishing a
 Preview.

@@ -151,6 +151,24 @@ async function getFreePort() {
   });
 }
 
+/**
+ * The emulator under test must see an ordinary user environment. WayTerminal
+ * deliberately passes the process environment through to every PTY child and
+ * only overlays the emulator capability declarations (TERM, COLORTERM,
+ * TERM_PROGRAM) — that is the documented contract, not a leak. But some agent
+ * and CI shells export `NO_COLOR=1`, and PowerShell 7 honours it by switching
+ * `$PSStyle.OutputRendering` to PlainText, which strips ANSI from child output
+ * entirely. Inherited into this matrix, that would silently make every colour
+ * assertion here vacuous: the text still arrives, so a probe looks alive while
+ * measuring nothing. Strip it from the harness environment only, so what the
+ * matrix asserts is the emulator's behaviour rather than the caller's shell.
+ */
+function validationChildEnvironment() {
+  const env = { ...process.env };
+  delete env['NO_COLOR'];
+  return env;
+}
+
 async function launchElectron(label) {
   const port = await getFreePort();
   const stdoutFd = openSync(
@@ -173,7 +191,8 @@ async function launchElectron(label) {
       {
         cwd: launchWorkingDirectory,
         windowsHide: true,
-        stdio: ['ignore', stdoutFd, stderrFd]
+        stdio: ['ignore', stdoutFd, stderrFd],
+        env: validationChildEnvironment()
       }
     );
   } finally {
@@ -220,7 +239,10 @@ async function focusPrimaryThroughSecondInstance(
     {
       cwd: launchWorkingDirectory,
       windowsHide: true,
-      stdio: 'ignore'
+      stdio: 'ignore',
+      // Both instances must be launched identically for the single-instance
+      // assertion to mean anything.
+      env: validationChildEnvironment()
     }
   );
 
@@ -1134,6 +1156,200 @@ async function assertRunCwd(client, live, expectedRoot, marker) {
   await waitForPowerShellPrompt(client, live.run.id, expectedSignature);
 }
 
+/**
+ * Read the shipped floor out of the renderer source instead of restating it, so
+ * the matrix can never assert a value production no longer uses.
+ */
+function readPaneContrastFloor() {
+  const source = readFileSync(
+    path.join(
+      desktopDirectory,
+      'src-renderer',
+      'composables',
+      'session-pane-registry.ts'
+    ),
+    'utf8'
+  );
+  const declared = source.match(
+    /TERMINAL_MINIMUM_CONTRAST_RATIO\s*=\s*([0-9]+(?:\.[0-9]+)?)/u
+  );
+  assert.equal(
+    declared !== null,
+    true,
+    'session-pane-registry.ts no longer declares TERMINAL_MINIMUM_CONTRAST_RATIO'
+  );
+  const floor = Number.parseFloat(declared[1]);
+  assert.equal(
+    floor >= 4.5,
+    true,
+    `pane legibility floor regressed below WCAG AA: ${floor}`
+  );
+  return floor;
+}
+
+/** WCAG relative luminance for a `rgb(r, g, b)` computed-style string. */
+function computedRelativeLuminance(css) {
+  const channels = css
+    .replace(/^rgba?\(|\)$/gu, '')
+    .split(',')
+    .slice(0, 3)
+    .map((part) => {
+      const value = Number.parseFloat(part.trim()) / 255;
+      return value <= 0.039_28
+        ? value / 12.92
+        : ((value + 0.055) / 1.055) ** 2.4;
+    });
+  return (
+    0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+  );
+}
+
+function computedContrastRatio(a, b) {
+  const first = computedRelativeLuminance(a);
+  const second = computedRelativeLuminance(b);
+  return (
+    (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05)
+  );
+}
+
+/**
+ * End-to-end proof of the pane legibility floor, through the real PTY and the
+ * real renderer. The probe reproduces exactly what Codex v0.146.0 does to its
+ * composer — a hardcoded `48;2;41;41;41` background with no foreground SGR —
+ * so the glyphs inherit the pane default. Untreated on the light palette that
+ * pair renders at 1.02:1 and the text is invisible; xterm's per-cell floor must
+ * lift the rendered foreground instead, without WayTerminal touching a byte.
+ */
+async function assertPaneContrastFloor(client, live, minimumContrastRatio) {
+  const marker = 'WTCONTRASTPROBE';
+  // The clipboard cases leave text at the prompt. Cancel that line rather
+  // than submitting it, so no bogus command error precedes the probe.
+  expectOk(
+    await client.evaluate(`
+      window.wayterminal.terminal.write(${JSON.stringify({
+        runId: live.run.id,
+        data: '\u0003\r'
+      })})
+    `),
+    'terminal.write(contrast floor clear pending input)'
+  );
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  const command =
+    `Write-Host ([char]27 + "[48;2;41;41;41m" + ` +
+    `${JSON.stringify(marker)} + [char]27 + "[0m")\r`;
+  expectOk(
+    await client.evaluate(`
+      window.wayterminal.terminal.write(${JSON.stringify({
+        runId: live.run.id,
+        data: command
+      })})
+    `),
+    'terminal.write(contrast floor probe)'
+  );
+  const readBandCells = async () =>
+    await client.evaluate(`
+      (() => {
+        const spans = [
+          ...document.querySelectorAll('.xterm-rows span')
+        ].filter((span) => {
+          const style = getComputedStyle(span);
+          return (
+            style.backgroundColor === 'rgb(41, 41, 41)' &&
+            (span.textContent ?? '').trim().length > 0
+          );
+        });
+        return spans.map((span) => ({
+          text: span.textContent,
+          color: getComputedStyle(span).color,
+          background: getComputedStyle(span).backgroundColor
+        }));
+      })()
+    `);
+  let cells;
+  try {
+    cells = await waitFor(
+      async () => {
+        const observed = await readBandCells();
+        const rendered = observed.map((cell) => cell.text).join('');
+        return rendered.includes(marker) ? observed : false;
+      },
+      'agent-hardcoded band rendered in the pane',
+      20_000
+    );
+  } catch (cause) {
+    const events = await client.evaluate('window.__wp45DataEvents ?? []');
+    const text = compactTerminalText(
+      events
+        .filter((event) => event.runId === live.run.id)
+        .map((event) => event.data)
+        .join('')
+    );
+    const paneSurvey = await client.evaluate(`
+      (() => {
+        const rows = [...document.querySelectorAll('.xterm-rows')];
+        const spans = rows.flatMap((row) => [...row.querySelectorAll('span')]);
+        const backgrounds = new Map();
+        for (const span of spans) {
+          const key = getComputedStyle(span).backgroundColor;
+          backgrounds.set(key, (backgrounds.get(key) ?? 0) + 1);
+        }
+        return {
+          rowContainers: rows.length,
+          spanCount: spans.length,
+          backgrounds: [...backgrounds.entries()]
+        };
+      })()
+    `);
+    const markerSeenInPtyOutput = text.includes(marker);
+    const bandCellsFound = (await readBandCells()).length;
+    // Marker text present with no coloured cell anywhere in the pane is the
+    // signature of the shell stripping SGR before the emulator ever sees it —
+    // on Windows that is PowerShell honouring NO_COLOR with PlainText
+    // rendering. That is a broken harness environment, not a floor regression.
+    const strippedBeforeEmulator =
+      markerSeenInPtyOutput &&
+      bandCellsFound === 0 &&
+      paneSurvey.backgrounds.every(
+        ([background]) => background === 'rgba(0, 0, 0, 0)'
+      );
+    throw new Error(
+      `contrast floor probe diagnostics: ${JSON.stringify({
+        markerSeenInPtyOutput,
+        bandCellsFound,
+        strippedBeforeEmulator,
+        hint: strippedBeforeEmulator
+          ? 'shell stripped SGR before the emulator; check NO_COLOR in the harness environment'
+          : 'band reached the emulator but the rendered foreground was not measurable',
+        paneSurvey,
+        ptyTail: text.slice(-600)
+      })}`,
+      { cause }
+    );
+  }
+  const worst = cells.reduce((lowest, cell) => {
+    const ratio = computedContrastRatio(cell.color, cell.background);
+    return lowest === null || ratio < lowest.ratio
+      ? { ratio, color: cell.color, background: cell.background }
+      : lowest;
+  }, null);
+  assert.equal(
+    worst !== null,
+    true,
+    'contrast probe rendered no cell on the agent-hardcoded band'
+  );
+  // Tolerance covers only 8-bit channel rounding in xterm's search for a
+  // conforming foreground, not a genuine shortfall: white on this band reaches
+  // 14.5:1, so the floor is comfortably achievable here.
+  assert.equal(
+    worst.ratio + 0.05 >= minimumContrastRatio,
+    true,
+    `text on the agent-hardcoded band renders below the pane legibility ` +
+      `floor: ${JSON.stringify(worst)} against ${minimumContrastRatio}`
+  );
+  await waitForPowerShellPrompt(client, live.run.id, marker);
+  return worst;
+}
+
 async function assertPromptDeliveredOnce(
   client,
   live,
@@ -1900,6 +2116,21 @@ try {
   record(
     'clipboard paste is delivered once',
     'Ctrl+V and Shift+Insert each reached the PTY exactly once'
+  );
+
+  const contrastFloor = readPaneContrastFloor();
+  const contrastEvidence = await assertPaneContrastFloor(
+    cdp,
+    live,
+    contrastFloor
+  );
+  record(
+    'pane legibility floor survives an agent-hardcoded background',
+    `text on a hardcoded 48;2;41;41;41 band renders at ` +
+      `${contrastEvidence.ratio.toFixed(2)}:1 ` +
+      `(${contrastEvidence.color} on ${contrastEvidence.background}) ` +
+      `against the ${contrastFloor}:1 floor, on the light pane palette, with ` +
+      `no PTY parsing, ANSI rewriting, or Agent-type palette inference`
   );
 
   if (screenshotPath !== undefined) {
