@@ -51,7 +51,7 @@ describe('renderer terminal layout contract', () => {
     expect(source).not.toContain('void ratioPersistence.flush()');
   });
 
-  test('tracks catalog Run counts from bootstrap, start, stop, and exit', () => {
+  test('tracks catalog Run counts from bootstrap, start, close, and exit', () => {
     const source = readAppSource();
 
     expect(readFunction(source, 'applyCatalogSnapshot')).toContain(
@@ -60,7 +60,7 @@ describe('renderer terminal layout contract', () => {
     expect(readFunction(source, 'startTerminal')).toContain(
       'registerLiveRun'
     );
-    expect(readFunction(source, 'stopTerminal')).toContain(
+    expect(readFunction(source, 'closeSessionTab')).toContain(
       'releaseLiveRun'
     );
     expect(source.slice(source.indexOf('unsubscribeExit ='))).toContain(
@@ -68,10 +68,10 @@ describe('renderer terminal layout contract', () => {
     );
   });
 
-  test('auto-starts only Sessions created by explicit New session or Split actions', () => {
+  test('creates and starts Shell 1 after startup cleanup and starts every explicit creation', () => {
     const source = readAppSource();
     const createSession = readFunction(source, 'createSessionTab');
-    const splitSession = readFunction(source, 'splitActivePane');
+    const splitSession = readFunction(source, 'splitSessionPane');
 
     expect(
       createSession.match(/await startTerminal\(created\.id\);/g)
@@ -79,12 +79,19 @@ describe('renderer terminal layout contract', () => {
     expect(splitSession).toContain(
       'await startTerminal(result.value.session.id);'
     );
-    expect(readFunction(source, 'applyCatalogSnapshot')).not.toContain(
-      'startTerminal'
+    expect(source.slice(source.indexOf('onMounted(async'))).toContain(
+      'sessionSummaries.value.length === 0'
+    );
+    expect(source.slice(source.indexOf('onMounted(async'))).toContain(
+      'await createSessionTab();'
+    );
+    expect(readFunction(source, 'confirmCreateWorkspace')).toContain(
+      'await startTerminal(selectedSessionId.value);'
     );
   });
 
-  test('disables Session creation, split, and Run start when prerequisites are unavailable', () => {
+  test('gates creation and context-menu split without exposing start/stop/restart controls', () => {
+    const source = readAppSource();
     const template = readAppTemplate();
 
     const newSessionButtons = findAllButtonAttributes(
@@ -98,12 +105,60 @@ describe('renderer terminal layout contract', () => {
     }
     for (const label of ['Split H', 'Split V']) {
       const attributes = findButtonAttributes(template, label);
-      expect(attributes).toContain('rootUnavailable');
-      expect(attributes).toContain('shellProfilesReady');
+      expect(attributes).toContain('canSplitSession');
     }
-    const startAttributes = findButtonAttributes(template, "'Start'");
-    expect(startAttributes).toContain('rootUnavailable');
-    expect(startAttributes).toContain('shellProfilesReady');
+    expect(readFunction(source, 'canSplitSession')).toContain(
+      '!rootUnavailable.value'
+    );
+    expect(readFunction(source, 'canSplitSession')).toContain(
+      'shellProfilesReady.value'
+    );
+    expect(template).not.toContain('terminal-statusbar');
+    expect(template).not.toContain('Prompt Composer');
+    expect(template).not.toMatch(/>\s*(Start|Stop|Restart)\s*</);
+  });
+
+  test('nests Workspace controls in the Session sidebar and keeps panel toggles in the title bar', () => {
+    const template = readAppTemplate();
+
+    expect(findParentClasses(template, 'sidebar-workspace')).toContain(
+      'session-sidebar'
+    );
+    expect(findParentClasses(template, 'workspace-picker')).toContain(
+      'sidebar-workspace'
+    );
+    expect(findParentClasses(template, 'window-actions')).toContain(
+      'window-bar'
+    );
+    expect(findButtonAttributes(template, 'Toggle terminal tabs')).toContain(
+      '@click="toggleTabs"'
+    );
+    expect(findButtonAttributes(template, 'Files')).toContain(
+      '@click="toggleFiles"'
+    );
+  });
+
+  test('Session close is direct and pane actions are scoped to the right-click target', () => {
+    const source = readAppSource();
+    const template = readAppTemplate();
+    const closeButton = findButtonAttributesByAriaLabel(
+      template,
+      'Close session and clean up its process'
+    );
+
+    expect(closeButton).not.toContain(':disabled');
+    expect(readFunction(source, 'closeSessionTab')).not.toContain(
+      'paneIsBusy'
+    );
+    expect(readFunction(source, 'closeSessionTab')).toContain(
+      'closingSessionIds.has(sessionId)'
+    );
+    expect(readFunction(source, 'splitFromSessionContextMenu')).toContain(
+      'target.sessionId'
+    );
+    expect(template).toContain(
+      '@contextmenu="openSessionContextMenu($event, item.session.id)"'
+    );
   });
 });
 
@@ -137,6 +192,18 @@ function readFunction(source: string, name: string): string {
 
 function findButtonAttributes(source: string, text: string): string {
   return findAllButtonAttributes(source, text)[0]!;
+}
+
+function findButtonAttributesByAriaLabel(
+  source: string,
+  label: string
+): string {
+  for (const match of source.matchAll(/<button\b([^>]*)>/g)) {
+    if ((match[1] ?? '').includes(`aria-label="${label}"`)) {
+      return match[1] ?? '';
+    }
+  }
+  throw new Error(`Could not find button with aria-label "${label}"`);
 }
 
 function findAllButtonAttributes(

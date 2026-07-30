@@ -191,7 +191,16 @@ function installApplicationLifecycle(
             snapshot.activeWorkspace?.workspace.id ?? null,
           sessionCount:
             snapshot.activeWorkspace?.sessions.length ?? 0,
-          interruptedRunCount: snapshot.interruptedRunCount
+          interruptedRunCount: snapshot.interruptedRunCount,
+          discardedSessionCount:
+            snapshot.discardedSessionState.sessions,
+          discardedRunCount: snapshot.discardedSessionState.runs,
+          discardedLayoutCount:
+            snapshot.discardedSessionState.layouts,
+          discardedPromptDraftCount:
+            snapshot.discardedSessionState.promptDrafts,
+          discardedPromptHistoryCount:
+            snapshot.discardedSessionState.promptHistoryEntries
         },
         error: undefined
       });

@@ -138,6 +138,10 @@ export class SessionRuntime {
     string,
     Promise<void>
   >();
+  readonly #inFlightSessionStarts = new Map<
+    string,
+    Promise<void>
+  >();
   readonly #inFlightAgentTeardowns = new Map<
     string,
     Promise<void>
@@ -363,6 +367,10 @@ export class SessionRuntime {
     const startCompletion = createCompletion();
     this.#inFlightRunStarts.set(
       run.id,
+      startCompletion.promise
+    );
+    this.#inFlightSessionStarts.set(
+      session.id,
       startCompletion.promise
     );
     let pty: PtyRun | undefined;
@@ -705,6 +713,12 @@ export class SessionRuntime {
       throw startError;
     } finally {
       this.#inFlightRunStarts.delete(run.id);
+      if (
+        this.#inFlightSessionStarts.get(session.id) ===
+        startCompletion.promise
+      ) {
+        this.#inFlightSessionStarts.delete(session.id);
+      }
       startCompletion.resolve();
     }
   }
@@ -1046,6 +1060,42 @@ export class SessionRuntime {
       },
       error: undefined
     });
+  }
+
+  /**
+   * Close owns process cleanup. If the Renderer closes while automatic start
+   * is still resolving, wait for that exact start boundary before looking up
+   * and stopping the Run; deleting the Session while start is in flight would
+   * orphan either persistence or the PTY.
+   */
+  async stopSessionForClose(sessionId: string): Promise<string | null> {
+    this.persistence.getSession(sessionId);
+    const pendingStart = this.#inFlightSessionStarts.get(sessionId);
+    if (pendingStart !== undefined) {
+      await pendingStart;
+    }
+
+    const active = this.persistence.findActiveRun(sessionId);
+    if (active === null) {
+      return null;
+    }
+    const reason =
+      active.status === 'stopping' && active.stopReason !== null
+        ? active.stopReason
+        : 'session-close';
+    try {
+      await this.stopSession(sessionId, reason);
+    } catch (cause) {
+      if (
+        cause instanceof SessionRuntimeError &&
+        cause.code === 'NO_ACTIVE_RUN' &&
+        this.persistence.findActiveRun(sessionId) === null
+      ) {
+        return active.id;
+      }
+      throw cause;
+    }
+    return active.id;
   }
 
   async shutdownAll(

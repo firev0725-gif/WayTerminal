@@ -153,15 +153,15 @@ describe('terminal history affordance', () => {
     'utf8'
   );
 
-  test('does not advertise Shift+wheel history unconditionally', () => {
-    // A fullscreen TUI that repaints a fixed viewport leaves xterm with zero
-    // scrollback, so the old static hint promised a gesture that did nothing.
+  test('does not reserve the removed command dock for a history hint', () => {
     expect(source).not.toContain('Shift+wheel history');
-    expect(source).toContain('terminalHistoryHint');
+    expect(source).not.toContain('terminalHistoryHint');
+    expect(source).not.toContain('terminal-statusbar');
   });
 
-  test('falls back to the app-owned-history wording without scrollback', () => {
-    expect(source).toContain("'app owns history'");
-    expect(source).toContain('paneRegistry.hasHostScrollback');
+  test('does not observe host scrollback solely for removed status copy', () => {
+    expect(source).not.toContain("'app owns history'");
+    expect(source).not.toContain('observePaneState');
+    expect(source).not.toContain('paneRegistry.hasHostScrollback');
   });
 });

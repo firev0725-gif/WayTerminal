@@ -66,6 +66,22 @@ export interface CatalogSnapshot {
   workspaces: WorkspaceSummaryDto[];
   activeWorkspace: WorkspaceSnapshotDto | null;
   interruptedRunCount: number;
+  discardedSessionState: DiscardedSessionState;
+}
+
+/**
+ * Destructive process-start cleanup for Session-scoped state.
+ *
+ * Workspaces remain durable, but Sessions are intentionally scoped to one Main
+ * process lifetime. Keeping the exact discarded counts makes the destructive
+ * boundary observable without retaining Prompt content or terminal output.
+ */
+export interface DiscardedSessionState {
+  sessions: number;
+  runs: number;
+  layouts: number;
+  promptDrafts: number;
+  promptHistoryEntries: number;
 }
 
 export interface PersistenceGatewayOptions {
@@ -82,6 +98,13 @@ export class PersistenceGateway {
   readonly #db: SqliteDatabase;
   #initialized = false;
   #startupInterruptedRunCount = 0;
+  #startupDiscardedSessionState: DiscardedSessionState = {
+    sessions: 0,
+    runs: 0,
+    layouts: 0,
+    promptDrafts: 0,
+    promptHistoryEntries: 0
+  };
 
   constructor(options: PersistenceGatewayOptions) {
     this.#db = options.memory
@@ -104,18 +127,26 @@ export class PersistenceGateway {
   }
 
   /**
-   * One-time process startup: interrupt unclean Runs only.
-   * Does **not** create a Workspace, Session, PTY, or Run (ADR-0008 + WP4.5).
+   * One-time process startup: retain durable Workspaces, but discard every
+   * Session-scoped record from the previous Main process lifetime.
+   *
+   * Active Runs are first marked interrupted so the lifecycle transition is
+   * explicit inside the same transaction, then layouts, Prompt state, Runs,
+   * and Sessions are deleted in foreign-key-safe order. Any failure rolls the
+   * whole boundary back and prevents startup.
    */
   initialize(): CatalogSnapshot {
     if (!this.#initialized) {
       let interruptedRunCount = 0;
+      let discardedSessionState = this.#startupDiscardedSessionState;
       const initialize = this.#db.transaction(() => {
-        interruptedRunCount = this.#interruptUncleanRuns();
         this.#assertAppStateRow();
+        interruptedRunCount = this.#interruptUncleanRuns();
+        discardedSessionState = this.#discardSessionState();
       });
       initialize();
       this.#startupInterruptedRunCount = interruptedRunCount;
+      this.#startupDiscardedSessionState = discardedSessionState;
       this.#initialized = true;
     }
     return this.readCatalogSnapshot();
@@ -139,7 +170,8 @@ export class PersistenceGateway {
     return {
       workspaces,
       activeWorkspace,
-      interruptedRunCount: this.#startupInterruptedRunCount
+      interruptedRunCount: this.#startupInterruptedRunCount,
+      discardedSessionState: this.#startupDiscardedSessionState
     };
   }
 
@@ -169,6 +201,23 @@ export class PersistenceGateway {
       )
       .run(now);
     return result.changes;
+  }
+
+  #discardSessionState(): DiscardedSessionState {
+    const discarded: DiscardedSessionState = {
+      sessions: countRows(this.#db, 'sessions'),
+      runs: countRows(this.#db, 'terminal_runs'),
+      layouts: countRows(this.#db, 'layouts'),
+      promptDrafts: countRows(this.#db, 'prompt_drafts'),
+      promptHistoryEntries: countRows(this.#db, 'prompt_history')
+    };
+
+    this.#db.prepare('DELETE FROM prompt_history').run();
+    this.#db.prepare('DELETE FROM prompt_drafts').run();
+    this.#db.prepare('DELETE FROM layouts').run();
+    this.#db.prepare('DELETE FROM terminal_runs').run();
+    this.#db.prepare('DELETE FROM sessions').run();
+    return discarded;
   }
 
   listWorkspaces(): WorkspaceDto[] {
@@ -278,7 +327,7 @@ export class PersistenceGateway {
   }
 
   /**
-   * Atomically create Workspace + idle Shell Session + single-pane layout +
+   * Atomically create Workspace + idle Shell 1 Session + single-pane layout +
    * Active Workspace preference. Never creates a PTY or Run.
    */
   createWorkspace(input: {
@@ -334,7 +383,7 @@ export class PersistenceGateway {
 
       const session = this.#insertSession({
         workspaceId: workspace.id,
-        title: 'Shell',
+        title: 'Shell 1',
         cwd: workspace.cwd,
         shellProfileId: DEFAULT_SHELL_PROFILE_ID,
         agentType: 'none'
@@ -1545,6 +1594,27 @@ export function probeRootHealth(cwd: string): RootHealth {
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+function countRows(
+  database: SqliteDatabase,
+  table:
+    | 'sessions'
+    | 'terminal_runs'
+    | 'layouts'
+    | 'prompt_drafts'
+    | 'prompt_history'
+): number {
+  const row = database
+    .prepare(`SELECT COUNT(*) AS count FROM ${table}`)
+    .get() as { count: number } | undefined;
+  if (row === undefined || !Number.isSafeInteger(row.count) || row.count < 0) {
+    throw new PersistenceError(
+      'INTERNAL_ERROR',
+      `Could not count ${table} before startup Session cleanup`
+    );
+  }
+  return row.count;
 }
 
 function assertRunTransitionChanged(

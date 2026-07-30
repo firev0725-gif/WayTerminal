@@ -154,25 +154,6 @@ export class SessionPaneRegistry {
     'light',
     AVAILABLE_TERMINAL_PALETTES
   );
-  #onPaneStateChanged: (() => void) | null = null;
-
-  /**
-   * Lets the Renderer re-render when a pane fact changes outside a lifecycle
-   * event — currently only host scrollback becoming available.
-   */
-  observePaneState(listener: () => void): void {
-    this.#onPaneStateChanged = listener;
-  }
-
-  /**
-   * True once this pane's xterm owns replayable history. Fullscreen TUIs that
-   * repaint a fixed viewport (verified: Codex) never produce any, so the
-   * host-scrollback wheel gesture has nothing to scroll.
-   */
-  hasHostScrollback(sessionId: string): boolean {
-    const pane = this.#panes.get(sessionId);
-    return pane !== undefined && pane.terminal.buffer.active.baseY > 0;
-  }
 
   ensure(sessionId: string): SessionPane {
     const existing = this.#panes.get(sessionId);
@@ -201,16 +182,6 @@ export class SessionPaneRegistry {
       createTerminalWheelDiagnosticSink(sessionId);
     attachTerminalTuiWheelHandler(terminal, {
       onDiagnostic: wheelDiagnosticSink
-    });
-    // Fires per line, not per byte. The scrollback flag only ever flips once
-    // per pane, so notify the Renderer on that edge and stay quiet after.
-    let hadScrollback = false;
-    terminal.onLineFeed(() => {
-      const nowHasScrollback = terminal.buffer.active.baseY > 0;
-      if (nowHasScrollback !== hadScrollback) {
-        hadScrollback = nowHasScrollback;
-        this.#onPaneStateChanged?.();
-      }
     });
 
     const pane: SessionPane = {

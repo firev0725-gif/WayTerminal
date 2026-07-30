@@ -1,13 +1,13 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0–WP4.5、Preview Distribution 与主题系统已完成、验证并合入本地 `main`；WP5 已在 `feat/wp5-interaction-state` 实现并通过自动化、源码 Electron、`win-unpacked` 与已安装 Preview 门禁；WP6 已于 2026-07-29 按 GitHub issues #2–#8 逐票实现并完成最终验收，证据见 `docs/implementation/wp6-validation.md`
-更新日期：2026-07-29
+状态：WP0–WP6 与 Preview 基线保持已验证；当前实验分支 `feat/ephemeral-session-shell` 在其上实现用户确认的 fullscreen glass UI 和 ADR-0012 ephemeral Session 生命周期。该分支已通过 400/400 测试、lint、typecheck、build 与 13/13 聚焦源码 Electron 门禁，尚未更新历史全矩阵或运行 packaged matrices；见 `docs/implementation/ephemeral-session-shell-handoff.md`。
+更新日期：2026-07-30
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
 
 ## 1. 当前仓库事实
 
-- 工作目录：`D:\Work\WayTerminal`
+- 当前交接工作目录：`C:\Users\11918\Code\Private\WayTerminal`
 - 远端目标：`git@github.com:firev0725-gif/WayTerminal.git`
 - 本地 `main` 已在 `e7afb9f` 包含 WP1–WP4.5、Preview Distribution 与主题系统；`origin/main` 仍在 `6f17dcd`，后续 push、PR 或安装包发布仍需当次明确授权
 - WP2 已在 `feat/wp2-shell-profiles` 完成并验证；设计见 `docs/design/2026-07-24-wp2-shell-profiles-design.md`；证据见 `docs/implementation/wp2-validation.md`
@@ -16,7 +16,7 @@
 - WP4.5 Multi-Workspace 已合入 `main` 并完成自动化与隔离真实 Electron 双 Workspace 验收；证据见 `docs/implementation/wp45-validation.md`，设计见 `docs/design/2026-07-25-wp45-multi-workspace-design.md`，决策见 ADR-0010
 - `feat/preview-packaging` 完成的 Windows x64 Preview Distribution 与 light/dark 主题系统已在 `a40606b` 合入本地 `main`：隔离数据 Profile、单实例、官方原生预构建校验、ASAR、`win-unpacked`、NSIS 安装器、事务化原生/Renderer 主题同步，以及可机器检索的清理和产物锁失败；证据见 `docs/implementation/preview-packaging-validation.md`，决策见 ADR-0011。它不关闭 WP11
 - `feat/wp5-interaction-state` 已从本地 `main` 创建并完成 WP5 实现与验证；设计见 `docs/design/2026-07-26-wp5-interaction-state-design.md`，证据见 `docs/implementation/wp5-validation.md`
-- `apps/desktop` 已包含持久 Workspace / Session / Run、Session-owned PTY 生命周期与 OTTY 三栏 UI；文件侧栏仍是无 filesystem provider 的本地脚手架
+- `apps/desktop` 在当前实验分支包含 durable Workspace、Main-lifetime Session／Run、Session-owned PTY 生命周期与 fullscreen glass 三栏 UI；文件侧栏仍是无 filesystem provider 的本地脚手架
 - 当前没有 `.codegraph`
 - 已建立 pnpm workspace、锁文件、Electron/Vue/TypeScript 构建和测试入口
 - WP1 的证据以 `docs/implementation/wp1-validation.md` 为准；OTTY 证据见 `design-qa.md`；WP2 证据见 `docs/implementation/wp2-validation.md`
@@ -35,6 +35,7 @@
 7. 修改 Preview 打包或数据 Profile 前阅读 ADR-0011 和 `docs/implementation/preview-packaging-validation.md`
 8. 修改 WP5 交互状态层前阅读 `docs/design/2026-07-26-wp5-interaction-state-design.md` 和 `docs/implementation/wp5-validation.md`
 9. 开始 Agent Adapter 前阅读 `docs/research/agent-status-integration-survey.md`
+10. 在 `feat/ephemeral-session-shell` 或其后继分支修改启动、Session、布局或 Prompt 行为前阅读 ADR-0012 和 `docs/implementation/ephemeral-session-shell-handoff.md`
 
 如果实现需要改变已经锁定的产品或架构方向，先停止编码，更新实施方案、`CONTEXT.md`、`AGENTS.md` 和相应 ADR，再继续。
 
@@ -42,12 +43,12 @@
 
 - Windows-first；正式目标为 Windows 11 x64，当前 Windows 10 22H2 x64 是尽力兼容门禁
 - Electron + Vue 3 + TypeScript + Vite + Pinia + xterm.js + node-pty；Preview Distribution 使用 Electron Builder
-- Session 是持久工作槽位；Run 是一次 PTY 生命周期
+- 在 `main` 历史基线中 Session 跨重启持久；在 ADR-0012 实验分支中 Session 只在当前 Main 生命周期保持身份。两者都保持 Session／Run 分离和 cleanup-before-delete
 - 不解析 PTY 文本、ANSI、静默时间或退出码来推断 Agent 状态
 - Agent Status 使用 Activity、Attention、Integration Health 三轴和显式 capabilities
 - Adapter 顺序固定为 Grok Build → Codex → OpenCode → Pi
 - Claude Code V1 仅作为普通终端命令
-- 应用启动不自动创建 Run
+- ADR-0012 实验分支的完整启动原子清空旧 Session 状态，并在 Pane 挂载后自动创建一个 `Shell 1` Run；Renderer-only reload 仍禁止自动创建或复制 Run
 - V1 不做托盘或后台运行
 - Workspace 是绑定精确本地根目录的持久范围；新 Session 默认使用该根目录，不得回退到 `process.cwd()` 或其他 Workspace
 - Active Workspace 只是可恢复的 Renderer 选择；切换不得停止、重启或复制其他 Workspace 的 Main-owned Run
@@ -88,6 +89,10 @@ WP10 Pi
   ↓
 WP11 Windows 打包与发布门禁
 ```
+
+当前实验分支只暂停 WP5 Composer 的可见 UI，不删除其安全契约；这不是重新排序
+WP6–WP11。若 ADR-0012 进入生产，必须先把历史 Electron／packaged 矩阵改写为新
+启动语义，再宣称发布门禁恢复闭合。
 
 任何 Work Package 未通过验收，不得把其下游任务标记为开始或完成。
 

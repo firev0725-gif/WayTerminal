@@ -24,6 +24,8 @@ const externalExecutable =
   process.env['WAYTERMINAL_VALIDATION_EXECUTABLE'];
 const validationName =
   process.env['WAYTERMINAL_VALIDATION_NAME'] ?? 'wp45';
+const focusOnly =
+  process.env['WAYTERMINAL_VALIDATION_FOCUS_ONLY'] === '1';
 assert.match(
   validationName,
   /^[a-z0-9-]+$/u,
@@ -895,6 +897,129 @@ async function assertPrimaryActionAffordances(client) {
   return actions;
 }
 
+async function assertEphemeralShellGeometry(client) {
+  const result = await client.evaluate(`
+    (() => {
+      const normalize = (value) =>
+        value?.replace(/\\s+/gu, ' ').trim() ?? '';
+      const visible = (element) => {
+        if (!(element instanceof HTMLElement)) return false;
+        const rect = element.getBoundingClientRect();
+        return getComputedStyle(element).display !== 'none' &&
+          rect.width > 0 && rect.height > 0;
+      };
+      const measure = (element) => {
+        if (!(element instanceof HTMLElement)) return null;
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        const hit = document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2
+        );
+        return {
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+          top: rect.top,
+          right: rect.right,
+          bottom: rect.bottom,
+          left: rect.left,
+          visible: visible(element),
+          inViewport: rect.left >= 0 && rect.right <= window.innerWidth &&
+            rect.top >= 0 && rect.bottom <= window.innerHeight,
+          hitTarget: hit !== null && element.contains(hit),
+          visibleBorder: Number.parseFloat(style.borderTopWidth) > 0 &&
+            style.borderTopStyle !== 'none' &&
+            style.borderTopColor !== 'rgba(0, 0, 0, 0)',
+          visibleBackground:
+            style.backgroundColor !== 'rgba(0, 0, 0, 0)'
+        };
+      };
+      const buttons = [...document.querySelectorAll('button')];
+      const findButton = (label) => buttons.find(
+        (button) => normalize(button.textContent) === label
+      );
+      const frame = document.querySelector('.workspace-frame');
+      const pane = document.querySelector('.terminal-pane');
+      const surface = document.querySelector('.terminal-surface');
+      const frameRect = frame?.getBoundingClientRect();
+      const paneRect = pane?.getBoundingClientRect();
+      const surfaceRect = surface?.getBoundingClientRect();
+      const workspacePicker = document.querySelector('.workspace-picker');
+      const titlebar = document.querySelector('.window-bar');
+      const titlebarRect = titlebar?.getBoundingClientRect();
+      const titleActions = [
+        document.querySelector('.window-actions button[title$="theme"]'),
+        document.querySelector('.window-actions .tabs-toggle'),
+        document.querySelector('.window-actions .files-toggle')
+      ].map(measure);
+      return {
+        newWorkspace: measure(findButton('New Workspace')),
+        newSession: measure(findButton('New session')),
+        titleActions,
+        workspaceInsideSessionSidebar:
+          workspacePicker?.closest('.session-sidebar') !== null,
+        commandDockCount:
+          document.querySelectorAll('.terminal-statusbar').length,
+        promptComposerCount:
+          document.querySelectorAll('#prompt-composer').length,
+        geometry:
+          frameRect === undefined || paneRect === undefined ||
+          surfaceRect === undefined || titlebarRect === undefined
+            ? null
+            : {
+                titlebarHeight: titlebarRect.height,
+                frameHeight: frameRect.height,
+                paneTopGap: paneRect.top - frameRect.top,
+                paneBottomGap: frameRect.bottom - paneRect.bottom,
+                surfaceCoverage: surfaceRect.height / frameRect.height,
+                paneInside:
+                  paneRect.left >= frameRect.left &&
+                  paneRect.right <= frameRect.right &&
+                  paneRect.top >= frameRect.top &&
+                  paneRect.bottom <= frameRect.bottom
+              }
+      };
+    })()
+  `);
+
+  for (const [name, measurement] of Object.entries({
+    newWorkspace: result.newWorkspace,
+    newSession: result.newSession
+  })) {
+    assert.notEqual(measurement, null, `${name} button is missing`);
+    assert.equal(measurement.visible, true, `${name} button is hidden`);
+    assert.equal(measurement.inViewport, true, `${name} leaves the viewport`);
+    assert.equal(measurement.hitTarget, true, `${name} is covered`);
+    assert.equal(measurement.visibleBorder, true, `${name} has no border`);
+    assert.equal(
+      measurement.visibleBackground,
+      true,
+      `${name} has no background`
+    );
+  }
+  assert.equal(
+    result.titleActions.every(
+      (measurement) =>
+        measurement !== null &&
+        measurement.visible &&
+        measurement.inViewport &&
+        measurement.hitTarget
+    ),
+    true,
+    `title-bar actions are not all reachable: ${JSON.stringify(result.titleActions)}`
+  );
+  assert.equal(result.workspaceInsideSessionSidebar, true);
+  assert.equal(result.commandDockCount, 0, 'bottom command dock still exists');
+  assert.equal(result.promptComposerCount, 0, 'Prompt Composer still exists');
+  assert.notEqual(result.geometry, null, 'terminal geometry is missing');
+  assert.equal(result.geometry.titlebarHeight <= 48, true);
+  assert.equal(result.geometry.paneTopGap <= 10, true);
+  assert.equal(result.geometry.paneBottomGap <= 14, true);
+  assert.equal(result.geometry.surfaceCoverage >= 0.9, true);
+  assert.equal(result.geometry.paneInside, true);
+  return result;
+}
+
 async function createSessionFromUi(client) {
   const before = await bootstrap(client);
   const beforeIds = new Set(
@@ -990,14 +1115,9 @@ async function waitForRendererRunning(client, sessionId) {
           const rowStatus = document.querySelector(
             '.session-row.active .session-state code'
           )?.textContent?.trim();
-          const stop = [...document.querySelectorAll(
-            '.terminal-controls button'
-          )].find((button) =>
-            button.textContent?.replace(/\\s+/gu, ' ').trim() === 'Stop'
-          );
           return rowStatus === 'running' &&
-            stop instanceof HTMLButtonElement &&
-            !stop.disabled;
+            document.querySelector('.terminal-statusbar') === null &&
+            document.querySelector('#prompt-composer') === null;
         })()
       `);
     },
@@ -1234,7 +1354,19 @@ async function assertPaneContrastFloor(client, live, minimumContrastRatio) {
     'terminal.write(contrast floor clear pending input)'
   );
   await new Promise((resolve) => setTimeout(resolve, 400));
+  /*
+   * Pin the host's colour rendering before emitting the band. PowerShell 7
+   * strips ANSI from its own output whenever `$PSStyle.OutputRendering` is
+   * `PlainText`, which it selects for reasons outside this probe's control
+   * (NO_COLOR, a TERM it does not like, redirection detection). When that
+   * happens the marker text still arrives and only the colour is gone, so the
+   * probe looks alive while measuring nothing — observed twice. What is under
+   * test is how the emulator *renders* a hardcoded background, not how a shell
+   * decides to colour its output, so state the requirement instead of
+   * inheriting it. Guarded because Windows PowerShell 5.1 has no $PSStyle.
+   */
   const command =
+    `if ($null -ne $PSStyle) { $PSStyle.OutputRendering = 'Ansi' }; ` +
     `Write-Host ([char]27 + "[48;2;41;41;41m" + ` +
     `${JSON.stringify(marker)} + [char]27 + "[0m")\r`;
   expectOk(
@@ -1302,11 +1434,15 @@ async function assertPaneContrastFloor(client, live, minimumContrastRatio) {
     `);
     const markerSeenInPtyOutput = text.includes(marker);
     const bandCellsFound = (await readBandCells()).length;
-    // Marker text present with no coloured cell anywhere in the pane is the
-    // signature of the shell stripping SGR before the emulator ever sees it —
-    // on Windows that is PowerShell honouring NO_COLOR with PlainText
-    // rendering. That is a broken harness environment, not a floor regression.
-    const strippedBeforeEmulator =
+    /*
+     * Marker text present with no coloured cell anywhere in the pane means the
+     * SGR never reached the emulator. Report that as an observation, not a
+     * diagnosis: the probe cannot see *why* — a host that rendered PlainText
+     * despite the pinned `$PSStyle.OutputRendering`, or a row that left the
+     * rendered viewport, look identical from here. Naming a single cause here
+     * previously sent a reader after NO_COLOR when NO_COLOR was not set.
+     */
+    const noColourReachedEmulator =
       markerSeenInPtyOutput &&
       bandCellsFound === 0 &&
       paneSurvey.backgrounds.every(
@@ -1316,10 +1452,10 @@ async function assertPaneContrastFloor(client, live, minimumContrastRatio) {
       `contrast floor probe diagnostics: ${JSON.stringify({
         markerSeenInPtyOutput,
         bandCellsFound,
-        strippedBeforeEmulator,
-        hint: strippedBeforeEmulator
-          ? 'shell stripped SGR before the emulator; check NO_COLOR in the harness environment'
-          : 'band reached the emulator but the rendered foreground was not measurable',
+        noColourReachedEmulator,
+        hint: noColourReachedEmulator
+          ? 'marker text arrived but no cell in the pane carries any background: the SGR did not reach the emulator. Candidates, in order: the host rendered PlainText anyway, NO_COLOR in the environment the app inherited, or the probe row is outside the rendered viewport. This is not a floor regression — the floor cannot act on a cell that has no background.'
+          : 'the band reached the emulator but its rendered foreground was not measurable',
         paneSurvey,
         ptyTail: text.slice(-600)
       })}`,
@@ -1908,8 +2044,13 @@ async function assertGlassShellResponsive(client) {
           filesVisible: isVisible('.file-sidebar'),
           tabsToggleVisible: isVisible('.window-actions .tabs-toggle'),
           filesToggleVisible: isVisible('.window-actions .files-toggle'),
-          selectorInside: insideViewport('.workspace-selector'),
-          statusbarInside: insideViewport('.terminal-statusbar'),
+          selectorInside:
+            !isVisible('.session-sidebar') ||
+            insideViewport('.sidebar-workspace .workspace-picker'),
+          commandDockAbsent:
+            document.querySelector('.terminal-statusbar') === null,
+          promptComposerAbsent:
+            document.querySelector('#prompt-composer') === null,
           headingFits:
             headingRect !== undefined &&
             breadcrumbRect !== undefined &&
@@ -1927,7 +2068,8 @@ async function assertGlassShellResponsive(client) {
       `glass shell overflows horizontally at ${width}px: ${JSON.stringify(result)}`
     );
     assert.equal(result.selectorInside, true);
-    assert.equal(result.statusbarInside, true);
+    assert.equal(result.commandDockAbsent, true);
+    assert.equal(result.promptComposerAbsent, true);
     assert.equal(
       result.headingFits,
       true,
@@ -1936,7 +2078,7 @@ async function assertGlassShellResponsive(client) {
     if (width === 1120) {
       assert.equal(result.sessionVisible, true);
       assert.equal(result.filesVisible, false);
-      assert.equal(result.tabsToggleVisible, false);
+      assert.equal(result.tabsToggleVisible, true);
       assert.equal(result.filesToggleVisible, true);
     } else {
       assert.equal(result.sessionVisible, false);
@@ -2077,10 +2219,14 @@ try {
 
   await reloadRenderer(cdp);
   await openWorkspaceInUi(cdp, allInOneId);
-  const actionAffordances = await assertPrimaryActionAffordances(cdp);
+  const actionAffordances = focusOnly
+    ? await assertEphemeralShellGeometry(cdp)
+    : await assertPrimaryActionAffordances(cdp);
   record(
     'primary action affordances',
-    `New Workspace ${actionAffordances.newWorkspace.width}px, New session ${actionAffordances.newSession.width}px, and collapsed Prompt ${actionAffordances.promptToggle.width}px; all unclipped, uncovered, bordered, and filled; the brand stays centered in native chrome while the Workspace capsule bridges chrome and canvas`
+    focusOnly
+      ? `Workspace controls are inside the Session rail; New Workspace ${actionAffordances.newWorkspace.width}px and New session ${actionAffordances.newSession.width}px are reachable; title-bar panel actions are right-aligned; no bottom dock or Prompt Composer remains; terminal surface covers ${(actionAffordances.geometry.surfaceCoverage * 100).toFixed(1)}% of the workspace height`
+      : `New Workspace ${actionAffordances.newWorkspace.width}px, New session ${actionAffordances.newSession.width}px, and collapsed Prompt ${actionAffordances.promptToggle.width}px; all unclipped, uncovered, bordered, and filled; the brand stays centered in native chrome while the Workspace capsule bridges chrome and canvas`
   );
   const newSessionId = await createSessionFromUi(cdp);
   let live = await waitForStartedSession(
@@ -2184,82 +2330,353 @@ try {
     const responsiveResults = await assertGlassShellResponsive(cdp);
     record(
       'glass-shell responsive collapse',
-      `1120px hides Files and exposes its toggle; 800px hides both sidebars and exposes both toggles; selectors, heading, dock, and document remain inside the viewport (${responsiveResults.map((result) => result.width).join(' / ')}px)`
+      `1120px hides Files while keeping both title-bar toggles reachable; 800px hides both sidebars; Workspace selector, heading, and document stay inside the viewport while the removed dock and Prompt Composer remain absent (${responsiveResults.map((result) => result.width).join(' / ')}px)`
     );
   }
 
+  if (focusOnly) {
+    const contextMenu = await cdp.evaluate(`
+      (() => {
+        const row = document.querySelector('.session-row.active');
+        if (!(row instanceof HTMLElement)) {
+          throw new Error('Active Session row is missing');
+        }
+        const bounds = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: bounds.right - 12,
+          clientY: bounds.top + 24,
+          button: 2
+        }));
+        return true;
+      })()
+    `);
+    assert.equal(contextMenu, true);
+    const contextMenuEvidence = await waitFor(
+      async () => {
+        const state = await cdp.evaluate(`
+          (() => {
+            const menu = document.querySelector('.session-context-menu');
+            if (!(menu instanceof HTMLElement)) return null;
+            const rect = menu.getBoundingClientRect();
+            return {
+              labels: [...menu.querySelectorAll('button')].map((button) =>
+                button.textContent?.replace(/\\s+/gu, ' ').trim()
+              ),
+              disabled: [...menu.querySelectorAll('button')].map(
+                (button) => button.disabled
+              ),
+              insideViewport:
+                rect.left >= 0 && rect.right <= window.innerWidth &&
+                rect.top >= 0 && rect.bottom <= window.innerHeight
+            };
+          })()
+        `);
+        return state?.labels.length === 4 ? state : null;
+      },
+      'Session context menu'
+    );
+    assert.deepEqual(contextMenuEvidence.labels, [
+      'Split H',
+      'Split V',
+      'Repaint',
+      'Close session'
+    ]);
+    assert.deepEqual(contextMenuEvidence.disabled, [false, false, false, false]);
+    assert.equal(contextMenuEvidence.insideViewport, true);
+    await cdp.evaluate(`
+      window.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true
+      }));
+      true
+    `);
+    record(
+      'Session context menu owns pane actions',
+      'right-click on the exact running Session exposed enabled Split H, Split V, Repaint, and Close session actions inside the viewport'
+    );
+
+    const beforeDirectClose = await bootstrap(cdp);
+    const closeIndex = beforeDirectClose.activeWorkspace.sessions.findIndex(
+      (item) => item.session.id === newSessionId
+    );
+    assert.notEqual(closeIndex, -1, 'direct-close Session disappeared early');
+    await cdp.evaluate(`
+      (() => {
+        const row = document.querySelectorAll('.session-row')[${closeIndex}];
+        const close = row?.querySelector('.session-close');
+        if (!(close instanceof HTMLButtonElement)) {
+          throw new Error('Direct Session close button is missing');
+        }
+        if (close.disabled) {
+          throw new Error('Direct Session close button is disabled');
+        }
+        close.click();
+        return true;
+      })()
+    `);
+    await waitFor(
+      async () => {
+        const current = await bootstrap(cdp);
+        return !current.activeWorkspace.sessions.some(
+          (item) => item.session.id === newSessionId
+        ) && !current.liveRuns.some(
+          (item) => item.sessionId === newSessionId
+        );
+      },
+      'active Session direct close cleanup',
+      20_000
+    );
+    liveSessionIds.delete(newSessionId);
+    await waitFor(
+      () =>
+        readFileSync(
+          path.join(validationDirectory, 'initial-stdout.log'),
+          'utf8'
+        ).includes(`"event":"session.close.succeeded"`) &&
+        readFileSync(
+          path.join(validationDirectory, 'initial-stdout.log'),
+          'utf8'
+        ).includes(`"sessionId":"${newSessionId}"`),
+      'structured direct-close success log'
+    );
+    record(
+      'active Session closes in one action',
+      `${newSessionId} stopped its live PTY, disappeared with its Run, and logged session.close.succeeded without a separate Stop action`
+    );
+
+    const discardSessionId = await createSessionFromUi(cdp);
+    await waitForStartedSession(
+      cdp,
+      discardSessionId,
+      'pre-restart disposable Session start'
+    );
+    const beforeRestart = await bootstrap(cdp);
+    const priorSessionIds = beforeRestart.activeWorkspace.sessions.map(
+      (item) => item.session.id
+    );
+    await stopSession(cdp, discardSessionId);
+    releaseElectronFocusLease();
+    await closeElectron(electron);
+    cdp = undefined;
+    electron = await launchElectron('ephemeral-restart');
+    cdp = electron.client;
+    await installDataCapture(cdp);
+    const restarted = await waitFor(
+      async () => {
+        const current = await bootstrap(cdp);
+        const sessions = current.activeWorkspace?.sessions ?? [];
+        return sessions.length === 1 &&
+          sessions[0].session.title === 'Shell 1' &&
+          current.liveRuns.length === 1 &&
+          current.liveRuns[0].sessionId === sessions[0].session.id
+          ? current
+          : null;
+      },
+      'fresh Shell 1 automatic start after full application restart',
+      20_000
+    );
+    const restartedSessionId =
+      restarted.activeWorkspace.sessions[0].session.id;
+    assert.equal(priorSessionIds.includes(restartedSessionId), false);
+    assert.equal(
+      restarted.activeWorkspace.layout.activeSessionId,
+      restartedSessionId
+    );
+    liveSessionIds.add(restartedSessionId);
+    await waitFor(
+      () => {
+        const log = readFileSync(
+          path.join(validationDirectory, 'ephemeral-restart-stdout.log'),
+          'utf8'
+        );
+        return /"event":"app\.persistence\.initialized"/u.test(log) &&
+          /"discardedSessionCount":[1-9][0-9]*/u.test(log);
+      },
+      'observable startup Session cleanup log'
+    );
+    record(
+      'full restart discards prior Sessions and auto-starts one Shell 1',
+      `discarded ${priorSessionIds.length} Active Workspace Session id(s), created ${restartedSessionId}, mounted one single-pane layout, started one Run, and logged non-zero discardedSessionCount`
+    );
+
+    if (screenshotPath !== undefined) {
+      const restartedRun = restarted.liveRuns[0].run;
+      const captureCommand =
+        `Set-Location -LiteralPath ${JSON.stringify(projectRoot)}; codex\r`;
+      expectOk(
+        await cdp.evaluate(`
+          window.wayterminal.terminal.write(${JSON.stringify({
+            runId: restartedRun.id,
+            data: captureCommand
+          })})
+        `),
+        'terminal.write(post-restart capture content)'
+      );
+      await waitFor(
+        async () => {
+          const events = await cdp.evaluate(
+            'window.__wp45DataEvents ?? []'
+          );
+          return compactTerminalText(
+            events
+              .filter((event) => event.runId === restartedRun.id)
+              .map((event) => event.data)
+              .join('')
+          ).includes('OpenAI Codex');
+        },
+        'post-restart Codex capture content',
+        40_000
+      );
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      const captureViewport = await captureRendererScreenshot(
+        cdp,
+        screenshotPath
+      );
+      record(
+        'post-restart ephemeral shell screenshot',
+        `${screenshotPath} at ${captureViewport.width}x${captureViewport.height} CSS pixels with one automatically started Shell 1`
+      );
+    }
+
+    await cleanupValidation();
+    report.finishedAt = new Date().toISOString();
+    report.status = 'passed';
+    persistReport();
+    process.stdout.write(`REPORT ${reportPath}\n`);
+    process.exit(0);
+  }
+
   /*
-   * The selected glass-shell prototype ships one deterministic light shell.
-   * Terminal presentation remains independently pinnable, but a stored dark
-   * application choice must not make this prototype silently boot a different
-   * chrome or native title-bar overlay.
+   * Both shells ship. The pearl-white glass shell stays the default for a fresh
+   * profile and Main's boot baseline, but the choice is now the user's, so this
+   * check asserts the restoration cannot be half-applied: the toggle has to be
+   * reachable, a stored choice has to survive a real Renderer reload with
+   * coherent surfaces, and Main's native title-bar overlay has to follow both
+   * ways — an overlay left on the other shell is the visible failure this
+   * guards. It replaces the light-only coherence check rather than dropping it,
+   * following the precedent set for matrix check 7 in
+   * docs/implementation/theme-withdrawal-validation.md.
    */
   const themeToggleSelector = '.window-actions button[title$="theme"]';
-  const shippedTheme = 'light';
-  const themeBefore = await cdp.evaluate(`
-    (() => ({
-      theme: document.documentElement.dataset['theme'] ?? null,
-      toggles: document.querySelectorAll(
-        ${JSON.stringify(themeToggleSelector)}
-      ).length,
-      paper: getComputedStyle(document.documentElement)
-        .getPropertyValue('--paper')
-        .trim(),
-      xtermBackground: getComputedStyle(
-        document.querySelector('.xterm-scrollable-element')
-      ).backgroundColor,
-      viewportBackground: getComputedStyle(
-        document.querySelector('.xterm-viewport')
-      ).backgroundColor
-    }))()
-  `);
+  const readThemeSurfaces = async () =>
+    await cdp.evaluate(`
+      (() => ({
+        theme: document.documentElement.dataset['theme'] ?? null,
+        toggles: document.querySelectorAll(
+          ${JSON.stringify(themeToggleSelector)}
+        ).length,
+        paper: getComputedStyle(document.documentElement)
+          .getPropertyValue('--paper')
+          .trim(),
+        xtermBackground: getComputedStyle(
+          document.querySelector('.xterm-scrollable-element')
+        ).backgroundColor,
+        viewportBackground: getComputedStyle(
+          document.querySelector('.xterm-viewport')
+        ).backgroundColor
+      }))()
+    `);
+  const isAchromatic = (css) => {
+    const channels = css
+      .replace(/^rgba?\(|\)$/gu, '')
+      .split(',')
+      .slice(0, 3)
+      .map((part) => Number.parseInt(part.trim(), 10));
+    return channels.every((channel) => channel === channels[0]);
+  };
+
+  const lightSurfaces = await readThemeSurfaces();
   assert.equal(
-    themeBefore.theme,
-    shippedTheme,
-    `boot theme must be the shipped ${shippedTheme} shell`
+    lightSurfaces.theme,
+    'light',
+    'a fresh profile must boot the light glass shell Main paints as its baseline'
   );
   assert.equal(
-    themeBefore.toggles,
-    0,
-    'the single prototype shell must not expose a theme toggle'
+    lightSurfaces.toggles,
+    1,
+    'shipping both shells must expose exactly one reachable theme toggle'
   );
   assert.equal(
-    themeBefore.paper,
+    lightSurfaces.paper,
     '#f7f8f9',
     'the light glass shell --paper must match its xterm base surface'
   );
   assert.equal(
-    themeBefore.xtermBackground,
+    lightSurfaces.xtermBackground,
     'rgb(247, 248, 249)',
     'xterm background must stay flush with the pearl-white terminal surface'
   );
   assert.equal(
-    themeBefore.viewportBackground,
+    lightSurfaces.viewportBackground,
     'rgb(247, 248, 249)',
     'xterm viewport gutter must follow the pane palette, not xterm\'s stock #000'
   );
 
-  // A choice stored by another build must clamp to this prototype shell.
+  // A stored dark choice must now be honoured, not clamped away, and it must
+  // carry the whole shell with it rather than only the document attribute.
   await cdp.evaluate(`
     localStorage.setItem('wayterminal.theme', 'dark')
   `);
   await reloadRenderer(cdp);
-  await waitFor(
-    async () =>
-      (await cdp.evaluate(`
-        document.documentElement.dataset['theme'] === ${JSON.stringify(shippedTheme)} &&
-        document.querySelectorAll(
-          ${JSON.stringify(themeToggleSelector)}
-        ).length === 0 &&
-        getComputedStyle(
-          document.querySelector('.xterm-scrollable-element')
-        ).backgroundColor === ${JSON.stringify(themeBefore.xtermBackground)}
-      `)) === true,
-    'stored dark choice clamped to the shipped shell after Renderer reload'
+  const darkSurfaces = await waitFor(
+    async () => {
+      const surfaces = await readThemeSurfaces();
+      return surfaces.theme === 'dark' &&
+        surfaces.xtermBackground !== lightSurfaces.xtermBackground
+        ? surfaces
+        : false;
+    },
+    'stored dark choice honoured across a Renderer reload',
+    20_000
   );
+  assert.equal(
+    darkSurfaces.toggles,
+    1,
+    'the theme toggle must stay reachable on the dark shell'
+  );
+  assert.equal(
+    darkSurfaces.paper,
+    '#2e2e2e',
+    'the dark shell --paper must match its xterm base surface'
+  );
+  assert.equal(
+    darkSurfaces.xtermBackground,
+    'rgb(46, 46, 46)',
+    'xterm background must stay flush with the dark terminal surface'
+  );
+  assert.equal(
+    darkSurfaces.viewportBackground,
+    darkSurfaces.xtermBackground,
+    'the xterm viewport gutter must follow the dark pane palette too'
+  );
+  assert.equal(
+    isAchromatic(darkSurfaces.xtermBackground),
+    true,
+    `dark shell surfaces must stay achromatic, got ${darkSurfaces.xtermBackground}`
+  );
+
+  // Round-trip back explicitly rather than clearing the key: the OS preference
+  // on a validation host is unknown, and the rest of the matrix should not
+  // inherit whichever shell that happens to select.
   await cdp.evaluate(`
-    localStorage.removeItem('wayterminal.theme')
+    localStorage.setItem('wayterminal.theme', 'light')
   `);
+  await reloadRenderer(cdp);
+  await waitFor(
+    async () => {
+      const surfaces = await readThemeSurfaces();
+      return (
+        surfaces.theme === 'light' &&
+        surfaces.toggles === 1 &&
+        surfaces.xtermBackground === lightSurfaces.xtermBackground &&
+        surfaces.viewportBackground === lightSurfaces.viewportBackground
+      );
+    },
+    'stored light choice restores the glass shell after a Renderer reload',
+    20_000
+  );
   await waitFor(
     () => {
       const appliedThemes = [
@@ -2270,16 +2687,17 @@ try {
           /"event":"ui\.theme\.applied".*?"theme":"(light|dark)"/gu
         )
       ].map((match) => match[1]);
-      return appliedThemes.length > 0 &&
-        appliedThemes.every((theme) => theme === shippedTheme)
-        ? true
+      // Both shells have to reach Main, or the native overlay can be left
+      // painted for a shell the Renderer is no longer showing.
+      return appliedThemes.includes('light') && appliedThemes.includes('dark')
+        ? appliedThemes
         : null;
     },
-    'native title bar overlay application in Main logs'
+    'native title bar overlay applied for both shells in Main logs'
   );
   record(
-    'selected light glass shell stays coherent end to end',
-    `boot theme ${shippedTheme} with no reachable toggle and flush surfaces (--paper ${themeBefore.paper}, xterm ${themeBefore.xtermBackground}, viewport gutter ${themeBefore.viewportBackground}); a stored dark choice clamped back across a Renderer reload; Main logged ui.theme.applied only for ${shippedTheme}`
+    'both shells stay coherent end to end',
+    `fresh profile boots light (--paper ${lightSurfaces.paper}, xterm ${lightSurfaces.xtermBackground}, viewport gutter ${lightSurfaces.viewportBackground}) with one reachable toggle; a stored dark choice survived a Renderer reload with achromatic surfaces (--paper ${darkSurfaces.paper}, xterm ${darkSurfaces.xtermBackground}); a stored light choice restored the glass shell; Main logged ui.theme.applied for both shells`
   );
   await stopSession(cdp, newSessionId);
   const firstRunId = live.run.id;

@@ -609,6 +609,9 @@ export const sessionCloseResultSchema = z.discriminatedUnion('ok', [
             'INVALID_REQUEST',
             'UNKNOWN_SESSION',
             'ACTIVE_RUN_EXISTS',
+            'NO_ACTIVE_RUN',
+            'PROCESS_TREE_KILL_FAILED',
+            'PROCESS_EXIT_TIMEOUT',
             'INVALID_LAYOUT',
             'UNKNOWN_PANE',
             'DUPLICATE_SESSION',
@@ -726,7 +729,7 @@ export interface SessionApi {
   create(request: SessionCreateRequest): Promise<SessionCreateResult>;
   start(request: SessionStartRequest): Promise<SessionStartResult>;
   stop(request: SessionStopRequest): Promise<SessionStopResult>;
-  /** Removes the Session and its Run history. Fails if a Run is still active. */
+  /** Stops any active Run, verifies cleanup, then removes Session-scoped state. */
   close(request: SessionCloseRequest): Promise<SessionCloseResult>;
   updateShellProfile(
     request: SessionUpdateShellProfileRequest

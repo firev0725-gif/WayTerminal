@@ -2,14 +2,14 @@
 
 WayTerminal 管理本地终端型 Coding Agent 的工作槽位及其执行生命周期，使用户能够在多个项目和任务之间持续定位工作上下文。
 
-## Experimental UI branch (2026-07-29)
+## Experimental UI and lifecycle branch (2026-07-30)
 
-`prototype/fullscreen-glass-shell` 把用户选定的珍珠白半透明全面屏稿实现为可运行原型：应用 chrome 在该分支上只交付 light，Session 终端面板仍独立提供 `follow-app`／`light`／`dark`。这是一项尚未合并的视觉实验，不覆盖 `main` 与 Preview 已验证的 dark-shell 决策；真实 Codex 会自行绘制深色 composer，WayTerminal 仍不得改写其 ANSI。恢复工作与验证边界见 `docs/implementation/fullscreen-glass-shell-handoff.md`。
+`feat/ephemeral-session-shell` 继承 `prototype/fullscreen-glass-shell` 的珍珠白半透明全面屏原型，并实现用户确认的紧凑布局与生命周期：Workspace 控件进入左侧栏，顶部右侧只保留主题／Session／Files，Session 右键菜单承载 Split、Repaint 和 Close，底部 Dock 与 Prompt Composer 不再出现。Workspace 跨应用重启保留；Session、Run、Layout、Prompt Draft 与 Prompt History 在完整启动时原子清除，Renderer 随后创建并启动唯一 `Shell 1`。light／dark 应用主题和 Session 独立面板配色都保留。该实验不改写 `main` 与 Preview 的既有验证证据；决策见 ADR-0012，交接见 `docs/implementation/ephemeral-session-shell-handoff.md`。
 
 ## Language
 
 **Workspace**:
-由稳定 UUID 标识、用户命名并持久保留的本地项目范围；它绑定一个精确 Workspace Root，并拥有自己的 Session 和 Pane 布局。
+由稳定 UUID 标识、用户命名并持久保留的本地项目范围；它绑定一个精确 Workspace Root。当前 Main 进程可在 Workspace 下拥有 Session 和 Pane 布局，但这些子项不跨完整应用重启保留。
 _Avoid_: Project、Repository、Primary Workspace
 
 **Workspace Root**:
@@ -21,11 +21,11 @@ _Avoid_: 当前目录、应用启动目录、隐式 `process.cwd()`
 _Avoid_: Primary Workspace、唯一运行中的 Workspace、Current Working Directory
 
 **Session**:
-Workspace 中由用户命名并持久保留的工作槽位；即使应用重启或其当前执行结束，身份仍然不变。
-_Avoid_: TerminalSession、PTY Session、终端进程
+Workspace 中由用户命名、仅在当前 Electron Main 生命周期内保持身份的工作槽位；SQLite 为 Renderer reload、Workspace 切换和 Main 权威关系提供支持，但完整应用重启会永久删除该身份及其 Run、Layout 和 Prompt 数据。
+_Avoid_: 跨重启会话、TerminalSession、PTY Session、终端进程
 
 **Session Launch Directory**:
-Session 创建新 Run 时交给 PTY 的持久启动目录；Shell 内执行 `cd` 只改变当前 Run 的进程目录，不会改写这个值。
+Session 创建 Run 时交给 PTY 的固定启动目录；Shell 内执行 `cd` 只改变当前 Run 的进程目录，不会改写这个值。它随该 ephemeral Session 一起删除。
 _Avoid_: Workspace Root、Shell 当前目录、实时 CWD
 
 **Run**:
@@ -41,8 +41,12 @@ _Avoid_: Agent Status、Session Status
 _Avoid_: Electron 直接退出、清理前调用 `app.quit()` / `app.exit()`、逐 Run 累加超时、只杀顶层 Shell、在 `will-quit` 中吞掉清理错误
 
 **Interrupted Run**:
-应用启动时发现没有可靠终态、且当前版本无法重新附着的旧 Run；只说明上次生命周期记录不完整，不等同于正常退出、失败或 Agent Turn 完成。
-_Avoid_: exited、failed、turn_finished、假造退出码
+`main` 历史基线中，应用启动时发现没有可靠终态、且无法重新附着的旧 Run。ADR-0012 在当前实验分支上取代这条恢复路径：完整启动事务直接删除全部旧 Run 与所属 Session，不再向产品暴露 `interrupted` 记录；这仍不得被解释成正常退出、失败或 Agent Turn 完成。
+_Avoid_: 当前分支启动恢复对象、exited、failed、turn_finished、假造退出码
+
+**Full Application Launch Cleanup**:
+Electron Main 新进程在建立 SessionRuntime 之前执行的单一 SQLite 事务：保留 Workspace catalog 与 Active Workspace，按外键安全顺序计数并删除 Prompt History、Prompt Draft、Layout、Run 和 Session。任一步失败就整体回滚并阻止启动；成功后以结构化日志记录各类删除数量，Renderer 挂载 Active Workspace 的唯一 `Shell 1` 后才自动创建 Run。
+_Avoid_: Renderer reload、逐表尽力删除、隐藏回退、恢复旧 Session、清理前自动启动 PTY
 
 **Renderer Reattachment**:
 Renderer 刷新但 Electron Main 与 PTY 仍存活时，把新 Renderer 重新绑定到所有 Workspace 中原有的 Main-owned Run；绑定前必须核对持久化活跃 Run、Run ownership 与 PtyManager 三者一致。它不会创建新 Run，也不是应用重启后的进程恢复。
@@ -53,12 +57,12 @@ Main 进程内按 Session 保存的布尔交互状态；只有输出发生时该
 _Avoid_: 未读行数、PTY 文本状态推断、应用重启后恢复 unread、Renderer 自行清除
 
 **Session Terminal Appearance**:
-按 Session 持久保存的终端面板配色意图（`follow-app`／`dark`／`light`，存于 SQLite migration 5 的 `sessions.terminal_appearance`，默认 `follow-app`）。它只影响 xterm 调色板，不改写应用自己发出的 ANSI 序列，也不需要停止 Run 即可生效。它存在是因为部分 Agent CLI 硬编码自身配色并忽略终端通过 OSC 10/11 报告的颜色（已验证：Codex v0.145.0），此时只能由 Session 反过来钉住面板配色。当前构建暂时只交付 dark shell（见 **Shipped Theme**），因此 `light` 不再出现在选择器中，早先钉为 `light` 的 Session 会被 clamp 成可用配色渲染——持久化契约仍然接受 `light`，不做数据迁移。
+按 Session 保存至 SQLite 的终端面板配色意图（`follow-app`／`dark`／`light`，migration 5 的 `sessions.terminal_appearance`，默认 `follow-app`）。它只在该 ephemeral Session 的 Main 生命周期内保留，只影响 xterm 调色板，不改写应用自己发出的 ANSI 序列，也不需要停止 Run 即可生效。它存在是因为部分 Agent CLI 硬编码自身配色并忽略终端通过 OSC 10/11 报告的颜色（已验证：Codex v0.145.0），此时只能由 Session 反过来钉住面板配色。当前实验分支交付 light 与 dark 两个应用主题和两种显式 Pane 配色。
 _Avoid_: 全局主题、Workspace 主题、改写应用 ANSI、`NO_COLOR` 兜底、按 Agent 类型自动猜测
 
 **Shipped Theme**:
-当前构建实际交付给用户的应用主题集合（`AVAILABLE_THEMES`）。主题引擎始终完整实现 light 与 dark 两套，但 shipped 集合决定了哪些能被解析、切换和钉选；不在集合内的主题一律 clamp 到集合内，而不是画一套没有配色支撑的界面。light shell 目前被撤下，因为已验证的 Agent TUI（Codex v0.145.0、Grok）硬编码深色配色且无视 OSC 10/11 回复，在浅色 shell 下产生不可读的灰字与重绘接缝。恢复方式是把 `AVAILABLE_THEMES` 改回两项，不需要改动引擎、契约或数据库。
-_Avoid_: 删除 light 实现、迁移掉已持久化的 `light`、用 CSS 覆盖应用自己的 RGB、按 Agent 猜测主题
+当前构建实际交付给用户的应用主题集合（`AVAILABLE_THEMES`）。`feat/ephemeral-session-shell` 交付 `light` 与 `dark`，fresh profile 默认 light；选择写入 localStorage，Main 的原生 title-bar overlay 同步切换。`main` 曾因 Agent TUI 硬编码深色配色而撤下 light；实验分支的 xterm 4.5:1 minimum contrast floor 修复了不可读灰字，独立 Pane Dark pin 继续处理硬编码深色块与浅色 shell 的接缝。主题选择仍不得改写应用自己的 ANSI 或按 Agent 类型自动猜测。
+_Avoid_: 删除任一主题实现、用 CSS 覆盖应用自己的 RGB、按 Agent 猜测主题、把 Pane palette 与 App theme 合并
 
 **Host Scrollback**:
 xterm 自身持有、可回滚重放的历史行。只有应用真正把行推出视口时才会增长；在固定视口内原地重绘的全屏 TUI（已验证：Codex v0.145.0 在 ConPTY 下 `baseY` 恒为 0）不产生任何 Host Scrollback，其历史由应用自身拥有并用应用自己的按键浏览。WayTerminal 不得声称可以滚动它并不持有的历史。
@@ -69,11 +73,11 @@ Renderer 为每个 Pane 记录的"Main 已经知道的当前 Run 终端尺寸"�
 _Avoid_: 当作 xterm 尺寸缓存、fit 之后无条件写入、没有 Run 时保留记录、resize 失败后继续保留、靠用户改窗口大小自愈
 
 **Pane Repaint**:
-状态栏 `Repaint` 按钮触发的刻意重绘：对选中 Pane 的 Run 把 PTY 尺寸下调一行再弹回（bounce），xterm 网格、布局和 `Delivered Pane Geometry` 全程不动。它利用的是已验证的事实——Codex v0.145.0 持有完整 transcript 且在每次真实 resize 时从源头 reflow，从而修复 openai/codex#27644 与 #30745 两个上游缺陷造成的丢行拼接；Prompt Composer 开关的“刷新”只是同机制的偶然触发。bounce 任何一段失败后必须恢复几何交付（`forgetDeliveredDimensions` + 重新 deliver），因为 PTY 可能停在 `lastDimensions` 声称未交付过的尺寸上。它是用户显式请求的重绘，不是状态推断，也不是内容解析。
+Session 右键菜单 `Repaint` 触发的刻意重绘：对该精确 Session Pane 的 Run 把 PTY 尺寸下调一行再弹回（bounce），xterm 网格、布局和 `Delivered Pane Geometry` 全程不动。它利用的是已验证的事实——Codex v0.145.0 持有完整 transcript 且在每次真实 resize 时从源头 reflow，从而修复 openai/codex#27644 与 #30745 两个上游缺陷造成的丢行拼接。bounce 任何一段失败后必须恢复几何交付（`forgetDeliveredDimensions` + 重新 deliver），因为 PTY 可能停在 `lastDimensions` 声称未交付过的尺寸上。它是用户显式请求的重绘，不是状态推断，也不是内容解析。
 _Avoid_: 改动 xterm 网格或布局、触碰 `lastDimensions`、解析 PTY 输出决定何时重绘、改写字节流、自动定时 bounce、对不足三行的 Pane 下调
 
 **Prompt Draft**:
-一个持久 Session 独占的可编辑用户输入；Main 将它保存在 SQLite migration 4 的 `prompt_drafts` 中，Renderer 在上下文切换前串行 flush。Session 可以在没有活跃 Run 时编辑 Draft，但只有精确可读的 Active Pane 和已验证 running Run 才能发送。
+历史 WP5 Prompt Composer 中由 Session 独占的可编辑用户输入；Main 的 migration 4 存储和精确交付契约仍保留，但当前 shell 不挂载 Composer。完整应用启动会随 ephemeral Session 永久删除 Draft；若未来重新启用 UI，仍只允许精确可读的 Active Pane 和已验证 running Run 发送。
 _Avoid_: Renderer-only 草稿、Workspace 共享草稿、切换 Session 时复制文本、保存失败后继续切换
 
 **Prompt Submission**:
@@ -81,7 +85,7 @@ Renderer 为一次发送生成的稳定 UUID，以及精确 `sessionId`、预期
 _Avoid_: 广播、自动路由、重写 Prompt、隐式重试、按当前 Run 猜目标
 
 **Prompt History**:
-成功交付后由 Main 在同一事务中追加的 Session/Run 相关记录；它保留原始 Prompt 内容和 Submission ID，并清除对应 Draft。它是用户主动输入的本地持久数据，不是终端 transcript，且内容不得进入结构化日志。
+成功交付后由 Main 在同一事务中追加的 Session/Run 相关记录；存储契约仍保留，但当前 shell 没有生产入口，完整应用启动会随 ephemeral Session 永久删除历史。它不是终端 transcript，且内容不得进入结构化日志。
 _Avoid_: PTY 输出历史、无 Run 关联的文本列表、记录失败或不确定交付、日志中的完整 Prompt
 
 **Structured Agent Notification Intent**:

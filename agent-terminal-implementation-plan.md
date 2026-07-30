@@ -6,7 +6,7 @@
 
 实施状态（2026-07-29）：WP0–WP6、Windows x64 Preview Distribution、主题/终端可用性加固均已实现并验证；基线证据见 [`wp45-validation.md`](docs/implementation/wp45-validation.md)、[`preview-packaging-validation.md`](docs/implementation/preview-packaging-validation.md)、[`wp5-validation.md`](docs/implementation/wp5-validation.md)、[`terminal-tui-scroll-validation.md`](docs/implementation/terminal-tui-scroll-validation.md) 与 [`wp6-validation.md`](docs/implementation/wp6-validation.md)。WP6 按 issues #2–#8 逐票交付并经自动审核：PR #9、#10、#11、#13、#15、#17 建立共享契约、Registry、事件流水线、三轴状态模型、Run 生命周期接缝和 Workspace-scoped IPC/Renderer store；follow-up #14 / PR #19 固化 degradation reason 的唯一 health 映射，#16 / PR #20 使 Bridge teardown 具备唯一、有界且可等待的终态，#18 / PR #21（`65ca59c`）阻止跨 Workspace 状态推送。WP6-07 最终门禁为 56/56 聚焦契约、392/392 全量测试、lint、typecheck、production build 与 19/19 源码 Electron 矩阵；无生产 Adapter、UI chrome、持久化或打包配置变化，因此 packaged matrices 按范围不执行。用户于 2026-07-29 决定先暂停 WP7–WP10 的 Agent 专属适配并测试 `0.1.0-preview.2`；该 Preview 已通过源码门禁、`win-unpacked` 19/19、临时安装版 19/19 与卸载，证据见 [`preview-0.1.0-preview.2-validation.md`](docs/implementation/preview-0.1.0-preview.2-validation.md)。这只是排期暂停，不改变 Grok → Codex → OpenCode → Pi 的顺序或验收边界；IDEA 风格 Git 工作台仍是可选后续，不阻塞 V1。
 
-实验状态（2026-07-29）：分支 `prototype/fullscreen-glass-shell` 实现了用户选定的珍珠白毛玻璃全面屏原型。该分支将应用 shell 固定为 light，但保留独立的 Session 深/浅终端面板；它尚未替代 `main` 上的 dark-shell 决策，也未完成全量测试与 packaged matrices。交接与剩余门禁见 [`fullscreen-glass-shell-handoff.md`](docs/implementation/fullscreen-glass-shell-handoff.md)。
+实验状态（2026-07-30）：分支 `feat/ephemeral-session-shell` 继承珍珠白毛玻璃全面屏原型，恢复 light／dark 应用主题，并实现用户确认的紧凑布局和 ephemeral Session 生命周期。Workspace 跨完整重启保留；Session、Run、Layout 和 Prompt 数据在 Main 启动事务中永久删除，随后挂载并自动启动唯一 `Shell 1`。Start／Stop／Restart、Prompt 和底部 Dock 不再出现在 UI；Split、Repaint 和 Close 位于精确 Session 的右键菜单。决策见 [ADR-0012](docs/adr/0012-ephemeral-sessions-and-automatic-shell-on-launch.md)，交接与验证见 [`ephemeral-session-shell-handoff.md`](docs/implementation/ephemeral-session-shell-handoff.md)。既有 WP 与 Preview 文档仍是 `main` 的历史证据。
 
 ---
 
@@ -18,9 +18,9 @@
 
 - 在一个桌面应用中同时打开多个终端型 Coding Agent 会话
 - 在不同 Agent 能力不一致时，仍然诚实展示可确认的活动、注意力和集成健康信息
-- 支持多项目、分屏、会话恢复和快速切换
+- 支持多项目、分屏，以及同一应用运行期内的快速切换
 - 保留完整原生终端能力
-- 提供适合长 Prompt 的输入体验
+- 保留原生终端输入；独立长 Prompt Composer 暂时不进入当前 shell
 - 保持本地优先、结构简单、方便长期维护
 
 第一版不做：
@@ -53,7 +53,7 @@ V1 采用 Windows-first 策略：
 - Claude Code 仍可作为普通命令运行在通用终端中，但 UI 不承诺识别其 Agent Status
 - V1 一等 Agent Adapter 范围固定为 Codex、OpenCode、Pi 和 Grok Build
 - 通过单终端 PTY 开工门禁后，Adapter 实现顺序固定为 Grok Build → Codex → OpenCode → Pi，以实际使用频次优先
-- Grok Build V1 使用 WayTerminal 持久保存的精确 Grok Session ID 恢复对话，不使用“当前目录最近会话”
+- Grok Build 仍只能使用 WayTerminal 管理的精确 UUID，绝不使用“当前目录最近会话”；当前 ephemeral Session 分支只保证同一 Main 生命周期内的绑定，跨完整启动恢复需要单独的 Workspace-owned durable binding 决策
 - OpenCode 覆盖 Activity、Approval Attention 和 Input Attention；Codex 覆盖 Activity 和 Approval Attention
 - Pi 与 Grok Build 只承诺可靠的 Activity；其当前官方原生 TUI 旁路无法确认的 Attention 必须保持 `unknown`
 - “一等 Adapter”表示具备版本检测、capabilities、Integration Health、结构化事件契约测试和显式降级，不表示四个 Agent 功能完全对齐
@@ -136,7 +136,7 @@ Wave 更适合作为架构和交互参考，而不是本项目的长期底座。
 
 ## 3. 产品核心模型
 
-第一版围绕四个持久或运行时对象，以及一个聚合状态读模型设计：
+当前方向围绕一个跨重启持久对象、三个 Main 生命周期对象，以及一个聚合状态读模型设计：
 
 ```text
 Workspace
@@ -151,7 +151,7 @@ Agent Status Snapshot
 
 ### 3.1 Workspace
 
-一个 Workspace 是用户命名并持久保留的本地项目范围，对应一个精确 Workspace Root。它拥有独立的 Session 与 Split Tree；Active Workspace 只表示 Renderer 当前可见和接收新建操作的 Workspace，不会停止其他 Workspace 的 Run。
+一个 Workspace 是用户命名并跨完整应用重启保留的本地项目范围，对应一个精确 Workspace Root。当前 Main 可以在其下拥有独立的 Session 与 Split Tree；Active Workspace 只表示 Renderer 当前可见和接收新建操作的 Workspace，不会停止其他 Workspace 在同一 Main 中的 Run。
 
 ```ts
 export interface Workspace {
@@ -174,22 +174,24 @@ noteflow-server
 noteflow-web
 ```
 
-WP4.5 锁定规则：
+WP4.5 基线锁定规则仍作为历史证据；ADR-0012 对当前实验分支作如下覆盖：
 
 - Workspace 名称可修改；Root 在 WP4.5 创建后固定
 - 等价的 Windows 路径只能注册一次；名称可以重复，UI 同时显示路径
-- 创建 Workspace 时原子创建一个 idle `Shell` Session 和单 Pane 布局，但不创建 PTY 或 Run
+- 创建 Workspace 时原子创建一个 `Shell 1` Session 和单 Pane 布局；Renderer 等 Pane 挂载后自动启动精确的该 Session
 - 新建和分屏创建的 Session 默认把 Workspace Root 保存为 Session Launch Directory
-- 用户通过 `New session` 或 Split 显式创建的 Session，在权威 Session/Layout 提交且 Pane 挂载后自动启动精确的新 Session；Workspace 的初始 idle Session、应用启动、Renderer reload、Workspace open 和选择已有 idle Session 都不得触发自动 Run
+- 完整应用启动先原子清空所有 Workspace 的旧 Session 状态，再在 Active Workspace 挂载并自动启动唯一 `Shell 1`
+- `New session`、Split 和打开空 Workspace 都在权威 Session/Layout 提交且 Pane 挂载后自动启动精确的新 Session
+- Renderer reload 不属于完整启动；它只对账并重新附着同一 Main 已拥有的 Run，不执行清理或自动创建
 - Root 缺失或不可访问时明确失败，不回退到 `process.cwd()`、其他 Workspace 或应用启动目录
 - 新安装允许零 Workspace，并显示显式创建/选择目录空态
 - 旧数据库保留原 Workspace 身份，并一次性迁移为 Active Workspace
 
 ### 3.2 Session 与 Run
 
-一个 Session 是用户在 Workspace 中持久保留的工作槽位。关闭应用、PTY 退出或重新启动命令都不会改变 Session 的身份。
+一个 Session 是用户在 Workspace 中、仅于当前 Electron Main 生命周期内保持身份的工作槽位。SQLite 支持 Renderer reload 与 Workspace switching，但下一次完整应用启动会永久删除该身份。
 
-一个 Run 表示 Session 的一次 PTY 运行。启动或重新启动 Session 时创建新的 Run；停止 Run 不等于删除 Session。
+一个 Run 表示 Session 的一次 PTY 运行。内部生命周期仍把 Run 与 Session 分开；用户关闭 Session 时，Main 必须先停止并验证 Run 的完整进程树，再删除 Session。
 
 ```ts
 export type AgentType =
@@ -234,11 +236,12 @@ export interface TerminalRun {
 V1 约束：
 
 - 一个 Session 同时最多有一个活跃 Run
-- 停止 Run 后仍可从原 Session 再次启动
-- 删除 Session 与停止 Run 是两个不同操作
+- Main 内部的停止与删除仍是有顺序的两个操作，但 UI 只提供一次 `Close session`
+- 任何 cleanup failure 都保留 Session 并返回类型化错误
 - 布局引用 Session，不引用某次短暂的 Run
 - Session 始终属于一个 Workspace，跨 Workspace 布局或 Session 引用必须失败
 - 切换 Active Workspace 不停止、重启或复制 Run
+- 完整应用重启不恢复 Session、Run 或布局，也不保留 Prompt Draft／History
 
 ### 3.3 Split
 
@@ -280,7 +283,7 @@ running   进程仍在运行
 stopping  已请求停止，等待进程退出
 exited    进程已经退出
 failed    进程创建失败
-interrupted 上次没有记录到终态，且当前版本无法重新附着
+interrupted 历史 schema 状态；当前分支完整启动会删除旧 Run，不再生成该恢复记录
 ```
 
 Agent Status Snapshot 不是单一枚举，而是三个正交状态轴：
@@ -352,33 +355,28 @@ export interface AgentStatusSnapshot {
 
 ```text
 ┌────────────────────────────────────────────────────────────────┐
-│ Workspace: ksybl-saas                         ＋  Ctrl+K  设置 │
+│ WayTerminal                         ◐  Session  Files  [native]│
 ├──────────────────┬─────────────────────────────────────────────┤
-│ PROJECTS         │                                             │
-│                  │       Codex · Issue #7                      │
-│ ksybl-saas       │       工作中 · 2m 18s                       │
-│  ● Codex #7      │                                             │
-│  ? Grok Research │       terminal output...                    │
-│  ! Backend Test  │                                             │
-│                  ├─────────────────────────────────────────────┤
-│ noteflow         │       OpenCode · Review                     │
-│  ! Review        │       需要批准                              │
-│  ○ Frontend      │                                             │
-│                  │       Allow command?                        │
-│                  │                                             │
-├──────────────────┴─────────────────────────────────────────────┤
-│ Prompt Composer                                      Send  ⏎   │
+│ Workspace selector │ Root  ▶  Shell 1   Shell / Palette / UTF │
+│ New Workspace      ├─────────────────────────────────────────────┤
+│                    │                                             │
+│ SESSIONS           │                                             │
+│ ● Shell 1       ×  │            terminal output...               │
+│ + New session      │                                             │
+│                    │                                             │
+│ AGENTS             │                                             │
+│ Grok / Codex / ... │                                             │
 └────────────────────────────────────────────────────────────────┘
 ```
 
 核心区域：
 
-1. 左侧 Workspace 和 Session 列表
-2. 中间终端分屏区域
-3. 底部默认折叠、由 `Prompt` 按钮展开的长 Prompt Composer
-4. 顶部工作区和命令入口
+1. 左侧同一毛玻璃 rail 内的 Workspace selector、Workspace 创建／重命名和 Session 列表
+2. 中间从紧凑 heading 一直延伸到底部的终端分屏区域
+3. 顶部右侧靠近 native window controls 的主题、Session rail 和 Files 开关
+4. 精确 Session 的右键菜单：Split H、Split V、Repaint、Close session
 
-WP4.5 的 Workspace selector 必须显示自定义名称和 Root，支持创建、重命名、打开与切换。每个 Workspace 显示活跃 Run 数量；切换后中间区域使用该 Workspace 的权威 Session/Layout 快照，隐藏 Workspace 的 Main-owned Run 继续运行。
+不显示底部 command dock、Prompt Composer、Prompt toggle 或独立 Start／Stop／Restart。WP4.5 的 Workspace selector 仍必须显示自定义名称和 Root，支持创建、重命名、打开与切换；它现在属于左侧 rail。每个 Workspace 显示活跃 Run 数量；切换后中间区域使用该 Workspace 的权威 Session/Layout 快照，隐藏 Workspace 的 Main-owned Run 继续运行。
 
 左侧 Session 列表是整个产品最重要的部分。
 
@@ -1036,9 +1034,9 @@ grok --plugin-dir <wayterminal-grok-observer-plugin>
 
 ---
 
-## 12. Prompt Composer
+## 12. Prompt delivery infrastructure（Composer UI 暂停）
 
-底部提供长 Prompt 编辑区域。
+WP5 已实现下列 Prompt 存储和精确交付契约，但 `feat/ephemeral-session-shell` 不挂载底部 Composer、Prompt toggle 或任何发送入口。完整应用启动会随 ephemeral Session 删除 Draft 与 History；本节保留为未来重新启用 UI 时的安全边界，而不是当前可见功能。
 
 第一版功能：
 
@@ -1091,17 +1089,19 @@ PromptComposerController.send(expectedRunId)
 
 ## 13. 持久化
 
-第一版建议使用 SQLite。
+第一版使用 SQLite，同时明确区分跨完整重启的 durable 数据和仅服务当前 Main 的 runtime-authority 数据。
 
-保存：
+跨完整应用重启保存：
 
-- Workspace
-- Session 描述
+- Workspace catalog、精确 Root 与 Active Workspace
+- Shell／Launch Profile 与 UI 设置
+
+只在当前 Main 生命周期内保存，并在下一次完整启动事务中永久删除：
+
+- Session 描述与 Session terminal appearance
+- Run
 - Layout
-- Shell Profile
-- Launch Profile
-- Prompt 历史
-- UI 设置
+- Prompt Draft 与 Prompt History
 
 不要保存：
 
@@ -1187,73 +1187,35 @@ WP4.5 使用 schema migration 3 新增 `root_path_key` 和 `app_state`。规范�
 
 WP5 使用 schema migration 4 事务化新增 `prompt_drafts` 和与原始 Run 相关的 `prompt_history`。Migration 失败必须完整回滚并保留 schema-v3 身份；Session 关闭通过外键级联删除两类 Prompt 数据。Unread 和 PTY 输出不持久化。
 
+ADR-0012 增加启动语义而不增加 schema migration：Persistence 初始化在一个事务中统计并按外键安全顺序删除 Prompt History、Prompt Draft、Layout、Run 和 Session，保留 Workspace catalog 与 Active Workspace。任何删除失败必须回滚并阻止启动；成功后 Main 记录每类删除数量。Renderer 随后只为 Active Workspace 创建、挂载并自动启动唯一 `Shell 1`。
+
 ---
 
-## 14. 会话恢复策略
+## 14. 启动与重新附着策略
 
-需要区分：
+需要严格区分完整应用启动和 Renderer-only reload。
 
-### 14.1 恢复布局
+### 14.1 完整应用启动
 
-应用重新打开时恢复：
+完整启动只恢复：
 
 - Workspace catalog 与上次 Active Workspace
-- Pane 布局
-- 原有 Session 身份和标题
-- Session Launch Directory
-- Shell Profile
-- Agent 类型
-- 启动命令
+- Workspace 名称、精确 Root 和 Workspace-level 设置
+- 应用主题等 UI preference
 
-第一版优先完成这个，但 hydration 阶段不得创建 PTY、Shell、Hook 接收器或 Agent 进程。所有恢复的 Session 初始显示为“未运行”；即使应用退出前存在活跃 Run，也必须等待用户显式操作。
+Session、Run、Pane Layout、Session Launch Directory、Session palette、Prompt Draft 与 Prompt History 不恢复。Persistence 在 SessionRuntime 创建前原子删除这些旧记录；Renderer bootstrap 和 Shell Profile 加载成功后，创建 `Shell 1`、提交单 Pane 布局、等待 xterm Pane 挂载，再自动启动一个新的 Run。旧 Session ID 不得复用，旧活跃 Run 不得被解释成正常退出、失败或 Agent `turn_finished`。
 
-Active Workspace 的恢复不限制其他 Workspace 的运行能力。Renderer-only reload 时，Main 必须先对账所有 Workspace 中持久化活跃 Run、Run ownership 与 PtyManager，再返回 Active Workspace 快照和后台 live-Run hydration；不能只检查当前可见 Workspace。
+如果 Active Workspace 不存在，显示 Workspace 创建空态；创建 Workspace 后同样自动挂载并启动其 `Shell 1`。打开另一个没有 Session 的 Workspace时也执行这一规则。
 
-### 14.2 恢复进程
+### 14.2 Renderer-only reload
 
-Electron 退出后，PTY 子进程通常也会结束。
+Renderer-only reload 不执行完整启动清理。如果 Electron Main 仍拥有活动 PTY，Renderer bootstrap 必须对账所有 Workspace 的持久化 active Run、Run ownership 与 PtyManager，重新绑定原 Run 和事件发送目标；不得显示为 idle、创建第二个 Run，或额外创建 `Shell 1`。三方状态不一致时明确失败并记录诊断。
 
-应用重启不会把旧进程冒充为仍在运行，也不会自动启动新进程。用户重新启动原 Session 时才创建新的 Run，并保留旧 Run 的退出或中断信息用于诊断。
+### 14.3 Agent conversation recovery
 
-如果启动时数据库中仍有 `starting`、`running` 或 `stopping` 的旧 Run，说明上次没有记录到可靠终态。启动恢复事务必须把它标记为 `interrupted`，记录 `reason=unclean-shutdown` 和发现时间；不能伪造退出码，也不能因此生成 Agent `turn_finished`。
+ephemeral Session 不提供跨完整应用重启的 WayTerminal Session identity。具备精确 Resume 的 Adapter 仍可在同一 Session 生命周期内维护绑定，但如果产品未来需要跨启动恢复 Grok 等 Agent conversation，必须另行设计 Workspace-owned durable conversation binding；不得重新借用已删除的 Session row，也不得使用裸 `--resume`／`-c` 或静默创建新对话。
 
-Renderer-only reload 不执行上述启动恢复事务。如果 Electron Main 仍拥有活动 PTY，Renderer bootstrap 必须对账持久化 Run、Run ownership 与 PtyManager，重新绑定原 Run 和事件发送目标；不得显示为 idle 或创建第二个 Run。
-
-可选路线：
-
-#### 路线 A：重新启动命令
-
-第一版采用。
-
-应用重新打开后：
-
-- 显示上次 Session
-- 标记为未运行
-- 不自动执行 Shell、Agent 命令或原生 Resume
-- 用户点击后为原 Session 创建新 Run
-- 用户选择“恢复”且存在精确 Resume 命令时才执行 Resume
-
-#### 路线 B：WSL + tmux
-
-后续可实现：
-
-```text
-Electron
-    ↓
-wsl.exe
-    ↓
-tmux attach/create
-    ↓
-选定的 Agent CLI
-```
-
-这样关闭桌面 UI 后，Agent 仍可继续运行。
-
-#### 路线 C：Agent 原生 Resume
-
-由具备精确 Resume 支持的 Agent Adapter（V1 中仅 Grok Build）生成恢复命令并保存对应 Agent Session ID。Resume 不属于观测能力轴，不在 `AgentAdapterCapabilities` 中声明；它由 Adapter 的启动路径负责——从持久化绑定构造 `--session-id`/`--resume` 启动参数。Grok Build 在 V1 中使用 WayTerminal 生成的 UUID：首次运行执行 `grok --session-id <uuid>`，后续新 Run 执行 `grok --resume <uuid>`。精确恢复失败时不得静默退回新会话。其他 Agent 的原生 Resume 只有在协议核验并单独确认范围后才进入 V1。
-
-### 14.3 关闭应用
+### 14.4 关闭应用
 
 V1 不提供系统托盘或后台守护进程。窗口关闭就是应用退出：
 
@@ -1269,7 +1231,7 @@ V1 不提供系统托盘或后台守护进程。窗口关闭就是应用退出�
 - 任一进程树确认清理失败时中止正常退出，显示仍存活的 PID 和可重试错误；不得静默留下进程
 - Persistence 初始化失败发生在普通运行期资源成立前；报告并关闭部分数据库资源后直接使用 fatal-startup 终止边界，不进入 SessionRuntime 协调器
 
-Grok Conversation ID 属于持久 Session，不随 Run 停止而删除；下次用户可显式精确恢复。
+当前实验分支不会在完整应用重启后保留 Grok Conversation ID；跨启动恢复需要上述独立的 durable binding 决策。
 
 ---
 
@@ -1385,15 +1347,15 @@ Ctrl+C
 - 选择 Shell Profile
 - 选择 Agent Profile
 - Session 重命名
-- Session 关闭
+- Session 一步关闭（Main 先停止并验证进程树，再删除）
 - 左侧 Session 列表与 Run 标识
 - 保存 Workspace
 - 保存 Active Workspace
-- 保存 Session 描述
+- 在当前 Main 生命周期内保存 Session 描述和布局
 
 验收标准：
 
-- 可以注册两个不同 Root 的 Workspace，并独立恢复名称、Session 和布局
+- 可以注册两个不同 Root 的 Workspace，并跨完整重启恢复名称和 Root
 - 一个 Workspace 可以打开多个 Session
 - Session 有明确标题
 - 新 Session 和分屏 Session 的默认启动目录精确等于所属 Workspace Root
@@ -1401,8 +1363,9 @@ Ctrl+C
 - Root 无效或重复时明确失败，不使用隐式 CWD fallback
 - 应用重启后 Workspace 仍存在
 - 应用重启后恢复上次 Active Workspace
-- 应用重启后 Session 描述仍存在
-- 应用重启只恢复布局和 Session，不自动创建 Shell 或 Agent Run
+- 完整应用重启永久删除旧 Session、Run、Layout、Prompt Draft 与 Prompt History
+- 完整应用重启后只创建一个新 `Shell 1`、一个单 Pane Layout，并在 Pane 挂载后自动启动一个 Run
+- Renderer-only reload 保留并重新附着同一 Main 的精确 Run，不执行上述清理
 
 ---
 
@@ -1452,12 +1415,12 @@ Ctrl+C
 
 ## 阶段 4：Run State、未读与通知基础
 
-状态：WP5 已实现并验证。NotificationService 当前只有可信结构化意图入口和精确点击路由，没有生产 producer；第一个 Adapter 才补真实事件到 OS 的端到端证据。
+状态：WP5 已实现并验证。NotificationService 当前只有可信结构化意图入口和精确点击路由，没有生产 producer；第一个 Adapter 才补真实事件到 OS 的端到端证据。ADR-0012 在当前分支上撤下跨启动 `interrupted` 恢复展示，但保留同一 Main 中的 Run 状态边界。
 
 任务：
 
-- 实现 `starting / running / stopping / exited / failed / interrupted` Run State
-- 实现启动恢复事务：把没有可靠终态的旧 Run 标记为 `interrupted`
+- 实现 `starting / running / stopping / exited / failed` Run State；`interrupted` 仅保留为历史 schema 值
+- 完整启动事务删除旧 Run 与所属 Session，并记录删除数量，不伪造退出码或 Agent 状态
 - 在 Session 列表中区分“存在活跃 Run”和“当前未运行”
 - 保存退出时间、退出码和信号作为 Run 诊断信息
 - 未读状态
@@ -1470,7 +1433,7 @@ PTY 创建成功                    Run State = running
 请求停止                       Run State = stopping
 PTY 退出                       Run State = exited，并记录 exitCode/signal
 PTY 创建失败                    Run State = failed
-启动发现旧 Run 没有可靠终态      Run State = interrupted，不伪造 exitCode
+完整启动发现任何旧 Run            与所属 Session 原子删除，不伪造 exitCode
 非当前 Pane 产生终端输出         unread = true
 ```
 
@@ -1481,7 +1444,7 @@ PTY 创建失败                    Run State = failed
 - 左侧 Run 标识与进程生命周期一致
 - 非零退出码显示为 Run 诊断，不显示为 Agent Turn 失败或完成
 - PTY 退出不会触发“Agent 已完成”通知
-- 未清洁关闭后的旧活跃 Run 会变为 `interrupted`
+- 未清洁关闭后的旧活跃 Run 在下一次完整启动与所属 Session 一起删除，并有结构化计数
 - 点击通知可以聚焦对应 Session
 - 非活动 Session 有未读提示
 
@@ -1489,7 +1452,7 @@ PTY 创建失败                    Run State = failed
 
 ## 阶段 5：Prompt Composer
 
-状态：WP5 已实现并验证，包括 migration 4、每 Session Draft、相关 Run History、上下文切换前 flush、精确 Active Pane 发送和 typed uncertain-delivery handling。
+状态：WP5 的 migration 4、每 Session Draft、相关 Run History、上下文切换前 flush、精确 Active Pane 发送和 typed uncertain-delivery handling 已实现并有历史验证；当前实验 shell 暂停 Composer UI，启动清理会删除 Draft／History。以下任务与验收仅在重新启用 Composer 时适用。
 
 任务：
 
@@ -1548,9 +1511,9 @@ xterm.js 终端
 分屏
 Run State、未读状态
 四个一等 Adapter 的 Activity / Attention / Integration Health 与 capabilities
-Grok Build 精确 Session ID 绑定与 Resume
-会话布局保存
-Prompt Composer
+Grok Build 同一 ephemeral Session 内的精确 ID 绑定与 Resume
+当前 Main 生命周期内的会话布局保存
+Prompt delivery infrastructure（Composer UI 暂停）
 仅由结构化 `turn_finished` 触发的通知
 ```
 
@@ -1639,8 +1602,6 @@ Ctrl+Shift+D       垂直分屏
 Ctrl+Shift+E       水平分屏
 Ctrl+1..9          切换 Session
 Ctrl+K             Command Palette
-Ctrl+Enter         发送 Prompt
-Ctrl+Shift+P       聚焦 Prompt Composer
 Alt+方向键         切换 Pane
 ```
 
@@ -1784,11 +1745,11 @@ IPC 调用失败
 13. SQLite
 14. Multi-Workspace catalog、精确 Root 与 live-Run 安全切换
 15. Preview Distribution、数据 Profile 隔离和真实安装验收
-16. Prompt Composer
+16. Prompt delivery infrastructure（Composer UI 当前暂停）
 17. Run State、未读与通知基础
 18. Adapter Registry 和三轴状态 Store
 19. 按 Grok Build → Codex → OpenCode → Pi 的顺序实现 V1 Agent Adapter
-20. Grok Build 精确 Session ID 绑定与 Resume
+20. Grok Build 同一 Session 生命周期内的精确 ID 绑定与 Resume
 21. Windows 正式发布加固
 ```
 

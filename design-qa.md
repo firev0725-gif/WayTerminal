@@ -1,4 +1,131 @@
-# Fullscreen pearl-white glass shell design QA
+# Ephemeral Session fullscreen shell design QA
+
+final result: passed
+
+## Comparison target
+
+- Full-layout source visual truth:
+  `docs/implementation/ephemeral-shell-layout-reference.png`
+- Focused title-bar source visual truth:
+  `docs/implementation/ephemeral-shell-titlebar-reference.png`
+- Final browser-rendered Electron screenshot after a full application restart:
+  `docs/implementation/ephemeral-session-shell-pass1.png`
+- Product overrides represented by the final screenshot: Workspace controls move
+  into the Session rail; title-bar theme／Session／Files actions align at the
+  right; Split H／V, Repaint, and Close move into the exact Session's context
+  menu; Start／Stop／Restart, Prompt, and the bottom dock are removed.
+
+The layout reference predates those explicit product overrides. It remains the
+visual truth for the pearl-white glass language, three-region composition,
+typography, and density; the written overrides and focused title-bar reference
+are authoritative for the regions intentionally changed afterward.
+
+## Viewport, density, and state
+
+- Layout source pixels: `1920 x 1020`.
+- Focused title-bar source pixels: `644 x 95`.
+- Implementation CSS viewport and capture: `1704 x 923` at
+  `devicePixelRatio = 1`.
+- Full-view normalization: source and implementation were bicubic-scaled to the
+  same `340 px` panel width and placed in one comparison input. Their original
+  aspect ratios were preserved; no finding was filed from the small source／CSS
+  viewport difference.
+- Focused normalization: the source title bar and the implementation's
+  `700 x 104` top-right crop were scaled to `560 x 83` and inspected together in
+  one comparison input. CDP captures Renderer content rather than native Windows
+  caption buttons; the implementation reserves `142 px` for those buttons, so
+  their absence from the crop is an expected capture boundary rather than drift.
+- State: light application theme; Session and Files rails visible; one
+  automatically started `Shell 1`; real Codex v0.146.0 landing TUI; no bottom
+  command dock or Prompt Composer.
+
+## Findings
+
+No actionable P0, P1, or P2 findings remain.
+
+- Fonts and typography: the Windows system UI stack preserves the compact source
+  hierarchy, while xterm uses Cascadia Mono／Consolas. Workspace, section, Session,
+  path, select, and Files labels remain legible without overlap or unintended
+  wrapping at the inspected desktop state and tested responsive boundaries.
+- Spacing and layout rhythm: the title bar is `48 px`, the terminal heading is
+  `42 px`, and xterm extends to the bottom edge with no reserved command row.
+  Runtime geometry measured the terminal surface at `91.7%` of workspace height.
+  Workspace controls form one coherent block in the left glass rail; Session and
+  Files cards align to the same fullscreen canvas.
+- Colors and visual tokens: pearl white, neutral grey text, restrained borders,
+  translucent white surfaces, backdrop blur, and soft elevation remain faithful
+  to the accepted shell. Cyan and green are limited to semantic accents. The
+  stylesheet adds no decorative gradient.
+- Image quality and asset fidelity: the target has no product photography or
+  illustration. All visible interface icons use `@phosphor-icons/vue`; no source
+  asset was replaced by CSS art, custom SVG, emoji, text glyphs, or a placeholder.
+- Copy and content: product labels remain specific and concise (`Workspace`,
+  `SESSIONS`, `AGENTS`, `FILES`, `New Workspace`, `New session`, `Shell 1`).
+  Dynamic paths, CLI output, process details, and usage values appropriately
+  differ from the source capture.
+- Affordances and responsive behavior: right-clicking the exact active Session
+  exposes enabled Split H, Split V, Repaint, and Close actions inside the
+  viewport. At `1120 px`, Files collapses while title-bar toggles remain
+  reachable; at `800 px`, both rails collapse and the terminal remains inside
+  the viewport. Buttons, selects, menu roles, pressed states, labels, focus paths,
+  and keyboard context-menu access remain semantic.
+
+## Interaction and runtime evidence
+
+The isolated real Electron run passed all 13 recorded checks in:
+`C:\Users\11918\AppData\Local\Temp\wayterminal-ephemeral-shell-validation-20260730065041\report.json`.
+
+It exercised the Workspace controls, clipboard delivery, hardcoded Agent colour
+contrast, responsive rail collapse, exact-Session context menu, one-action close
+of an active PTY, structured cleanup logging, and a real full application restart.
+The restart discarded two prior Session IDs, created a different `Shell 1`,
+mounted a single-pane layout, and started exactly one Run. CDP evaluations
+completed without exceptions and no visible error state entered the captured
+path.
+
+## Comparison history
+
+### Initial implementation capture — blocked
+
+- [P2] The first capture occurred before the lifecycle restart check and showed
+  both `Shell 1` and `Shell 2`, while the requested launch state contains one
+  default Session.
+  - Fix: the validation harness now performs the full Electron restart, waits for
+    one newly identified running `Shell 1`, launches the real Codex state, and
+    overwrites the implementation screenshot only then.
+
+### Post-fix capture — passed
+
+- Post-fix evidence:
+  `docs/implementation/ephemeral-session-shell-pass1.png`.
+- The source and post-fix screenshot show the same one-Session hierarchy. The
+  implementation intentionally devotes the former top capsule and bottom dock
+  space to the terminal, as required by the later product instructions.
+- Focused title-bar comparison confirms theme／Session／Files are grouped at the
+  right before the reserved native-caption area.
+- No further P0, P1, or P2 difference was identified, so no additional visual
+  iteration was necessary.
+
+## Implementation checklist
+
+- [x] Workspace switch/create/rename integrated into the Session rail
+- [x] Theme, Session rail, and Files controls aligned at title-bar right
+- [x] Split H/V, Repaint, and Close available from exact-Session context menu
+- [x] Start/Stop/Restart, Prompt UI, and bottom command dock absent
+- [x] One-action active Session cleanup is visible and observable
+- [x] Full restart yields one new, automatically running `Shell 1`
+- [x] Desktop and responsive geometry verified in real Electron
+- [x] No actionable P0/P1/P2 visual findings remain
+
+## Follow-up polish
+
+No P3 visual change is required for this handoff. The Files rail is still an
+explicit project-snapshot scaffold; replacing it with a real filesystem provider
+belongs to its later work package rather than this layout pass.
+
+---
+
+# Historical fullscreen pearl-white glass shell design QA
 
 final result: passed
 

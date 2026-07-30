@@ -31,7 +31,7 @@ describe('PersistenceGateway', () => {
     );
   });
 
-  test('initialize does not auto-create a Workspace, Session, or Run', () => {
+  test('initialize starts with an empty Session lifetime and creates nothing', () => {
     const gateway = new PersistenceGateway({
       memory: true,
       defaultWorkspaceCwd: process.cwd()
@@ -42,6 +42,13 @@ describe('PersistenceGateway', () => {
     expect(snapshot.workspaces).toHaveLength(0);
     expect(snapshot.activeWorkspace).toBeNull();
     expect(snapshot.interruptedRunCount).toBe(0);
+    expect(snapshot.discardedSessionState).toEqual({
+      sessions: 0,
+      runs: 0,
+      layouts: 0,
+      promptDrafts: 0,
+      promptHistoryEntries: 0
+    });
   });
 
   test('Workspace create rejects a directory that exists but is not readable', () => {
@@ -346,7 +353,7 @@ describe('PersistenceGateway', () => {
     ).toThrowError(/Cannot transition run/);
   });
 
-  test('startup initialization interrupts an unclean run after reopening the disk database', () => {
+  test('startup atomically discards prior Session, Run, layout, and Prompt state', () => {
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), 'wayterminal-persistence-')
     );
@@ -365,6 +372,18 @@ describe('PersistenceGateway', () => {
       .id;
     const run = first.beginRun(sessionId);
     first.markRunRunning(run.id, 42);
+    first.recordPromptDelivery({
+      submissionId: crypto.randomUUID(),
+      sessionId,
+      runId: run.id,
+      content: 'delivered before restart',
+      createdAt: new Date().toISOString()
+    });
+    first.savePromptDraft({
+      sessionId,
+      content: 'draft before restart',
+      updatedAt: new Date().toISOString()
+    });
     first.close();
 
     const reopened = new PersistenceGateway({
@@ -375,13 +394,28 @@ describe('PersistenceGateway', () => {
     const snapshot = reopened.initialize();
 
     expect(snapshot.interruptedRunCount).toBe(1);
-    expect(snapshot.activeWorkspace?.sessions[0]?.latestRun).toMatchObject({
-      id: run.id,
-      status: 'interrupted',
-      stopReason: 'unclean-shutdown',
-      exitCode: null,
-      processId: 42
+    expect(snapshot.discardedSessionState).toEqual({
+      sessions: 1,
+      runs: 1,
+      layouts: 1,
+      promptDrafts: 1,
+      promptHistoryEntries: 1
     });
+    expect(snapshot.activeWorkspace?.sessions).toEqual([]);
+    expect(snapshot.activeWorkspace?.layout).toBeNull();
+    expect(reopened.getRun(run.id)).toBeNull();
+    expect(
+      reopened.database
+        .prepare(
+          `SELECT
+             (SELECT COUNT(*) FROM sessions) AS sessions,
+             (SELECT COUNT(*) FROM terminal_runs) AS runs,
+             (SELECT COUNT(*) FROM layouts) AS layouts,
+             (SELECT COUNT(*) FROM prompt_drafts) AS drafts,
+             (SELECT COUNT(*) FROM prompt_history) AS history`
+        )
+        .get()
+    ).toEqual({ sessions: 0, runs: 0, layouts: 0, drafts: 0, history: 0 });
   });
 
   test('close removes a session and its run history after the run has stopped', () => {

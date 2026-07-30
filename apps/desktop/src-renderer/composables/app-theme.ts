@@ -13,12 +13,21 @@ export const THEME_STORAGE_KEY = 'wayterminal.theme';
 /**
  * Themes this build ships to the user.
  *
- * This prototype deliberately ships the selected pearl-white glass shell as
- * its only application theme. Terminal palettes stay independently selectable
- * per Session, so an Agent that paints a hardcoded dark frame can still be
- * hosted on a dark pane without WayTerminal rewriting ANSI output.
+ * Both ship. The pearl-white glass shell is the design this branch selected and
+ * remains the default for a fresh profile, but the shell is a user preference,
+ * not a product constraint, so the toggle is reachable and the OS preference is
+ * honoured until the user makes an explicit choice.
+ *
+ * `theme-withdrawal-validation.md` withdrew the light shell on 2026-07-28
+ * because Agent TUIs that hardcode dark palettes rendered unreadable greys on
+ * it. The pane legibility floor in `session-pane-registry.ts` fixes that failure
+ * mode at the emulator, measured 4.58:1 against Codex's hardcoded band, so the
+ * reason for restricting the availability list no longer holds. Session
+ * terminal palettes stay independently pinnable either way: an Agent that paints
+ * a hardcoded dark frame can still be given a dark pane under a light shell
+ * without WayTerminal rewriting ANSI output.
  */
-export const AVAILABLE_THEMES: readonly AppTheme[] = ['light'];
+export const AVAILABLE_THEMES: readonly AppTheme[] = ['light', 'dark'];
 
 /** Human labels for the palette pickers, kept next to the availability list. */
 export const themeLabels: Record<AppTheme, string> = {

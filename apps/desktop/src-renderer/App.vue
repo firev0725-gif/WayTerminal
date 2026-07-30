@@ -12,7 +12,6 @@ import {
   PhArrowClockwise,
   PhCaretDown,
   PhCaretRight,
-  PhCaretUp,
   PhCircle,
   PhFile,
   PhFileCode,
@@ -26,7 +25,6 @@ import {
   PhMagnifyingGlass,
   PhMoon,
   PhPaintBrushBroad,
-  PhPaperPlaneRight,
   PhPencilSimple,
   PhPlay,
   PhPlus,
@@ -36,7 +34,6 @@ import {
   PhSpinnerGap,
   PhSplitHorizontal,
   PhSplitVertical,
-  PhStop,
   PhSun,
   PhTerminalWindow,
   PhX
@@ -50,7 +47,6 @@ import {
 } from './composables/app-theme';
 import { LayoutRatioPersistence } from './composables/layout-ratio-persistence';
 import { PaneRepaintController } from './composables/pane-repaint';
-import { PromptComposerController } from './composables/prompt-composer-controller';
 import {
   AVAILABLE_TERMINAL_PALETTES,
   SessionPaneRegistry
@@ -59,7 +55,6 @@ import { SessionTerminalIo } from './composables/session-terminal-io';
 import { useAgentStatusStore } from './stores/agent-status-store';
 import { useSessionInteractionStore } from './stores/session-interaction-store';
 import type { InteractionWorkspaceCatalogSnapshot } from '../src-shared/interaction-contract';
-import type { PromptHistoryEntry } from '../src-shared/prompt-contract';
 import type {
   SessionDto,
   SessionSummaryDto,
@@ -260,17 +255,18 @@ const createWorkspaceName = ref('');
 const createWorkspaceRoot = ref('');
 const renameWorkspaceOpen = ref(false);
 const renameWorkspaceName = ref('');
-const promptComposerOpen = ref(false);
-const promptComposerInput = ref<HTMLTextAreaElement | null>(null);
+const sessionContextMenu = ref<{
+  sessionId: string;
+  left: number;
+  top: number;
+} | null>(null);
+const sessionContextMenuElement = ref<HTMLElement | null>(null);
+const closingSessionIds = new Set<string>();
 /** Bumps when any pane lifecycle changes so computed status stays fresh. */
 const paneTick = ref(0);
 const paneRegistry = new SessionPaneRegistry();
 const agentStatusStore = useAgentStatusStore();
 const interactionStore = useSessionInteractionStore();
-const promptController = new PromptComposerController(
-  window.wayterminal.prompt
-);
-const promptState = promptController.state;
 const terminalIo = new SessionTerminalIo(
   window.wayterminal.terminal,
   paneRegistry,
@@ -351,29 +347,6 @@ const activeRunStatus = computed<DisplayRunStatus>(() =>
     : paneStatus(selectedSessionId.value)
 );
 
-const statusLabel = computed(() => {
-  const status = activeRunStatus.value;
-  const run = activeInteraction.value?.latestRun ?? null;
-  const shellName = selectedShellProfile.value?.name ?? 'Shell';
-  switch (status) {
-    case 'idle':
-      return 'Idle';
-    case 'starting':
-      return `Starting ${shellName}`;
-    case 'running':
-      return `${shellName} · PID ${run?.processId ?? '—'}`;
-    case 'stopping':
-      return 'Stopping';
-    case 'exited':
-      return `Exited${run?.exitCode === null || run?.exitCode === undefined ? '' : ` · code ${run.exitCode}`}`;
-    case 'failed':
-      return 'Needs attention';
-    case 'interrupted':
-      return 'Interrupted';
-  }
-  return assertNever(status);
-});
-
 const isRunning = computed(
   () =>
     activeInteraction.value?.hasActiveRun === true &&
@@ -383,20 +356,6 @@ const isBusy = computed(() => {
   const status = activeRunStatus.value;
   return status === 'starting' || status === 'stopping';
 });
-const canRestart = computed(
-  () => !isRunning.value && !isBusy.value
-);
-const canSendPrompt = computed(
-  () =>
-    promptState.value.sessionId === selectedSessionId.value &&
-    promptState.value.draft.trim().length > 0 &&
-    !promptState.value.loading &&
-    !promptState.value.saving &&
-    !promptState.value.sending &&
-    !promptState.value.sendBlocked &&
-    activeInteraction.value?.hasActiveRun === true &&
-    activeInteraction.value.latestRun?.status === 'running'
-);
 const canChangeShell = computed(
   () => !isRunning.value && !isBusy.value
 );
@@ -454,18 +413,11 @@ function paneHasUnread(sessionId: string): boolean {
   );
 }
 
-watch(selectedSessionId, (sessionId) => {
-  if (sessionId === null) {
-    void promptController.flush();
-    return;
-  }
-  void promptController.activate(sessionId);
-});
-
 /**
- * Shell availability and Session terminal palettes are independent. The
- * prototype chrome is light-only, while both concrete pane palettes remain
- * available for Agent compatibility.
+ * Shell availability and Session terminal palettes stay independent even now
+ * that both shells ship: `follow-app` tracks whichever shell the user picked,
+ * while an explicit pin keeps one pane on its own palette for Agent
+ * compatibility regardless of the chrome around it.
  */
 const paletteOptions = computed<
   { value: TerminalAppearance; label: string }[]
@@ -485,28 +437,6 @@ const selectedTerminalAppearance = computed<TerminalAppearance>(() => {
     ? pinned
     : DEFAULT_TERMINAL_APPEARANCE;
 });
-
-/**
- * The wheel can only replay history the host terminal actually holds. A
- * fullscreen TUI that repaints a fixed viewport (verified: Codex) never emits
- * a scrollback line and never enables mouse tracking, so the gesture is inert
- * and the status bar must say so instead of advertising it.
- */
-const terminalHistoryHint = computed(() => {
-  void paneTick.value;
-  if (selectedSessionId.value === null) {
-    return 'Shift+wheel scrollback';
-  }
-  return paneRegistry.hasHostScrollback(selectedSessionId.value)
-    ? 'Shift+wheel scrollback'
-    : 'app owns history';
-});
-
-const terminalHistoryHintDetail = computed(() =>
-  terminalHistoryHint.value === 'app owns history'
-    ? 'This pane has no terminal scrollback: the foreground application repaints a fixed viewport and keeps its own history. Use the application’s own keys — Codex: Ctrl+T for the transcript pager, Shift+Up/Shift+Down to scroll.'
-    : 'Shift+wheel scrolls this pane’s terminal scrollback.'
-);
 
 async function onTerminalAppearanceChange(event: Event): Promise<void> {
   const sessionId = selectedSessionId.value;
@@ -588,8 +518,9 @@ let resizeFrame: number | null = null;
 const surfaceHost = ref<HTMLElement | null>(null);
 
 onMounted(async () => {
-  paneRegistry.observePaneState(bumpPanes);
   window.addEventListener('focus', onRendererFocus);
+  window.addEventListener('pointerdown', onGlobalPointerDown);
+  window.addEventListener('keydown', onGlobalKeyDown);
   document.addEventListener(
     'visibilitychange',
     onRendererVisibilityChange
@@ -647,12 +578,22 @@ onMounted(async () => {
     resizeObserver.observe(surfaceHost.value);
   }
 
-  // ADR-0008: hydrate metadata only. Never auto-create a PTY/Run on launch.
+  // Workspaces persist, Sessions do not. Startup cleanup leaves the Active
+  // Workspace empty, so mount one Shell 1 pane and start it only after xterm
+  // and shell-profile prerequisites are ready.
   const bootstrapped = await bootstrapWorkspace();
   if (bootstrapped) {
-    await loadShellProfiles();
+    const profilesReady = await loadShellProfiles();
     await nextTick();
-    await confirmSelectedPaneReadable();
+    if (
+      profilesReady &&
+      workspace.value !== null &&
+      sessionSummaries.value.length === 0
+    ) {
+      await createSessionTab();
+    } else {
+      await confirmSelectedPaneReadable();
+    }
   }
 });
 
@@ -672,11 +613,12 @@ onBeforeUnmount(() => {
   unsubscribeInteraction?.();
   unsubscribeInteractionFailure?.();
   window.removeEventListener('focus', onRendererFocus);
+  window.removeEventListener('pointerdown', onGlobalPointerDown);
+  window.removeEventListener('keydown', onGlobalKeyDown);
   document.removeEventListener(
     'visibilitychange',
     onRendererVisibilityChange
   );
-  void promptController.dispose();
   paneRegistry.disposeAll();
 });
 
@@ -1167,8 +1109,12 @@ async function openWorkspace(workspaceId: string): Promise<void> {
     await hydrateAgentStatus(result.value);
     bumpPanes();
     await nextTick();
-    fitAndResize();
-    await confirmSelectedPaneReadable();
+    if (sessionSummaries.value.length === 0) {
+      await createSessionTab();
+    } else {
+      fitAndResize();
+      await confirmSelectedPaneReadable();
+    }
   } catch (cause) {
     globalError.value = {
       code: 'INTERNAL_ERROR',
@@ -1235,6 +1181,9 @@ async function confirmCreateWorkspace(): Promise<void> {
     await nextTick();
     fitAndResize();
     await confirmSelectedPaneReadable();
+    if (selectedSessionId.value !== null) {
+      await startTerminal(selectedSessionId.value);
+    }
   } catch (cause) {
     globalError.value = {
       code: 'INTERNAL_ERROR',
@@ -1535,11 +1484,6 @@ async function selectSession(sessionId: string): Promise<void> {
     await confirmSelectedPaneReadable();
     return;
   }
-  if (
-    !(await flushPromptBeforeContextChange('switch Session'))
-  ) {
-    return;
-  }
 
   // Optimistic activation so keystrokes cannot race into the previous pane.
   const previousSessionId = selectedSessionId.value;
@@ -1608,11 +1552,13 @@ async function selectSession(sessionId: string): Promise<void> {
   bumpPanes();
 }
 
-async function splitActivePane(direction: SplitDirection): Promise<void> {
+async function splitSessionPane(
+  targetSessionId: string,
+  direction: SplitDirection
+): Promise<void> {
   if (
     !bootstrapReady.value ||
     workspace.value === null ||
-    selectedSessionId.value === null ||
     workspaceLayout.value === null
   ) {
     return;
@@ -1634,18 +1580,33 @@ async function splitActivePane(direction: SplitDirection): Promise<void> {
     });
     return;
   }
-  if (!(await flushPromptBeforeContextChange('split Pane'))) {
-    return;
+  if (!layoutContainsSession(workspaceLayout.value.root, targetSessionId)) {
+    await selectSession(targetSessionId);
+    if (
+      selectedSessionId.value !== targetSessionId ||
+      workspaceLayout.value === null ||
+      !layoutContainsSession(workspaceLayout.value.root, targetSessionId)
+    ) {
+      return;
+    }
   }
 
-  const targetSessionId = selectedSessionId.value;
-  const index = sessionSummaries.value.length + 1;
+  const target = sessionSummaries.value.find(
+    (item) => item.session.id === targetSessionId
+  );
+  if (target === undefined) {
+    failSession(targetSessionId, {
+      code: 'INTERNAL_ERROR',
+      message: `Cannot split unknown Session ${targetSessionId}`
+    });
+    return;
+  }
   try {
     const result = await window.wayterminal.layout.splitCreate({
       targetSessionId,
       direction,
-      title: `Shell ${index}`,
-      shellProfileId: selectedShellProfileId.value
+      title: nextShellTitle(),
+      shellProfileId: target.session.shellProfileId
     });
     if (!result.ok) {
       failSession(targetSessionId, {
@@ -1677,45 +1638,6 @@ async function splitActivePane(direction: SplitDirection): Promise<void> {
     failSession(targetSessionId, {
       code: 'INTERNAL_ERROR',
       message: `Split failed: ${
-        cause instanceof Error ? cause.message : String(cause)
-      }`
-    });
-  }
-}
-
-async function closeActivePane(): Promise<void> {
-  if (selectedSessionId.value === null || workspaceLayout.value === null) {
-    return;
-  }
-  if (!(await flushPromptBeforeContextChange('close Pane'))) {
-    return;
-  }
-  const sessionId = selectedSessionId.value;
-  try {
-    const result = await window.wayterminal.layout.closePane({ sessionId });
-    if (!result.ok) {
-      failSession(sessionId, {
-        code: 'INTERNAL_ERROR',
-        message: result.error.message
-      });
-      return;
-    }
-    setAuthoritativeLayout(result.value);
-    selectedSessionId.value = result.value.activeSessionId;
-    const selected = sessionSummaries.value.find(
-      (item) => item.session.id === selectedSessionId.value
-    );
-    if (selected !== undefined) {
-      selectedShellProfileId.value = selected.session.shellProfileId;
-    }
-    await nextTick();
-    fitAndResize();
-    await confirmSelectedPaneReadable();
-    bumpPanes();
-  } catch (cause) {
-    failSession(sessionId, {
-      code: 'INTERNAL_ERROR',
-      message: `Close pane failed: ${
         cause instanceof Error ? cause.message : String(cause)
       }`
     });
@@ -1758,9 +1680,6 @@ function clearRatioPersistTimer(): void {
 async function flushPendingLayoutBeforeWorkspaceChange(
   operation: string
 ): Promise<boolean> {
-  if (!(await flushPromptBeforeContextChange(operation))) {
-    return false;
-  }
   clearRatioPersistTimer();
   const flush = ratioPersistence.flush();
   if (flush === null) {
@@ -1773,33 +1692,6 @@ async function flushPendingLayoutBeforeWorkspaceChange(
     globalError.value = {
       code: 'INTERNAL_ERROR',
       message: `Cannot ${operation} until pending layout persistence succeeds: ${
-        cause instanceof Error ? cause.message : String(cause)
-      }`
-    };
-    return false;
-  }
-}
-
-async function flushPromptBeforeContextChange(
-  operation: string
-): Promise<boolean> {
-  try {
-    const saved = await promptController.flush();
-    if (saved) {
-      return true;
-    }
-    const failure = promptState.value.error;
-    globalError.value = {
-      code: failure?.code ?? 'INTERNAL_ERROR',
-      message:
-        failure?.message ??
-        `Cannot ${operation} until the Prompt draft is saved`
-    };
-    return false;
-  } catch (cause) {
-    globalError.value = {
-      code: 'INTERNAL_ERROR',
-      message: `Cannot ${operation} until the Prompt draft is saved: ${
         cause instanceof Error ? cause.message : String(cause)
       }`
     };
@@ -1871,106 +1763,6 @@ function onLayoutRatio(path: SplitPath, ratio: number): void {
 function onLayoutRatioCommit(): void {
   clearRatioPersistTimer();
   observeLayoutFlush('committed ratio');
-}
-
-async function stopTerminal(): Promise<void> {
-  if (selectedSessionId.value === null) {
-    return;
-  }
-  const sessionId = selectedSessionId.value;
-  const interaction = interactionStore.bySessionId(sessionId);
-  const runId = interaction?.latestRun?.id;
-  if (
-    runId === undefined ||
-    interaction?.hasActiveRun !== true
-  ) {
-    failSession(sessionId, {
-      code: 'INTERNAL_ERROR',
-      message: `Session ${sessionId} has no Main-verified Run to stop`
-    });
-    return;
-  }
-  paneRegistry.markStopping(sessionId);
-  bumpPanes();
-  try {
-    const result = await window.wayterminal.session.stop({ sessionId });
-    if (!result.ok) {
-      failSession(sessionId, {
-        code: mapTerminalErrorCode(result.error.code),
-        message: result.error.message
-      });
-      return;
-    }
-    paneRegistry.confirmStopped(sessionId, runId);
-    releaseLiveRun(runId);
-    bumpPanes();
-  } catch (cause) {
-    failSession(sessionId, {
-      code: 'INTERNAL_ERROR',
-      message: `Session stop failed: ${
-        cause instanceof Error ? cause.message : String(cause)
-      }`
-    });
-  }
-}
-
-function onPromptInput(event: Event): void {
-  const target = event.target;
-  if (!(target instanceof HTMLTextAreaElement)) {
-    throw new Error(
-      'Prompt input event did not originate from a textarea'
-    );
-  }
-  promptController.updateDraft(target.value);
-}
-
-function togglePromptComposer(): void {
-  promptComposerOpen.value = !promptComposerOpen.value;
-  if (!promptComposerOpen.value) {
-    return;
-  }
-  void nextTick(() => {
-    const input = promptComposerInput.value;
-    if (input !== null && !input.disabled) {
-      input.focus();
-    }
-  });
-}
-
-async function sendPrompt(): Promise<void> {
-  if (!canSendPrompt.value) {
-    return;
-  }
-  const runId = activeInteraction.value?.latestRun?.id;
-  if (runId === undefined) {
-    return;
-  }
-  await promptController.send(runId);
-}
-
-function reusePromptHistory(event: Event): void {
-  const target = event.target;
-  if (!(target instanceof HTMLSelectElement)) {
-    throw new Error(
-      'Prompt history event did not originate from a select'
-    );
-  }
-  if (target.value.length > 0) {
-    promptController.reuseHistory(target.value);
-  }
-  target.value = '';
-}
-
-function promptHistoryLabel(
-  entry: PromptHistoryEntry
-): string {
-  const firstLine = entry.content
-    .split(/\r\n|\r|\n/, 1)[0]!
-    .trim();
-  const compact = firstLine.length > 0 ? firstLine : '(blank line)';
-  return compact.length > 48
-    ? `${compact.slice(0, 48)}…`
-    : compact;
 }
 
 function handleTerminalKeyEvent(
@@ -2084,17 +1876,12 @@ function deliverPaneGeometry(sessionId: string): void {
 }
 
 /**
- * Bounces the selected pane's PTY geometry by one row and back so a
+ * Bounces one pane's PTY geometry by one row and back so a
  * differentially repainting TUI reflows from its own state — the deliberate
- * form of the Prompt Composer toggle's accidental repair. Only a live Run has
- * anything to repaint; the xterm grid, the layout, and `lastDimensions` never
- * move, so delivered geometry stays truthful throughout.
+ * repair for upstream inline-TUI rendering defects. Only a live Run has
+ * anything to repaint; the xterm grid, layout, and `lastDimensions` never move.
  */
-function repaintSelectedPane(): void {
-  const sessionId = selectedSessionId.value;
-  if (sessionId === null) {
-    return;
-  }
+function repaintSessionPane(sessionId: string): void {
   const pane = paneRegistry.get(sessionId);
   if (pane === undefined || pane.status !== 'running' || pane.run === null) {
     return;
@@ -2104,21 +1891,6 @@ function repaintSelectedPane(): void {
     cols: pane.terminal.cols,
     rows: pane.terminal.rows
   });
-}
-
-function assertNever(value: never): never {
-  throw new Error(`Unhandled terminal status: ${String(value)}`);
-}
-
-async function restartTerminal(): Promise<void> {
-  if (selectedSessionId.value === null) {
-    return;
-  }
-  const sessionId = selectedSessionId.value;
-  paneRegistry.resetIdle(sessionId);
-  bumpPanes();
-  await nextTick();
-  await startTerminal(sessionId);
 }
 
 async function createSessionTab(): Promise<void> {
@@ -2142,19 +1914,12 @@ async function createSessionTab(): Promise<void> {
     });
     return;
   }
-  if (
-    !(await flushPromptBeforeContextChange('create Session'))
-  ) {
-    return;
-  }
-
   // Do not stop other Sessions — multiple Runs may stay live.
   const contextSessionId = selectedSessionId.value;
-  const index = sessionSummaries.value.length + 1;
   try {
     const result = await window.wayterminal.session.create({
       workspaceId: workspace.value.id,
-      title: `Shell ${index}`,
+      title: nextShellTitle(),
       shellProfileId: selectedShellProfileId.value
     });
     if (!result.ok) {
@@ -2207,32 +1972,30 @@ async function createSessionTab(): Promise<void> {
 }
 
 async function closeSessionTab(sessionId: string): Promise<void> {
-  if (paneIsRunning(sessionId) || paneIsBusy(sessionId)) {
-    failSession(sessionId, {
-      code: 'INTERNAL_ERROR',
-      message:
-        'Stop the session run before closing it. Closing does not stop a live process automatically.'
-    });
+  if (closingSessionIds.has(sessionId)) {
     return;
   }
-  if (
-    sessionId === selectedSessionId.value &&
-    !(await flushPromptBeforeContextChange('close Session'))
-  ) {
-    return;
+  closingSessionIds.add(sessionId);
+  const trackedRunId = interactionStore.bySessionId(sessionId)?.latestRun?.id;
+  const pane = paneRegistry.get(sessionId);
+  if (pane?.status === 'running' && pane.run !== null) {
+    paneRegistry.markStopping(sessionId);
+    bumpPanes();
   }
-
   try {
     const result = await window.wayterminal.session.close({ sessionId });
     if (!result.ok) {
       failSession(sessionId, {
-        code: 'INTERNAL_ERROR',
+        code: mapTerminalErrorCode(result.error.code),
         message: result.error.message
       });
       return;
     }
 
     paneRegistry.dispose(sessionId);
+    if (trackedRunId !== undefined) {
+      releaseLiveRun(trackedRunId);
+    }
     sessionSummaries.value = sessionSummaries.value.filter(
       (item) => item.session.id !== sessionId
     );
@@ -2262,7 +2025,145 @@ async function closeSessionTab(sessionId: string): Promise<void> {
         cause instanceof Error ? cause.message : String(cause)
       }`
     });
+  } finally {
+    closingSessionIds.delete(sessionId);
   }
+}
+
+function nextShellTitle(): string {
+  const used = new Set<number>();
+  for (const summary of sessionSummaries.value) {
+    const match = /^Shell (\d+)$/.exec(summary.session.title);
+    if (match !== null) {
+      used.add(Number(match[1]));
+    }
+  }
+  let index = 1;
+  while (used.has(index)) {
+    index += 1;
+  }
+  return `Shell ${index}`;
+}
+
+function canSplitSession(sessionId: string): boolean {
+  return (
+    bootstrapReady.value &&
+    workspace.value !== null &&
+    workspaceLayout.value !== null &&
+    !rootUnavailable.value &&
+    shellProfilesReady.value &&
+    sessionSummaries.value.some((item) => item.session.id === sessionId)
+  );
+}
+
+function canRepaintSession(sessionId: string): boolean {
+  void paneTick.value;
+  const pane = paneRegistry.get(sessionId);
+  return (
+    pane?.status === 'running' &&
+    pane.run !== null &&
+    pane.terminal.rows >= 3
+  );
+}
+
+function openSessionContextMenu(
+  event: MouseEvent,
+  sessionId: string
+): void {
+  event.preventDefault();
+  event.stopPropagation();
+  showSessionContextMenu(sessionId, event.clientX, event.clientY);
+}
+
+function onSessionRowKeydown(
+  event: KeyboardEvent,
+  sessionId: string
+): void {
+  if (
+    event.key !== 'ContextMenu' &&
+    !(event.shiftKey && event.key === 'F10')
+  ) {
+    return;
+  }
+  event.preventDefault();
+  const target = event.currentTarget;
+  if (!(target instanceof HTMLElement)) {
+    throw new Error('Session context-menu key event has no element target');
+  }
+  const bounds = target.getBoundingClientRect();
+  showSessionContextMenu(sessionId, bounds.right - 8, bounds.top + 28);
+}
+
+function showSessionContextMenu(
+  sessionId: string,
+  clientX: number,
+  clientY: number
+): void {
+  const menuWidth = 206;
+  const menuHeight = 188;
+  sessionContextMenu.value = {
+    sessionId,
+    left: Math.max(8, Math.min(clientX, window.innerWidth - menuWidth - 8)),
+    top: Math.max(8, Math.min(clientY, window.innerHeight - menuHeight - 8))
+  };
+  void nextTick(() => {
+    sessionContextMenuElement.value
+      ?.querySelector<HTMLButtonElement>('button:not(:disabled)')
+      ?.focus();
+  });
+}
+
+function dismissSessionContextMenu(): void {
+  sessionContextMenu.value = null;
+}
+
+function onGlobalPointerDown(event: PointerEvent): void {
+  if (sessionContextMenu.value === null) {
+    return;
+  }
+  const target = event.target;
+  if (
+    target instanceof Node &&
+    sessionContextMenuElement.value?.contains(target)
+  ) {
+    return;
+  }
+  dismissSessionContextMenu();
+}
+
+function onGlobalKeyDown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    dismissSessionContextMenu();
+  }
+}
+
+async function splitFromSessionContextMenu(
+  direction: SplitDirection
+): Promise<void> {
+  const target = sessionContextMenu.value;
+  if (target === null) {
+    return;
+  }
+  dismissSessionContextMenu();
+  await splitSessionPane(target.sessionId, direction);
+}
+
+function repaintFromSessionContextMenu(): void {
+  const target = sessionContextMenu.value;
+  if (target === null) {
+    return;
+  }
+  dismissSessionContextMenu();
+  repaintSessionPane(target.sessionId);
+}
+
+async function closeFromSessionContextMenu(): Promise<void> {
+  const target = sessionContextMenu.value;
+  if (target === null) {
+    return;
+  }
+  dismissSessionContextMenu();
+  await closeSessionTab(target.sessionId);
 }
 
 function focusTerminal(): void {
@@ -2343,106 +2244,6 @@ function iconForEntry(entry: ProjectEntry): Component {
         <span>WayTerminal</span>
       </button>
 
-      <div class="workspace-selector">
-        <label class="workspace-picker">
-          <span class="sr-only">Active Workspace</span>
-          <select
-            :value="workspace?.id ?? ''"
-            :disabled="workspaceCatalog.length === 0"
-            aria-label="Active Workspace"
-            @change="
-              openWorkspace(
-                ($event.target as HTMLSelectElement).value
-              )
-            "
-          >
-            <!--
-              Customizable select markup: an explicit light-DOM button so the
-              closed state can be centered and styled with theme tokens. Vue's
-              compiler still validates native button and span children against
-              the classic select/option content models, so dynamic components
-              render the same elements without tripping the nesting checks.
-            -->
-            <component
-              :is="'button'"
-              class="workspace-picker-button"
-            >
-              <selectedcontent />
-            </component>
-            <option
-              v-if="workspaceCatalog.length === 0"
-              value=""
-            >
-              No workspace
-            </option>
-            <option
-              v-for="entry in workspaceCatalog"
-              :key="entry.workspace.id"
-              :value="entry.workspace.id"
-            >
-              <!--
-                Customizable select explicitly allows rich option markup, but
-                Vue's compiler still validates option children against the
-                classic HTML content model and warns. Dynamic components
-                render the same spans without tripping the nesting check.
-              -->
-              <component
-                :is="'span'"
-                class="workspace-option-name"
-              >{{
-                entry.workspace.name
-              }}</component>
-              <component
-                :is="'span'"
-                class="workspace-option-meta"
-              >
-                · {{ entry.workspace.cwd }}
-                <template v-if="entry.activeRunCount > 0">
-                  ({{ entry.activeRunCount }} run{{
-                    entry.activeRunCount === 1 ? '' : 's'
-                  }})
-                </template>
-                <template v-if="entry.rootHealth.state === 'unavailable'">
-                  · root unavailable
-                </template>
-              </component>
-            </option>
-          </select>
-          <PhCaretDown
-            class="picker-caret"
-            :size="13"
-            weight="bold"
-            aria-hidden="true"
-          />
-        </label>
-        <button
-          class="toolbar-button workspace-create-button"
-          type="button"
-          title="New Workspace"
-          @click="beginCreateWorkspace"
-        >
-          <PhFolderPlus
-            :size="15"
-            weight="bold"
-          />
-          <span>New Workspace</span>
-        </button>
-        <button
-          class="toolbar-button workspace-rename-button"
-          type="button"
-          title="Rename Workspace"
-          aria-label="Rename Workspace"
-          :disabled="workspace === null"
-          @click="beginRenameWorkspace"
-        >
-          <PhPencilSimple
-            :size="14"
-            weight="regular"
-          />
-          <span class="sr-only">Rename Workspace</span>
-        </button>
-      </div>
-
       <p class="window-title">
         {{ terminalTitle }}
       </p>
@@ -2520,7 +2321,7 @@ function iconForEntry(entry: ProjectEntry): Component {
         aria-label="Terminal tabs and adapter roadmap"
       >
         <div class="panel-heading">
-          <span>SESSIONS</span>
+          <span>WORKSPACE</span>
           <button
             class="icon-button subtle"
             type="button"
@@ -2535,6 +2336,95 @@ function iconForEntry(entry: ProjectEntry): Component {
           </button>
         </div>
 
+        <section class="sidebar-workspace">
+          <label class="workspace-picker">
+            <span class="sr-only">Active Workspace</span>
+            <select
+              :value="workspace?.id ?? ''"
+              :disabled="workspaceCatalog.length === 0"
+              aria-label="Active Workspace"
+              @change="
+                openWorkspace(
+                  ($event.target as HTMLSelectElement).value
+                )
+              "
+            >
+              <component
+                :is="'button'"
+                class="workspace-picker-button"
+              >
+                <selectedcontent />
+              </component>
+              <option
+                v-if="workspaceCatalog.length === 0"
+                value=""
+              >
+                No workspace
+              </option>
+              <option
+                v-for="entry in workspaceCatalog"
+                :key="entry.workspace.id"
+                :value="entry.workspace.id"
+              >
+                <component
+                  :is="'span'"
+                  class="workspace-option-name"
+                >{{ entry.workspace.name }}</component>
+                <component
+                  :is="'span'"
+                  class="workspace-option-meta"
+                >
+                  · {{ entry.workspace.cwd }}
+                  <template v-if="entry.activeRunCount > 0">
+                    · {{ entry.activeRunCount }} live
+                  </template>
+                  <template v-if="entry.rootHealth.state === 'unavailable'">
+                    · unavailable
+                  </template>
+                </component>
+              </option>
+            </select>
+            <PhCaretDown
+              class="picker-caret"
+              :size="12"
+              weight="bold"
+              aria-hidden="true"
+            />
+          </label>
+          <div class="workspace-sidebar-actions">
+            <button
+              class="toolbar-button workspace-create-button"
+              type="button"
+              title="New Workspace"
+              @click="beginCreateWorkspace"
+            >
+              <PhFolderPlus
+                :size="15"
+                weight="bold"
+              />
+              <span>New Workspace</span>
+            </button>
+            <button
+              class="icon-button workspace-rename-button"
+              type="button"
+              title="Rename Workspace"
+              aria-label="Rename Workspace"
+              :disabled="workspace === null"
+              @click="beginRenameWorkspace"
+            >
+              <PhPencilSimple
+                :size="14"
+                weight="regular"
+              />
+            </button>
+          </div>
+        </section>
+
+        <div class="section-label sessions-heading">
+          <span>SESSIONS</span>
+          <span>{{ sessionSummaries.length }}</span>
+        </div>
+
         <div class="session-list">
           <div
             v-for="item in sessionSummaries"
@@ -2543,11 +2433,15 @@ function iconForEntry(entry: ProjectEntry): Component {
             :class="{
               active: item.session.id === selectedSessionId
             }"
+            @contextmenu="openSessionContextMenu($event, item.session.id)"
           >
             <button
               class="session-row-main"
               type="button"
+              title="Select session · right-click for pane actions"
+              aria-haspopup="menu"
               @click="selectSession(item.session.id)"
+              @keydown="onSessionRowKeydown($event, item.session.id)"
             >
               <PhTerminalWindow
                 class="row-icon"
@@ -2581,12 +2475,8 @@ function iconForEntry(entry: ProjectEntry): Component {
             <button
               class="session-close"
               type="button"
-              title="Close session"
-              aria-label="Close session"
-              :disabled="
-                paneIsRunning(item.session.id) ||
-                  paneIsBusy(item.session.id)
-              "
+              title="Close session and clean up its process"
+              aria-label="Close session and clean up its process"
               @click.stop="closeSessionTab(item.session.id)"
             >
               <PhX
@@ -2903,267 +2793,31 @@ function iconForEntry(entry: ProjectEntry): Component {
                 Dismiss
               </button>
               <button
+                v-if="themeFailure !== null"
                 type="button"
                 :disabled="themeIsApplying"
-                @click="
-                  themeFailure === null
-                    ? restartTerminal()
-                    : retryTheme()
-                "
+                @click="retryTheme"
               >
                 <PhArrowClockwise
                   :size="16"
                   weight="bold"
                 />
-                {{ themeFailure === null ? 'Retry' : 'Retry theme' }}
+                Retry theme
+              </button>
+              <button
+                v-else-if="selectedSessionId !== null"
+                type="button"
+                @click="closeSessionTab(selectedSessionId)"
+              >
+                <PhX
+                  :size="16"
+                  weight="bold"
+                />
+                Close session
               </button>
             </div>
           </div>
         </div>
-
-        <section
-          v-show="promptComposerOpen"
-          id="prompt-composer"
-          class="prompt-composer"
-          aria-label="Prompt Composer"
-        >
-          <div class="prompt-composer-heading">
-            <label for="prompt-composer-input">
-              Prompt
-              <span>
-                {{
-                  selectedPersistedSession?.title ??
-                    'No active Session'
-                }}
-              </span>
-            </label>
-            <div class="prompt-composer-meta">
-              <span
-                v-if="promptState.saving || promptState.sending"
-                class="prompt-progress"
-              >
-                <PhSpinnerGap
-                  class="spin"
-                  :size="12"
-                  weight="bold"
-                />
-                {{ promptState.sending ? 'Sending' : 'Saving' }}
-              </span>
-              <select
-                v-if="promptState.history.length > 0"
-                class="prompt-history"
-                aria-label="Reuse a recent Prompt"
-                value=""
-                @change="reusePromptHistory"
-              >
-                <option
-                  value=""
-                  disabled
-                >
-                  Recent prompts
-                </option>
-                <option
-                  v-for="entry in promptState.history"
-                  :key="entry.submissionId"
-                  :value="entry.submissionId"
-                >
-                  {{ promptHistoryLabel(entry) }}
-                </option>
-              </select>
-            </div>
-          </div>
-          <div class="prompt-composer-body">
-            <textarea
-              id="prompt-composer-input"
-              ref="promptComposerInput"
-              :value="promptState.draft"
-              :disabled="
-                selectedSessionId === null ||
-                  promptState.sessionId !== selectedSessionId ||
-                  promptState.loading ||
-                  promptState.sending
-              "
-              rows="3"
-              placeholder="Write a multiline prompt… Enter adds a line; Ctrl+Enter sends."
-              @input="onPromptInput"
-              @keydown.ctrl.enter.prevent="sendPrompt"
-            />
-            <button
-              class="prompt-send"
-              type="button"
-              :disabled="!canSendPrompt"
-              @click="sendPrompt"
-            >
-              <PhPaperPlaneRight
-                :size="15"
-                weight="fill"
-              />
-              Send
-            </button>
-          </div>
-          <p
-            v-if="promptState.error"
-            class="prompt-error"
-            role="alert"
-          >
-            {{ promptState.error.message }}
-          </p>
-        </section>
-
-        <footer class="terminal-statusbar">
-          <div
-            class="run-state"
-            aria-live="polite"
-          >
-            <PhSpinnerGap
-              v-if="isBusy"
-              class="spin"
-              :size="13"
-              weight="bold"
-            />
-            <PhCircle
-              v-else
-              :class="{
-                online: isRunning,
-                failed: activeError
-              }"
-              :size="8"
-              weight="fill"
-            />
-            <span>{{ statusLabel }}</span>
-          </div>
-
-          <div class="terminal-controls">
-            <span
-              class="terminal-history-copy"
-              :title="terminalHistoryHintDetail"
-            >
-              Ctrl+C copy/interrupt · Ctrl+V paste ·
-              {{ terminalHistoryHint }}
-            </span>
-            <button
-              class="text-button"
-              type="button"
-              title="Force the application to redraw this pane — repairs a spliced or stale Codex display"
-              aria-label="Repaint pane"
-              :disabled="!isRunning"
-              @click="repaintSelectedPane"
-            >
-              <PhPaintBrushBroad
-                :size="13"
-                weight="bold"
-              />
-              Repaint
-            </button>
-            <button
-              class="text-button prompt-toggle"
-              type="button"
-              :title="
-                promptComposerOpen
-                  ? 'Hide Prompt Composer'
-                  : 'Show Prompt Composer'
-              "
-              aria-controls="prompt-composer"
-              :aria-expanded="promptComposerOpen"
-              @click="togglePromptComposer"
-            >
-              <PhPaperPlaneRight
-                :size="13"
-                weight="fill"
-              />
-              Prompt
-              <PhCaretDown
-                v-if="promptComposerOpen"
-                :size="11"
-                weight="bold"
-              />
-              <PhCaretUp
-                v-else
-                :size="11"
-                weight="bold"
-              />
-            </button>
-            <button
-              class="text-button"
-              type="button"
-              title="Split horizontally"
-              aria-label="Split horizontally"
-              :disabled="
-                rootUnavailable ||
-                  !shellProfilesReady ||
-                  workspaceLayout === null ||
-                  selectedSessionId === null
-              "
-              @click="splitActivePane('horizontal')"
-            >
-              <PhSplitHorizontal
-                :size="14"
-                weight="bold"
-              />
-              Split H
-            </button>
-            <button
-              class="text-button"
-              type="button"
-              title="Split vertically"
-              aria-label="Split vertically"
-              :disabled="
-                rootUnavailable ||
-                  !shellProfilesReady ||
-                  workspaceLayout === null ||
-                  selectedSessionId === null
-              "
-              @click="splitActivePane('vertical')"
-            >
-              <PhSplitVertical
-                :size="14"
-                weight="bold"
-              />
-              Split V
-            </button>
-            <button
-              class="text-button close-pane-button"
-              type="button"
-              title="Close pane (keeps session)"
-              aria-label="Close pane"
-              :disabled="
-                workspaceLayout === null ||
-                  selectedSessionId === null ||
-                  workspaceLayout.root.type === 'pane'
-              "
-              @click="closeActivePane"
-            >
-              Close pane
-            </button>
-            <button
-              v-if="isRunning"
-              class="text-button danger"
-              type="button"
-              @click="stopTerminal"
-            >
-              <PhStop
-                :size="13"
-                weight="fill"
-              />
-              Stop
-            </button>
-            <button
-              v-else-if="canRestart"
-              class="text-button"
-              type="button"
-              :disabled="rootUnavailable || !shellProfilesReady"
-              @click="restartTerminal"
-            >
-              <PhArrowClockwise
-                :size="14"
-                weight="bold"
-              />
-              {{
-                activeRunStatus === 'idle' ? 'Start' : 'Restart'
-              }}
-            </button>
-          </div>
-        </footer>
       </section>
 
       <aside
@@ -3262,5 +2916,73 @@ function iconForEntry(entry: ProjectEntry): Component {
         </p>
       </aside>
     </div>
+
+    <Teleport to="body">
+      <div
+        v-if="sessionContextMenu !== null"
+        ref="sessionContextMenuElement"
+        class="session-context-menu"
+        role="menu"
+        aria-label="Session pane actions"
+        :style="{
+          left: `${sessionContextMenu.left}px`,
+          top: `${sessionContextMenu.top}px`
+        }"
+        @contextmenu.prevent
+      >
+        <button
+          type="button"
+          role="menuitem"
+          :disabled="!canSplitSession(sessionContextMenu.sessionId)"
+          @click="splitFromSessionContextMenu('horizontal')"
+        >
+          <PhSplitHorizontal
+            :size="15"
+            weight="bold"
+          />
+          <span>Split H</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          :disabled="!canSplitSession(sessionContextMenu.sessionId)"
+          @click="splitFromSessionContextMenu('vertical')"
+        >
+          <PhSplitVertical
+            :size="15"
+            weight="bold"
+          />
+          <span>Split V</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          :disabled="!canRepaintSession(sessionContextMenu.sessionId)"
+          @click="repaintFromSessionContextMenu"
+        >
+          <PhPaintBrushBroad
+            :size="15"
+            weight="bold"
+          />
+          <span>Repaint</span>
+        </button>
+        <div
+          class="session-context-separator"
+          role="separator"
+        />
+        <button
+          class="danger"
+          type="button"
+          role="menuitem"
+          @click="closeFromSessionContextMenu"
+        >
+          <PhX
+            :size="15"
+            weight="bold"
+          />
+          <span>Close session</span>
+        </button>
+      </div>
+    </Teleport>
   </main>
 </template>

@@ -293,12 +293,65 @@ Preview.
 4. Run `pnpm test`, `pnpm lint`, `pnpm typecheck`, and `pnpm build`.
 5. Run the source Electron matrix with an absolute screenshot path, following the
    pattern in `apps/desktop/scripts/validate-wp45-electron.mjs`.
-6. Decide whether the accepted product direction is:
-   - this light-only shell;
-   - light shell plus an explicitly dark Codex pane;
-   - or restoration of both application themes.
+6. ~~Decide the accepted product direction.~~ **Decided 2026-07-30: light shell
+   plus an explicitly dark Codex pane.** The user ran the prototype with a
+   Session pinned to `Palette: Dark` under the pearl-white shell, confirmed the
+   Codex composer reads correctly, and accepted the result as meeting the
+   requirement. Stated preference: the white shell. Restoring both application
+   themes was raised as acceptable but not required — see the note below.
 7. If accepted for production, update the theme-withdrawal decision/evidence and
    packaged matrices. Do not rewrite the immutable WP1-WP4.5 validation records.
+
+## Global theme toggle restored — 2026-07-30
+
+**Implemented.** `AVAILABLE_THEMES = ['light', 'dark']`. The user asked for a
+global theme switch after accepting the light shell as their preference, so the
+shell is now a user preference rather than a product constraint. Light stays
+first in the list, which makes it both the clamp fallback and the default for a
+fresh profile, matching Main's `BOOT_THEME`.
+
+This reverses the light-only decision this branch made in `3acf568`, and it
+partially reverses `theme-withdrawal-validation.md` in the other direction. The
+substantive reason it is now safe: that document withdrew the light shell on
+2026-07-28 because Agent TUIs which hardcode dark palettes rendered
+**“unreadable greys”** on it. The pane legibility floor added earlier on this
+branch fixes that failure mode at the emulator and measures it at 4.58:1 against
+Codex's hardcoded band. The other half of the original objection — a hard repaint
+seam where the Agent's frame stops — is untouched by the floor and remains a real
+cosmetic artefact on a light shell; the per-Session dark pane pin is still the
+answer for that, and it is still supported.
+
+Everything needed was already built, which is why this is small:
+
+- `createAppTheme` implements the whole two-theme contract — `canToggleTheme`,
+  `toggleTheme`, OS-preference tracking while no explicit choice is stored,
+  persistence, native title-bar overlay sync, rollback, and failure/retry.
+  `AVAILABLE_THEMES` is the only gate (`app-theme.ts`).
+- The toggle button is already written and wired in `App.vue`, with its Phosphor
+  sun/moon icons; `v-if="canToggleTheme"` is the only thing hiding it.
+- `styles.css` carries a complete `:root[data-theme='dark']` token block (~88
+  lines, every surface the glass composition uses). No dark design work.
+- `app-theme.test.ts` already exercises both themes in its controller block.
+- `terminal_appearance` and the `ui:apply-theme` contract always accepted both.
+
+The work is therefore: flip the availability list; rewrite the `shipped theme
+availability` tests and the Electron matrix's light-only coherence check, both of
+which currently *assert* the withdrawal (rewrite rather than delete, following
+the precedent set for matrix check 7 in `theme-withdrawal-validation.md`); and
+re-run the full gate.
+
+One substantive point in favour, beyond preference: `theme-withdrawal-validation.md`
+records that the light shell was withdrawn on 2026-07-28 because Agent TUIs that
+hardcode dark palettes produced **“unreadable greys”** on a light shell. The pane
+legibility floor added on this branch addresses exactly that failure mode and
+measures it at 4.58:1. The other half of the original objection — a hard repaint
+seam where the Agent's frame stops — is untouched by the floor and would need its
+own look.
+
+Unknown worth checking before committing to it: the dark tokens predate the glass
+redesign, so translucency, the floating capsule, and shadow tuning may need
+touch-ups under the dark palette. Cheapest way to find out is to flip the list
+locally and look.
 
 ## Files with substantive source changes
 
@@ -312,3 +365,21 @@ Preview.
 - `apps/desktop/tests/terminal-appearance.test.ts`
 - `apps/desktop/scripts/validate-wp45-electron.mjs`
 
+## Continuation branch — 2026-07-30
+
+Active work has moved to `feat/ephemeral-session-shell`. That branch preserves
+this handoff's glass-shell, theme, xterm geometry, viewport-gutter, and contrast
+work, but intentionally changes UI and lifecycle ownership under ADR-0012:
+
+- Workspace controls move into the left Session rail.
+- Theme／Session／Files remain at title-bar right.
+- Split H／V, Repaint, and Close move into the exact Session's context menu.
+- Start／Stop／Restart, Prompt, and the bottom command dock disappear.
+- Full application restart preserves Workspaces but deletes all prior Session,
+  Run, Layout, Prompt Draft, and Prompt History state, then starts one new
+  `Shell 1`.
+
+This document remains the inherited visual and terminal-compatibility record.
+For current behavior, validation, remaining gates, and another-computer resume
+instructions, use:
+`docs/implementation/ephemeral-session-shell-handoff.md`.

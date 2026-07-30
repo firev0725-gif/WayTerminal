@@ -33,16 +33,29 @@ describe('resolveTheme', () => {
   });
 });
 
-/** The selected glass-shell prototype ships a deterministic light shell. */
+/**
+ * Both shells ship. The glass shell is this branch's selected design and stays
+ * the default for a fresh profile, but which shell the user sees is a
+ * preference, not a product constraint.
+ */
 describe('shipped theme availability', () => {
-  test('ships the light shell only', () => {
-    expect(AVAILABLE_THEMES).toEqual(['light']);
+  test('ships both shells with the light glass shell first', () => {
+    expect(AVAILABLE_THEMES).toEqual(['light', 'dark']);
+    // First entry is the clamp fallback and Main's boot baseline, so the
+    // ordering is load-bearing, not cosmetic.
+    expect(AVAILABLE_THEMES[0]).toBe('light');
   });
 
-  test('clamps another theme onto the prototype shell', () => {
+  test('resolves either shipped theme without clamping', () => {
     expect(clampToAvailableTheme('light')).toBe('light');
-    expect(clampToAvailableTheme('dark')).toBe('light');
-    expect(clampToAvailableTheme('light', ['light', 'dark'])).toBe('light');
+    expect(clampToAvailableTheme('dark')).toBe('dark');
+  });
+
+  test('still clamps a theme a narrower build does not ship', () => {
+    // The mechanism has to keep working: a stored choice must resolve visibly
+    // rather than paint a shell no palette backs if a build ever narrows again.
+    expect(clampToAvailableTheme('dark', ['light'])).toBe('light');
+    expect(clampToAvailableTheme('light', ['dark'])).toBe('dark');
   });
 
   test('refuses to resolve a theme when nothing is available', () => {
@@ -52,65 +65,73 @@ describe('shipped theme availability', () => {
   });
 });
 
-describe('app theme controller with the light glass shell selected', () => {
+/**
+ * These cases run against the *shipped* availability list on purpose. Each one
+ * inverts an assertion the light-only prototype used to make, so narrowing the
+ * list again cannot pass as a refactor — it has to be a decision.
+ */
+describe('app theme controller with both shells shipped', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
-  test('boots light despite a stored dark choice and a dark OS preference', async () => {
+  test('honours a stored dark choice instead of clamping it away', async () => {
     const harness = createHarness({
       storedTheme: 'dark',
+      prefersDark: false,
+      responses: [{ ok: true }],
+      availableThemes: AVAILABLE_THEMES
+    });
+    await flushThemeQueue();
+
+    expect(harness.controller.theme.value).toBe('dark');
+    expect(harness.appliedTerminalThemes).toEqual(['dark']);
+    expect(harness.requestedThemes).toEqual(['dark']);
+    expect(harness.controller.failure.value).toBeNull();
+  });
+
+  test('follows a dark OS preference while no choice is stored', async () => {
+    const harness = createHarness({
+      storedTheme: null,
       prefersDark: true,
       responses: [{ ok: true }],
       availableThemes: AVAILABLE_THEMES
     });
     await flushThemeQueue();
 
-    expect(harness.controller.theme.value).toBe('light');
-    expect(harness.appliedTerminalThemes).toEqual(['light']);
-    expect(harness.requestedThemes).toEqual(['light']);
-    expect(harness.controller.failure.value).toBeNull();
+    expect(harness.controller.theme.value).toBe('dark');
+    expect(harness.requestedThemes).toEqual(['dark']);
   });
 
-  test('reports no toggle and stays light when one is attempted anyway', async () => {
+  test('exposes a reachable toggle that round-trips to the other shell', async () => {
     const harness = createHarness({
       storedTheme: 'light',
       prefersDark: false,
-      responses: [{ ok: true }],
+      responses: [{ ok: true }, { ok: true }, { ok: true }],
       availableThemes: AVAILABLE_THEMES
     });
     await flushThemeQueue();
 
-    expect(harness.controller.canToggleTheme).toBe(false);
+    expect(harness.controller.canToggleTheme).toBe(true);
 
     await harness.controller.toggleTheme();
+    expect(harness.controller.theme.value).toBe('dark');
+    expect(harness.storage.getItem(THEME_STORAGE_KEY)).toBe('dark');
 
+    await harness.controller.toggleTheme();
     expect(harness.controller.theme.value).toBe('light');
-    // A second applyTheme would have thrown: the harness has one response.
-    expect(harness.requestedThemes).toEqual(['light']);
+    expect(harness.storage.getItem(THEME_STORAGE_KEY)).toBe('light');
+    expect(harness.requestedThemes).toEqual(['light', 'dark', 'light']);
   });
 
-  test('ignores an OS switch to the dark preference', async () => {
-    const harness = createHarness({
-      storedTheme: null,
-      prefersDark: false,
-      responses: [{ ok: true }],
-      availableThemes: AVAILABLE_THEMES
-    });
-    await flushThemeQueue();
-
-    harness.media.dispatch(true);
-    await flushThemeQueue();
-
-    expect(harness.controller.theme.value).toBe('light');
-    expect(harness.requestedThemes).toEqual(['light']);
-  });
-
-  test('keeps the light baseline when initial synchronization fails', async () => {
+  test('rolls an unsynchronized boot theme back to Main light baseline', async () => {
+    // Main paints BOOT_THEME light before the Renderer reports anything, so an
+    // unsynchronized dark boot has to land on light rather than a shell Main
+    // never applied.
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const harness = createHarness({
-      storedTheme: 'light',
+      storedTheme: 'dark',
       prefersDark: true,
       responses: [
         {
@@ -126,7 +147,7 @@ describe('app theme controller with the light glass shell selected', () => {
     await flushThemeQueue();
 
     expect(harness.controller.theme.value).toBe('light');
-    expect(harness.appliedTerminalThemes).toEqual(['light']);
+    expect(harness.appliedTerminalThemes).toEqual(['dark', 'light']);
     expect(harness.controller.failure.value).not.toBeNull();
   });
 });

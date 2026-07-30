@@ -25,6 +25,7 @@ import {
   PtyManager,
   PtyManagerError,
   type PtyRun,
+  type StartPtyListeners,
   type StartPtyRequest
 } from '../src-main/pty/pty-manager';
 import { RunOwnershipRegistry } from '../src-main/runtime/run-ownership';
@@ -35,6 +36,7 @@ import {
 } from '../src-shared/interaction-contract';
 import {
   sessionChannels,
+  sessionCloseResultSchema,
   sessionCreateResultSchema,
   sessionStartResultSchema,
   sessionStopResultSchema,
@@ -445,6 +447,47 @@ describe('workspace and Session IPC handlers', () => {
         message: 'PTY did not exit'
       }
     });
+  });
+
+  test('Session close stops and verifies an active Run before deleting the Session', async () => {
+    const logs: StructuredLogEntry[] = [];
+    const pty = new CloseablePty();
+    const { persistence, sessionId, runtime, ipcMain } =
+      createWiredPersistence(pty, logs);
+    const sender = new FakeWebContents(23);
+    const started = await runtime.startSession({
+      sessionId,
+      cols: 80,
+      rows: 24,
+      sender
+    });
+
+    const result = sessionCloseResultSchema.parse(
+      await ipcMain.invoke(sessionChannels.close, sender, { sessionId })
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: { layout: null }
+    });
+    expect(pty.stopRequests).toEqual([
+      { runId: started.runId, reason: 'session-close' }
+    ]);
+    expect(() => persistence.getSession(sessionId)).toThrowError(
+      /Unknown session/
+    );
+    expect(persistence.getRun(started.runId)).toBeNull();
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        event: 'session.close.succeeded',
+        runId: started.runId,
+        context: expect.objectContaining({
+          sessionId,
+          stoppedActiveRun: true,
+          remainingLayout: 'empty'
+        })
+      })
+    );
   });
 
   test('split-create INVALID_CWD survives the Main and Preload result contract', async () => {
@@ -878,7 +921,7 @@ function createSeededPersistence(): PersistenceGateway {
 
 function createRuntimeHarness(
   persistence: PersistenceGateway,
-  pty: PtyManager | StopTimeoutPty,
+  pty: PtyManager | StopTimeoutPty | CloseablePty,
   ownership = new RunOwnershipRegistry(),
   logSink: StructuredLogSink = consoleStructuredLogSink
 ): {
@@ -914,7 +957,7 @@ function createRuntimeHarness(
 }
 
 function createWiredPersistence(
-  pty: PtyManager | StopTimeoutPty,
+  pty: PtyManager | StopTimeoutPty | CloseablePty,
   logs?: StructuredLogEntry[]
 ): {
   persistence: PersistenceGateway;
@@ -1040,5 +1083,47 @@ class StopTimeoutPty {
       'PROCESS_EXIT_TIMEOUT',
       'PTY did not exit'
     );
+  }
+}
+
+class CloseablePty {
+  readonly stopRequests: Array<{ runId: string; reason: string }> = [];
+  #run: PtyRun | undefined;
+  #onExit: StartPtyListeners['onExit'];
+
+  get activeRunCount(): number {
+    return this.#run === undefined ? 0 : 1;
+  }
+
+  listActiveRunIds(): string[] {
+    return this.#run === undefined ? [] : [this.#run.id];
+  }
+
+  hasActiveRun(runId: string): boolean {
+    return this.#run?.id === runId;
+  }
+
+  start(request: StartPtyRequest, listeners: StartPtyListeners): PtyRun {
+    this.#onExit = listeners.onExit;
+    this.#run = {
+      id: request.id ?? crypto.randomUUID(),
+      pid: 4_243,
+      unsubscribeData: () => undefined,
+      unsubscribeExit: () => undefined
+    };
+    return this.#run;
+  }
+
+  async stop(runId: string, reason: string): Promise<void> {
+    if (this.#run?.id !== runId) {
+      throw new Error(`Unknown fake PTY Run ${runId}`);
+    }
+    this.stopRequests.push({ runId, reason });
+    this.#run = undefined;
+    this.#onExit?.({ runId, exitCode: 0, signal: undefined });
+  }
+
+  async shutdownAll(): Promise<never> {
+    throw new Error('CloseablePty.shutdownAll is not used by this test');
   }
 }

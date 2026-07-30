@@ -560,9 +560,66 @@ export function registerWorkspaceSessionIpcHandlers({
         payload,
         sessionCloseRequestSchema,
         logSink,
-        (request) => {
-          const layout = persistence.closeSession(request.sessionId);
-          return { ok: true as const, value: { layout } };
+        async (request) => {
+          const startedAt = performance.now();
+          let workspaceId: string | null = null;
+          let runId: string | null = null;
+          try {
+            const session = persistence.getSession(request.sessionId);
+            workspaceId = session.workspaceId;
+            const active = persistence.findActiveRun(request.sessionId);
+            runId = active?.id ?? null;
+            logSink.write({
+              timestamp: new Date().toISOString(),
+              level: 'info',
+              component: 'workspace-session-ipc',
+              event: 'session.close.started',
+              runId: runId ?? undefined,
+              durationMs: undefined,
+              context: {
+                workspaceId,
+                sessionId: request.sessionId,
+                activeRunStatus: active?.status ?? null
+              },
+              error: undefined
+            });
+
+            const stoppedRunId =
+              await sessionRuntime.stopSessionForClose(request.sessionId);
+            runId = stoppedRunId ?? runId;
+            const layout = persistence.closeSession(request.sessionId);
+            logSink.write({
+              timestamp: new Date().toISOString(),
+              level: 'info',
+              component: 'workspace-session-ipc',
+              event: 'session.close.succeeded',
+              runId: runId ?? undefined,
+              durationMs: performance.now() - startedAt,
+              context: {
+                workspaceId,
+                sessionId: request.sessionId,
+                stoppedActiveRun: stoppedRunId !== null,
+                remainingLayout: layout === null ? 'empty' : 'present'
+              },
+              error: undefined
+            });
+            return { ok: true as const, value: { layout } };
+          } catch (cause) {
+            logSink.write({
+              timestamp: new Date().toISOString(),
+              level: 'error',
+              component: 'workspace-session-ipc',
+              event: 'session.close.failed',
+              runId: runId ?? undefined,
+              durationMs: performance.now() - startedAt,
+              context: {
+                workspaceId,
+                sessionId: request.sessionId
+              },
+              error: serializeError(cause)
+            });
+            throw cause;
+          }
         }
       )
   );
