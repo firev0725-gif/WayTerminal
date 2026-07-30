@@ -1976,6 +1976,9 @@ try {
         .trim(),
       xtermBackground: getComputedStyle(
         document.querySelector('.xterm-scrollable-element')
+      ).backgroundColor,
+      viewportBackground: getComputedStyle(
+        document.querySelector('.xterm-viewport')
       ).backgroundColor
     }))()
   `);
@@ -1998,6 +2001,11 @@ try {
     themeBefore.xtermBackground,
     'rgb(247, 248, 249)',
     'xterm background must stay flush with the pearl-white terminal surface'
+  );
+  assert.equal(
+    themeBefore.viewportBackground,
+    'rgb(247, 248, 249)',
+    'xterm viewport gutter must follow the pane palette, not xterm\'s stock #000'
   );
 
   // A choice stored by another build must clamp to this prototype shell.
@@ -2040,7 +2048,7 @@ try {
   );
   record(
     'selected light glass shell stays coherent end to end',
-    `boot theme ${shippedTheme} with no reachable toggle and flush surfaces (--paper ${themeBefore.paper}, xterm ${themeBefore.xtermBackground}); a stored dark choice clamped back across a Renderer reload; Main logged ui.theme.applied only for ${shippedTheme}`
+    `boot theme ${shippedTheme} with no reachable toggle and flush surfaces (--paper ${themeBefore.paper}, xterm ${themeBefore.xtermBackground}, viewport gutter ${themeBefore.viewportBackground}); a stored dark choice clamped back across a Renderer reload; Main logged ui.theme.applied only for ${shippedTheme}`
   );
   await stopSession(cdp, newSessionId);
   const firstRunId = live.run.id;

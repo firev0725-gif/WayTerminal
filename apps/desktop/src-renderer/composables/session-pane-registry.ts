@@ -241,11 +241,30 @@ export class SessionPaneRegistry {
   }
 
   #applyPalette(pane: SessionPane): void {
-    pane.terminal.options.theme = {
-      ...terminalThemes[
+    const palette =
+      terminalThemes[
         resolvePanePalette(this.#theme, pane.terminalAppearance)
-      ]
-    };
+      ];
+    pane.terminal.options.theme = { ...palette };
+    this.#syncViewportChrome(pane, palette.background);
+  }
+
+  /**
+   * xterm's bundled CSS hardcodes `.xterm-viewport { background: #000 }` and
+   * theme updates never reach it, while v6 themes only the
+   * `.xterm-scrollable-element` inside it. The viewport is a few pixels
+   * taller than the grid, so that slack paints a black strip below the
+   * terminal — visible on any pane whose palette is not near-black. Keep the
+   * scroll gutter on the pane's own palette background.
+   */
+  #syncViewportChrome(pane: SessionPane, background: string | undefined): void {
+    if (background === undefined) {
+      return;
+    }
+    const viewport = pane.terminal.element?.querySelector('.xterm-viewport');
+    if (viewport instanceof HTMLElement) {
+      viewport.style.backgroundColor = background;
+    }
   }
 
   /**
@@ -259,6 +278,8 @@ export class SessionPaneRegistry {
     if (!pane.opened) {
       pane.terminal.open(host);
       pane.opened = true;
+      // The viewport element exists only after open(); restyle its gutter.
+      this.#applyPalette(pane);
       return pane;
     }
 

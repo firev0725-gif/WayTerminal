@@ -70,6 +70,21 @@ variant or generated image was deleted.
   reserve; the visual inset is unchanged. The same latent inflation (13 px)
   existed on `main`, invisible only because the dark shell is flush with the
   dark pane.
+- Fixed the xterm scroll gutter painting black (2026-07-30): xterm's bundled
+  CSS hardcodes `.xterm-viewport { background: #000 }` and theme updates never
+  reach it (v6 themes only the `.xterm-scrollable-element` inside). The
+  viewport is a few pixels taller than the grid, so that slack showed as a
+  black strip below the terminal — it masqueraded as a horizontal scrollbar.
+  `SessionPaneRegistry.#applyPalette` now also syncs the viewport element to
+  the pane palette background, at open and on every hot palette switch, and
+  the Electron matrix theme-coherence check asserts the gutter matches.
+- Measured why Codex composer input is invisible on a light pane (2026-07-30):
+  typed composer glyphs are emitted with **no foreground SGR** — they inherit
+  the terminal default — while the composer band is the hardcoded
+  `48;2;41;41;41`. Light pane: dark default foreground on the dark band =
+  invisible. Dark pane: light default foreground on the band = legible. This
+  is Codex's hardcoding, not a WayTerminal defect; the dark pane pin remains
+  the supported mitigation.
 
 ## Known product constraint
 
@@ -98,13 +113,16 @@ white.
 
 ## Validation completed
 
-Re-verified 2026-07-30 after the pane-geometry fix: focused theme and
-terminal-appearance tests 21/21, `pnpm lint`, `pnpm typecheck`, `pnpm build`,
-and the source Electron matrix 21/21 including screenshot capture and the
-1120 px / 800 px responsive assertions. Report:
-`C:\Users\11918\AppData\Local\Temp\wayterminal-wp45-validation-20260730021011\report.json`.
-Screenshot after the fix:
-`C:\Users\11918\AppData\Local\Temp\glass-shell-after-geometry-fix.png`.
+Re-verified 2026-07-30 after the pane-geometry fix, and again after the
+viewport-gutter fix: focused theme and terminal-appearance tests 21/21,
+`pnpm lint`, `pnpm typecheck`, `pnpm build`, and the source Electron matrix
+21/21 including screenshot capture and the 1120 px / 800 px responsive
+assertions. Reports:
+`C:\Users\11918\AppData\Local\Temp\wayterminal-wp45-validation-20260730021011\report.json`,
+`C:\Users\11918\AppData\Local\Temp\wayterminal-wp45-validation-20260730024129\report.json`.
+Screenshots after the fixes:
+`C:\Users\11918\AppData\Local\Temp\glass-shell-after-geometry-fix.png`,
+`C:\Users\11918\AppData\Local\Temp\glass-shell-after-viewport-fix.png`.
 The earlier validation rounds below remain the baseline for the rest of the
 branch.
 
