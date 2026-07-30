@@ -28,6 +28,22 @@ _Avoid_: Project Snapshot、应用仓库树、递归索引、Renderer 文件系�
 用户双击 Workspace File View 中的文件或聚焦后按 Enter，Main 在重新验证 canonical target 位于精确 Workspace Root 且为文件后调用 Electron `shell.openPath()`。任何 OS 返回文本或异常都是可见的类型化失败；目录、Root 外路径和无关联应用不得静默回退。
 _Avoid_: 内置编辑器、单击即打开、任意绝对路径打开、Renderer `shell` 能力、错误时改用其他应用
 
+**Workspace Repository**:
+Workspace Root 自身或其直接子目录中被发现的 Git 工作树；一个 Workspace 可以同时拥有多个（用户已确认的实际布局是前端、后端与 App 在同一个 Root 下各自独立管理），因此 Root 本身通常不是仓库。它由 Root 相对路径标识；发现要求候选目录存在 `.git`（目录或文件形态皆可——worktree 与 submodule 的 `.git` 是文件），且以该目录为 cwd 执行 `git rev-parse --show-toplevel` 的 realpath 恰好等于该目录的 canonical 路径。第二步不可省略：`rev-parse` 会向上查找，单独使用会在 Root 位于某个外部仓库内部时返回 Root 之外的父仓库，那种情形必须报告为「仓库根在 Workspace 之外」而不是「没有找到仓库」。它不持久化，切换 Active Workspace 时与选中项一并清空。
+_Avoid_: Repository（见 **Workspace** 的 _Avoid_）、Workspace Root、Project、当前仓库、把 Root 当作唯一仓库、只用 `rev-parse` 判定
+
+**Change Entry**:
+某个 Workspace Repository 在一次读取中报告的单个变更文件，携带仓库相对路径、Staging Group 与 rename 的双路径。它只来自 `git status --porcelain=v2 -z` 的机器可读输出，不来自任何终端文本或 PTY 通道；它是工作树的瞬时投影，不持久化，也不表示 Run State 或 Agent Activity 发生了变化。
+_Avoid_: Change（该词在本项目泛指 Run 状态变化）、Diff、Workspace File View 条目、持久化变更列表、从 `git status` 人类可读输出解析
+
+**Staging Group**:
+Change Entry 在 Git index 中的归属：untracked、unstaged 或 staged。它是 index 的事实而非 WayTerminal 的推断。同一个文件被部分暂存时会同时拥有 unstaged 与 staged 记录，此时按 Git 的报告分别列出，不折叠成单一状态——第一切片不做 hunk 级暂存，因此不得用一个合成状态掩盖这种情况。
+_Avoid_: Changelist、单一文件状态枚举、把部分暂存折叠成一个状态、按修改时间推断
+
+**Commit Set**:
+用户在 CHANGES 中确认要提交的那一组 staged Change Entry。Renderer 提交时必须一并上报它向用户展示过的集合；Main 在写入提交前重新读取实际 staged 集合并要求两者一致，不一致就拒绝且不提交——同一个 Workspace 里正在运行的 Agent 或外部进程可能在用户确认的间隙改动 index，此时按新集合提交就等于提交了用户没看过的内容。它永不由 `-a` 隐式扩大，不支持 `--amend`，也不触发 push。
+_Avoid_: staged 集合的镜像、隐式全部暂存、amend、静默按最新 index 提交、由 AI 直接决定并执行的提交范围
+
 **Session**:
 Workspace 中由用户命名、仅在当前 Electron Main 生命周期内保持身份的工作槽位；SQLite 为 Renderer reload、Workspace 切换和 Main 权威关系提供支持，但完整应用重启会永久删除该身份及其 Run、Layout 和 Prompt 数据。
 _Avoid_: 跨重启会话、TerminalSession、PTY Session、终端进程

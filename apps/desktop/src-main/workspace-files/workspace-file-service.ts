@@ -1,11 +1,14 @@
-import {
-  readdir,
-  realpath,
-  stat
-} from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import path from 'node:path';
 
+import {
+  WorkspacePathError,
+  displayPath,
+  mapFileSystemRejection,
+  resolveContainedPath,
+  type WorkspacePathRejection
+} from '../workspace-paths';
 import type { WorkspaceDto } from '../../src-shared/persistence-contract';
 import type {
   WorkspaceFileEntry,
@@ -59,7 +62,7 @@ export class WorkspaceFileService {
     if (!targetStats.isDirectory()) {
       throw new WorkspaceFileServiceError(
         'PATH_NOT_DIRECTORY',
-        `Workspace path is not a directory: ${displayRelativePath(request.relativePath)}`
+        `Workspace path is not a directory: ${displayPath(request.relativePath)}`
       );
     }
 
@@ -71,7 +74,7 @@ export class WorkspaceFileService {
     } catch (cause) {
       throw mapFileSystemError(
         cause,
-        `Cannot read Workspace directory ${displayRelativePath(request.relativePath)}`
+        `Cannot read Workspace directory ${displayPath(request.relativePath)}`
       );
     }
 
@@ -179,81 +182,15 @@ async function resolveWorkspaceTarget(
   workspaceRoot: string,
   relativePath: string
 ): Promise<ResolvedWorkspaceTarget> {
-  const segments = parseRelativePath(relativePath);
-  let canonicalRoot: string;
   try {
-    canonicalRoot = await realpath(workspaceRoot);
+    const { absolutePath } = await resolveContainedPath(
+      workspaceRoot,
+      relativePath
+    );
+    return { absolutePath };
   } catch (cause) {
-    throw new WorkspaceFileServiceError(
-      'WORKSPACE_ROOT_UNAVAILABLE',
-      `Workspace Root is unavailable: ${workspaceRoot}`,
-      { cause }
-    );
+    throw toServiceError(cause);
   }
-
-  const lexicalTarget = path.resolve(canonicalRoot, ...segments);
-  assertContained(canonicalRoot, lexicalTarget, relativePath);
-
-  let canonicalTarget: string;
-  try {
-    canonicalTarget = await realpath(lexicalTarget);
-  } catch (cause) {
-    throw mapFileSystemError(
-      cause,
-      `Workspace path is unavailable: ${displayRelativePath(relativePath)}`
-    );
-  }
-  assertContained(canonicalRoot, canonicalTarget, relativePath);
-  return { absolutePath: canonicalTarget };
-}
-
-function parseRelativePath(relativePath: string): string[] {
-  if (relativePath.length === 0) {
-    return [];
-  }
-  if (
-    path.isAbsolute(relativePath) ||
-    path.win32.isAbsolute(relativePath) ||
-    path.posix.isAbsolute(relativePath)
-  ) {
-    throw new WorkspaceFileServiceError(
-      'PATH_OUTSIDE_WORKSPACE',
-      `Absolute paths are not allowed: ${relativePath}`
-    );
-  }
-  const segments = relativePath.split(/[\\/]/u);
-  if (
-    segments.some(
-      (segment) =>
-        segment.length === 0 || segment === '.' || segment === '..'
-    )
-  ) {
-    throw new WorkspaceFileServiceError(
-      'PATH_OUTSIDE_WORKSPACE',
-      `Workspace path must use canonical relative segments: ${relativePath}`
-    );
-  }
-  return segments;
-}
-
-function assertContained(
-  canonicalRoot: string,
-  target: string,
-  relativePath: string
-): void {
-  const relative = path.relative(canonicalRoot, target);
-  if (
-    relative === '' ||
-    (!relative.startsWith(`..${path.sep}`) &&
-      relative !== '..' &&
-      !path.isAbsolute(relative))
-  ) {
-    return;
-  }
-  throw new WorkspaceFileServiceError(
-    'PATH_OUTSIDE_WORKSPACE',
-    `Workspace path resolves outside its Root: ${displayRelativePath(relativePath)}`
-  );
 }
 
 async function statTarget(
@@ -265,8 +202,49 @@ async function statTarget(
   } catch (cause) {
     throw mapFileSystemError(
       cause,
-      `Cannot inspect Workspace path ${displayRelativePath(relativePath)}`
+      `Cannot inspect Workspace path ${displayPath(relativePath)}`
     );
+  }
+}
+
+/**
+ * The containment rules live in `workspace-paths` so this service and the Git
+ * workbench share one audited implementation; only the mapping onto this
+ * contract's error codes belongs here.
+ */
+function toServiceError(cause: unknown): WorkspaceFileServiceError {
+  if (cause instanceof WorkspacePathError) {
+    return new WorkspaceFileServiceError(
+      rejectionToCode(cause.rejection),
+      cause.message,
+      { cause }
+    );
+  }
+  return new WorkspaceFileServiceError(
+    'INTERNAL_ERROR',
+    `Unhandled Workspace path failure: ${
+      cause instanceof Error ? cause.message : String(cause)
+    }`,
+    { cause }
+  );
+}
+
+function rejectionToCode(
+  rejection: WorkspacePathRejection
+): WorkspaceFilesErrorCode {
+  switch (rejection) {
+    case 'invalid-path':
+      return 'INVALID_REQUEST';
+    case 'outside-container':
+      return 'PATH_OUTSIDE_WORKSPACE';
+    case 'container-unavailable':
+      return 'WORKSPACE_ROOT_UNAVAILABLE';
+    case 'not-found':
+      return 'PATH_NOT_FOUND';
+    case 'access-denied':
+      return 'ACCESS_DENIED';
+    case 'internal':
+      return 'INTERNAL_ERROR';
   }
 }
 
@@ -274,42 +252,11 @@ function mapFileSystemError(
   cause: unknown,
   message: string
 ): WorkspaceFileServiceError {
-  const code =
-    cause !== null &&
-    typeof cause === 'object' &&
-    'code' in cause &&
-    typeof cause.code === 'string'
-      ? cause.code
-      : null;
-  if (code === 'ENOENT') {
-    return new WorkspaceFileServiceError(
-      'PATH_NOT_FOUND',
-      `${message}: path not found`,
-      { cause }
-    );
-  }
-  if (code === 'EACCES' || code === 'EPERM') {
-    return new WorkspaceFileServiceError(
-      'ACCESS_DENIED',
-      `${message}: access denied`,
-      { cause }
-    );
-  }
-  return new WorkspaceFileServiceError(
-    'INTERNAL_ERROR',
-    `${message}: ${
-      cause instanceof Error ? cause.message : String(cause)
-    }`,
-    { cause }
-  );
+  return toServiceError(mapFileSystemRejection(cause, message));
 }
 
 function joinRelativePath(parent: string, name: string): string {
   return parent.length === 0 ? name : `${parent}/${name}`;
-}
-
-function displayRelativePath(relativePath: string): string {
-  return relativePath.length === 0 ? '.' : relativePath;
 }
 
 function unsupportedEntry(
