@@ -1,13 +1,13 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0–WP6 与 Preview 基线保持已验证；当前实验分支 `feat/ephemeral-session-shell` 在其上实现用户确认的 fullscreen glass UI 和 ADR-0012 ephemeral Session 生命周期。该分支已通过 400/400 测试、lint、typecheck、build 与 13/13 聚焦源码 Electron 门禁，尚未更新历史全矩阵或运行 packaged matrices；见 `docs/implementation/ephemeral-session-shell-handoff.md`。
+状态：WP0–WP6 与 Preview 基线保持已验证；`feat/git-workbench` 在 `feat/ephemeral-session-shell` 上完成用户批准的 Git 工作台第一切片，包括多 Workspace Repository 发现、FILES／CHANGES 右栏、整文件 stage／unstage、类型化全高 Diff 与 Commit Set 校验。源码与聚焦 Electron 门禁见 `docs/implementation/git-workbench-validation.md`；该可选切片仍不阻塞 V1，也不改写历史 Preview 证据。
 更新日期：2026-07-30
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
 
 ## 1. 当前仓库事实
 
-- 当前交接工作目录：`C:\Users\11918\Code\Private\WayTerminal`
+- 当前交接工作目录：`D:\Work\WayTerminal`
 - 远端目标：`git@github.com:firev0725-gif/WayTerminal.git`
 - 本地 `main` 已在 `e7afb9f` 包含 WP1–WP4.5、Preview Distribution 与主题系统；`origin/main` 仍在 `6f17dcd`，后续 push、PR 或安装包发布仍需当次明确授权
 - WP2 已在 `feat/wp2-shell-profiles` 完成并验证；设计见 `docs/design/2026-07-24-wp2-shell-profiles-design.md`；证据见 `docs/implementation/wp2-validation.md`
@@ -16,7 +16,7 @@
 - WP4.5 Multi-Workspace 已合入 `main` 并完成自动化与隔离真实 Electron 双 Workspace 验收；证据见 `docs/implementation/wp45-validation.md`，设计见 `docs/design/2026-07-25-wp45-multi-workspace-design.md`，决策见 ADR-0010
 - `feat/preview-packaging` 完成的 Windows x64 Preview Distribution 与 light/dark 主题系统已在 `a40606b` 合入本地 `main`：隔离数据 Profile、单实例、官方原生预构建校验、ASAR、`win-unpacked`、NSIS 安装器、事务化原生/Renderer 主题同步，以及可机器检索的清理和产物锁失败；证据见 `docs/implementation/preview-packaging-validation.md`，决策见 ADR-0011。它不关闭 WP11
 - `feat/wp5-interaction-state` 已从本地 `main` 创建并完成 WP5 实现与验证；设计见 `docs/design/2026-07-26-wp5-interaction-state-design.md`，证据见 `docs/implementation/wp5-validation.md`
-- `apps/desktop` 在当前实验分支包含 durable Workspace、Main-lifetime Session／Run、Session-owned PTY 生命周期与 fullscreen glass 三栏 UI；文件侧栏仍是无 filesystem provider 的本地脚手架
+- `apps/desktop` 在当前实验分支包含 durable Workspace、Main-lifetime Session／Run、Session-owned PTY 生命周期、fullscreen glass 三栏 UI、受 Main containment 保护的 live FILES，以及可选 Git 工作台第一切片
 - 当前没有 `.codegraph`
 - 已建立 pnpm workspace、锁文件、Electron/Vue/TypeScript 构建和测试入口
 - WP1 的证据以 `docs/implementation/wp1-validation.md` 为准；OTTY 证据见 `design-qa.md`；WP2 证据见 `docs/implementation/wp2-validation.md`
@@ -36,6 +36,7 @@
 8. 修改 WP5 交互状态层前阅读 `docs/design/2026-07-26-wp5-interaction-state-design.md` 和 `docs/implementation/wp5-validation.md`
 9. 开始 Agent Adapter 前阅读 `docs/research/agent-status-integration-survey.md`
 10. 在 `feat/ephemeral-session-shell` 或其后继分支修改启动、Session、布局或 Prompt 行为前阅读 ADR-0012 和 `docs/implementation/ephemeral-session-shell-handoff.md`
+11. 修改 Git 工作台前阅读 `docs/design/2026-07-30-git-workbench-design.md`、ADR-0015 和 `docs/implementation/git-workbench-validation.md`
 
 如果实现需要改变已经锁定的产品或架构方向，先停止编码，更新实施方案、`CONTEXT.md`、`AGENTS.md` 和相应 ADR，再继续。
 
@@ -56,7 +57,7 @@
 - Preview 原生模块只使用构建前验证过的依赖官方 `win32-x64` 预构建，必须在 ASAR 外；不得复制本机 native build 输出
 - 错误必须显式失败并可观察；不得用隐藏 fallback 掩盖失败
 - 大规模或实验性工作必须在功能分支进行
-- IDEA 风格 Git 工作台是可选后续，不阻塞 V1 门禁，也不得把产品扩展成通用 IDE
+- Git 工作台第一切片虽已在 `feat/git-workbench` 实现，仍是 V1 可选能力，不阻塞 V1 门禁，也不得加入 AI、push／PR、hunk staging、冲突编辑、历史／rebase 或把产品扩展成通用 IDE
 
 ## 4. 依赖关系
 
@@ -468,14 +469,26 @@ WP11 在 Preview Distribution 基础上完成正式发布加固，而不是重�
 
 它不是 V1 硬门禁，不得延迟 Multi-Workspace、Agent Adapter 或 Windows 发布。
 
-可批准的第一切片：
+状态（2026-07-30）：用户批准的第一切片已在 `feat/git-workbench` 实现。架构见
+ADR-0015，完整设计见 `docs/design/2026-07-30-git-workbench-design.md`，可复现证据见
+`docs/implementation/git-workbench-validation.md`。
 
+已实现的第一切片：
+
+- 在 Workspace Root 自身和直接子目录中发现多个 Workspace Repository，并由 picker
+  显式选择操作目标
 - 按未跟踪、未暂存和已暂存分组显示变更文件
-- 点击文件显示并排或行内 Diff
+- 右栏以 FILES／CHANGES 分段切换；FILES 单击只跟随已发现的包含仓库
+- 点击 Change Entry 显示全高行内统一 Diff；untracked 文件经新鲜 status 再确认后
+  显示为整文件新增，空文件与其他无文本行变化显示 metadata-only 诊断
 - 多选整文件进行 stage / unstage
-- 明确展示最终提交集合并提交
-- Git 命令使用参数数组与路径隔离，不拼接 Shell 字符串
+- 明确展示 Commit Set，并由 Main 在提交前重新读取 staged 集合、拒绝漂移
+- 六个 `git:*` channel 通过窄 Preload API；Git 命令只经 `execFile` 参数数组 runner
+- 现存文件执行 canonical containment，pathspec 固定 literal；rename mutation 同时
+  处理 current／original path，损坏仓库探测不得伪装成“无仓库”
 - Git 失败、仓库缺失、二进制或超大 Diff 明确显示诊断
+- Git 状态不持久化、不轮询；只在 CHANGES 打开、显式刷新和 mutation 后更新，并以
+  generation 丢弃 prior-Workspace 迟到响应
 
 首版不做：
 
@@ -484,6 +497,7 @@ WP11 在 Preview Distribution 基础上完成正式发布加固，而不是重�
 - Merge Conflict 编辑器
 - 历史图、rebase、cherry-pick 或 IDEA 功能对齐
 - 自动修改用户 Git 配置
+- push、PR／`gh` 集成或任何 AI 能力
 
 ## 17. 每个 Work Package 的完成定义
 

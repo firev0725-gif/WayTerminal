@@ -1,12 +1,12 @@
 import { z } from 'zod';
 
 export const gitWorkbenchChannels = {
-  repositories: 'gitWorkbench:repositories',
-  status: 'gitWorkbench:status',
-  diff: 'gitWorkbench:diff',
-  stage: 'gitWorkbench:stage',
-  unstage: 'gitWorkbench:unstage',
-  commit: 'gitWorkbench:commit'
+  repositories: 'git:repositories',
+  status: 'git:status',
+  diff: 'git:diff',
+  stage: 'git:stage',
+  unstage: 'git:unstage',
+  commit: 'git:commit'
 } as const;
 
 const MAX_PATH_LENGTH = 4_096;
@@ -222,9 +222,10 @@ export const gitDiffHunkSchema = z
 export type GitDiffHunk = z.infer<typeof gitDiffHunkSchema>;
 
 /**
- * Binary and oversized diffs are their own variants, never a text diff with
- * empty hunks — a caller cannot accidentally render them as "no changes".
- * An empty `hunks` array means exactly one thing: no diff in this direction.
+ * Binary, metadata-only and oversized diffs are their own variants, never a
+ * text diff with empty hunks — a caller cannot accidentally render them as
+ * "no changes". An empty `hunks` array means exactly one thing: no diff in
+ * this direction.
  */
 export const gitFileDiffSchema = z.discriminatedUnion('kind', [
   z
@@ -234,6 +235,12 @@ export const gitFileDiffSchema = z.discriminatedUnion('kind', [
     })
     .strict(),
   z.object({ kind: z.literal('binary') }).strict(),
+  z
+    .object({
+      kind: z.literal('metadata-only'),
+      reason: z.enum(['new-empty-file', 'metadata-change'])
+    })
+    .strict(),
   z
     .object({
       kind: z.literal('too-large'),

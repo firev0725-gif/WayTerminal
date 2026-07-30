@@ -4,6 +4,7 @@ import {
   mkdtemp,
   realpath,
   rm,
+  symlink,
   writeFile
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -177,7 +178,9 @@ describe('GitWorkbenchService repository discovery', () => {
     const root = await createRoot();
     await initRepository(path.join(root, 'node_modules', 'dep'));
     await initRepository(path.join(root, '.cache', 'thing'));
+    await initRepository(path.join(root, 'build'));
     await initRepository(path.join(root, 'real'));
+    await initRepository(path.join(root, 'target'));
 
     const result = await createService(root).listRepositories({
       workspaceId: WORKSPACE_ID
@@ -185,7 +188,21 @@ describe('GitWorkbenchService repository discovery', () => {
 
     expect(
       result.repositories.map((repository) => repository.repoPath)
-    ).toEqual(['real']);
+    ).toEqual(['build', 'real', 'target']);
+  });
+
+  test('surfaces a broken repository candidate as a Git failure', async () => {
+    if (!gitAvailable) return;
+    const root = await createRoot();
+    await mkdir(path.join(root, 'broken', '.git'), {
+      recursive: true
+    });
+
+    await expect(
+      createService(root).listRepositories({
+        workspaceId: WORKSPACE_ID
+      })
+    ).rejects.toMatchObject({ code: 'GIT_COMMAND_FAILED' });
   });
 });
 
@@ -305,6 +322,19 @@ describe('GitWorkbenchService status', () => {
       })
     ).rejects.toMatchObject({ code: 'PATH_OUTSIDE_WORKSPACE' });
   });
+
+  test('refuses a repository deeper than the discovery boundary', async () => {
+    if (!gitAvailable) return;
+    const root = await createRoot();
+    await initRepository(path.join(root, 'group', 'nested'));
+
+    await expect(
+      createService(root).readStatus({
+        workspaceId: WORKSPACE_ID,
+        repoPath: 'group/nested'
+      })
+    ).rejects.toMatchObject({ code: 'UNKNOWN_REPOSITORY' });
+  });
 });
 
 describe('GitWorkbenchService diff', () => {
@@ -332,6 +362,70 @@ describe('GitWorkbenchService diff', () => {
     const kinds = result.diff.hunks[0]?.lines.map((line) => line.kind);
     expect(kinds).toContain('removed');
     expect(kinds).toContain('added');
+  });
+
+  test('renders an untracked text file as a whole-file addition', async () => {
+    if (!gitAvailable) return;
+    const root = await createRoot();
+    const repo = path.join(root, 'repo');
+    await initRepository(repo);
+    await writeFile(
+      path.join(repo, 'fresh.txt'),
+      'first\nsecond\n',
+      'utf8'
+    );
+
+    const result = await createService(root).readDiff({
+      workspaceId: WORKSPACE_ID,
+      repoPath: 'repo',
+      path: 'fresh.txt',
+      staged: false
+    });
+
+    expect(result.diff.kind).toBe('text');
+    if (result.diff.kind !== 'text') return;
+    expect(result.diff.hunks).toHaveLength(1);
+    expect(
+      result.diff.hunks[0]?.lines.map((line) => ({
+        kind: line.kind,
+        oldLineNumber: line.oldLineNumber,
+        newLineNumber: line.newLineNumber,
+        text: line.text
+      }))
+    ).toEqual([
+      {
+        kind: 'added',
+        oldLineNumber: null,
+        newLineNumber: 1,
+        text: 'first'
+      },
+      {
+        kind: 'added',
+        oldLineNumber: null,
+        newLineNumber: 2,
+        text: 'second'
+      }
+    ]);
+  });
+
+  test('reports an empty untracked file as a new-file metadata change', async () => {
+    if (!gitAvailable) return;
+    const root = await createRoot();
+    const repo = path.join(root, 'repo');
+    await initRepository(repo);
+    await writeFile(path.join(repo, 'empty.txt'), '', 'utf8');
+
+    const result = await createService(root).readDiff({
+      workspaceId: WORKSPACE_ID,
+      repoPath: 'repo',
+      path: 'empty.txt',
+      staged: false
+    });
+
+    expect(result.diff).toEqual({
+      kind: 'metadata-only',
+      reason: 'new-empty-file'
+    });
   });
 
   test('reports a binary file as its own variant', async () => {
@@ -384,6 +478,37 @@ describe('GitWorkbenchService diff', () => {
         repoPath: 'repo',
         path: '../outside.txt',
         staged: false
+      })
+    ).rejects.toMatchObject({ code: 'PATH_OUTSIDE_REPOSITORY' });
+  });
+
+  test('refuses an existing path reached through an escaping junction', async () => {
+    if (!gitAvailable) return;
+    const root = await createRoot();
+    const repo = path.join(root, 'repo');
+    const outside = await createRoot();
+    await initRepository(repo);
+    await writeFile(path.join(outside, 'secret.txt'), 'outside\n');
+    await symlink(
+      outside,
+      path.join(repo, 'escaped'),
+      process.platform === 'win32' ? 'junction' : 'dir'
+    );
+
+    const service = createService(root);
+    await expect(
+      service.readDiff({
+        workspaceId: WORKSPACE_ID,
+        repoPath: 'repo',
+        path: 'escaped/secret.txt',
+        staged: false
+      })
+    ).rejects.toMatchObject({ code: 'PATH_OUTSIDE_REPOSITORY' });
+    await expect(
+      service.stage({
+        workspaceId: WORKSPACE_ID,
+        repoPath: 'repo',
+        paths: ['escaped/secret.txt']
       })
     ).rejects.toMatchObject({ code: 'PATH_OUTSIDE_REPOSITORY' });
   });

@@ -4,9 +4,11 @@
 >
 > 执行模型从 [`docs/implementation/execution-roadmap.md`](docs/implementation/execution-roadmap.md) 开始；本文保存完整设计依据。
 
-实施状态（2026-07-29）：WP0–WP6、Windows x64 Preview Distribution、主题/终端可用性加固均已实现并验证；基线证据见 [`wp45-validation.md`](docs/implementation/wp45-validation.md)、[`preview-packaging-validation.md`](docs/implementation/preview-packaging-validation.md)、[`wp5-validation.md`](docs/implementation/wp5-validation.md)、[`terminal-tui-scroll-validation.md`](docs/implementation/terminal-tui-scroll-validation.md) 与 [`wp6-validation.md`](docs/implementation/wp6-validation.md)。WP6 按 issues #2–#8 逐票交付并经自动审核：PR #9、#10、#11、#13、#15、#17 建立共享契约、Registry、事件流水线、三轴状态模型、Run 生命周期接缝和 Workspace-scoped IPC/Renderer store；follow-up #14 / PR #19 固化 degradation reason 的唯一 health 映射，#16 / PR #20 使 Bridge teardown 具备唯一、有界且可等待的终态，#18 / PR #21（`65ca59c`）阻止跨 Workspace 状态推送。WP6-07 最终门禁为 56/56 聚焦契约、392/392 全量测试、lint、typecheck、production build 与 19/19 源码 Electron 矩阵；无生产 Adapter、UI chrome、持久化或打包配置变化，因此 packaged matrices 按范围不执行。用户于 2026-07-29 决定先暂停 WP7–WP10 的 Agent 专属适配并测试 `0.1.0-preview.2`；该 Preview 已通过源码门禁、`win-unpacked` 19/19、临时安装版 19/19 与卸载，证据见 [`preview-0.1.0-preview.2-validation.md`](docs/implementation/preview-0.1.0-preview.2-validation.md)。这只是排期暂停，不改变 Grok → Codex → OpenCode → Pi 的顺序或验收边界；IDEA 风格 Git 工作台仍是可选后续，不阻塞 V1。
+实施状态（2026-07-29）：WP0–WP6、Windows x64 Preview Distribution、主题/终端可用性加固均已实现并验证；基线证据见 [`wp45-validation.md`](docs/implementation/wp45-validation.md)、[`preview-packaging-validation.md`](docs/implementation/preview-packaging-validation.md)、[`wp5-validation.md`](docs/implementation/wp5-validation.md)、[`terminal-tui-scroll-validation.md`](docs/implementation/terminal-tui-scroll-validation.md) 与 [`wp6-validation.md`](docs/implementation/wp6-validation.md)。WP6 按 issues #2–#8 逐票交付并经自动审核：PR #9、#10、#11、#13、#15、#17 建立共享契约、Registry、事件流水线、三轴状态模型、Run 生命周期接缝和 Workspace-scoped IPC/Renderer store；follow-up #14 / PR #19 固化 degradation reason 的唯一 health 映射，#16 / PR #20 使 Bridge teardown 具备唯一、有界且可等待的终态，#18 / PR #21（`65ca59c`）阻止跨 Workspace 状态推送。WP6-07 最终门禁为 56/56 聚焦契约、392/392 全量测试、lint、typecheck、production build 与 19/19 源码 Electron 矩阵；无生产 Adapter、UI chrome、持久化或打包配置变化，因此 packaged matrices 按范围不执行。用户于 2026-07-29 决定先暂停 WP7–WP10 的 Agent 专属适配并测试 `0.1.0-preview.2`；该 Preview 已通过源码门禁、`win-unpacked` 19/19、临时安装版 19/19 与卸载，证据见 [`preview-0.1.0-preview.2-validation.md`](docs/implementation/preview-0.1.0-preview.2-validation.md)。这只是排期暂停，不改变 Grok → Codex → OpenCode → Pi 的顺序或验收边界；Git 工作台仍不属于 V1 门禁。
 
 实验状态（2026-07-30）：分支 `feat/ephemeral-session-shell` 继承珍珠白毛玻璃全面屏原型，恢复 light／dark 应用主题，并实现用户确认的终端优先布局和 ephemeral Session 生命周期。Workspace 跨完整重启保留；Session、Run、Layout 和 Prompt 数据在 Main 启动事务中永久删除，随后挂载并自动启动唯一 `Shell 1`。终端标题行、AGENTS 路线图、Start／Stop／Restart、Prompt 和底部 Dock 不再出现在 UI；Split、Repaint 和 Close 位于精确 Session 的右键菜单；FILES 通过受 Workspace Root 约束的窄 IPC 懒加载真实目录，双击只用系统默认应用打开已验证的 Root 内文件。暗色 follow-up 将 active Session、`New session`、Files search、rail highlight 与 dialog 的共享毛玻璃填充收口为当前主题的语义 surface，实机校验其 achromatic fill 合成后只比 rail 高 4–16 RGB levels，不再出现浅色原型白块。决策见 [ADR-0012](docs/adr/0012-ephemeral-sessions-and-automatic-shell-on-launch.md) 与 [ADR-0013](docs/adr/0013-scope-workspace-files-and-default-application-open.md)，交接与验证见 [`ephemeral-session-shell-handoff.md`](docs/implementation/ephemeral-session-shell-handoff.md)。既有 WP 与 Preview 文档仍是 `main` 的历史证据。
+
+Git 工作台状态（2026-07-30）：用户批准的第一切片已在 `feat/git-workbench` 实现。一个 Workspace 可发现并显式选择 Root 自身或直接子目录中的多个 Workspace Repository；右栏以 FILES／CHANGES 分段切换，支持按 Staging Group 展示 Change Entry、整文件 stage／unstage、全高行内统一 Diff，以及由 Main 重新读取并验证 Commit Set 后提交。Git 只经 `execFile` 参数数组 runner 执行，不走 PTY，不持久化或轮询状态；切换 Active Workspace 清空状态并以 generation 丢弃迟到响应。该切片不含 AI、push／PR、hunk staging、冲突编辑、历史或 rebase。决策见 [ADR-0015](docs/adr/0015-discover-workspace-repositories-and-verify-the-commit-set.md)，设计与证据见 [`2026-07-30-git-workbench-design.md`](docs/design/2026-07-30-git-workbench-design.md) 和 [`git-workbench-validation.md`](docs/implementation/git-workbench-validation.md)。
 
 ---
 
@@ -1791,7 +1793,7 @@ MVP 稳定后，可以考虑：
 ```text
 WSL tmux 保活
 Codex / OpenCode / Pi 原生 Resume（核验后逐项决定）
-可选 Git 工作台
+Git 工作台后续切片（第一切片已实现）
 Session 搜索
 Prompt 收藏
 Prompt Queue
@@ -1804,7 +1806,16 @@ Session 运行耗时
 导出诊断日志
 ```
 
-可选 Git 工作台不属于 V1 门禁。若后续批准，第一切片只做变更文件分组、整文件多选、staged/unstaged、点击查看 Diff 和提交明确选择；不做 hunk staging、Changelist、冲突编辑、历史图或 IDEA 功能对齐。Git 命令必须使用参数数组和明确 pathspec，不拼接 Shell 字符串，也不修改用户 Git 配置。
+Git 工作台不属于 V1 门禁。2026-07-30 批准并实现的第一切片只做：Root 下多
+Workspace Repository 发现与显式选择、FILES／CHANGES 分段、Change Entry 分组、整
+文件多选 stage／unstage、全高行内 Diff（含把重新确认过的 untracked 文件显示为
+整文件新增，并显式呈现空文件／metadata-only 变化），以及 Main 重新验证 Commit Set
+后提交。现存文件逐请求执行 canonical containment，Git pathspec 固定 literal，rename
+mutation 同时处理 current／original path，仓库探测失败不会降级成“无仓库”。Git
+命令只使用 `execFile` 参数数组和明确 pathspec，不拼接 Shell 字符串、不走 PTY、不修改
+用户 Git 配置；状态不持久化、不轮询。第一切片明确不做 hunk staging、Changelist、
+冲突编辑、历史图、rebase、push／PR／`gh`、AI 或 IDEA 功能对齐。后续任何一项都需要
+新的范围批准；发送 Workspace 内容到外部 AI 服务还需要独立信任边界 ADR。
 
 仍然不建议扩展成：
 

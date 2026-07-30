@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 import { createAgentStatusApi } from './agent-status-api';
+import { createGitWorkbenchApi } from './git-workbench-api';
 import { createInteractionApi } from './interaction-api';
 import { createPromptApi } from './prompt-api';
 import {
@@ -42,6 +43,9 @@ contextBridge.exposeInMainWorld(
     layout: Object.freeze(createLayoutApi(ipcRendererBoundary)),
     files: Object.freeze(
       createWorkspaceFilesApi(ipcRendererBoundary)
+    ),
+    git: Object.freeze(
+      createGitWorkbenchApi(ipcRendererBoundary)
     ),
     ui: Object.freeze(createUiApi(ipcRendererBoundary))
   })

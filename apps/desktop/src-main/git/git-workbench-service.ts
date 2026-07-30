@@ -10,6 +10,7 @@ import {
 } from './git-porcelain';
 import {
   discoverWorkspaceRepositories,
+  resolveDiscoveredWorkspaceRepository,
   samePath
 } from './git-repository-discovery';
 import type { DirectoryEntry } from './git-repository-discovery';
@@ -100,6 +101,11 @@ interface ResolvedRepository {
   absolutePath: string;
 }
 
+interface ServiceCommandOptions {
+  timeoutMs?: number;
+  acceptNoIndexDifferences?: true;
+}
+
 export class GitWorkbenchService {
   readonly #workspaceReader: WorkspaceReader;
   readonly #runner: GitCommandRunner;
@@ -169,13 +175,14 @@ export class GitWorkbenchService {
       request.workspaceId,
       request.repoPath
     );
-    this.#assertPathspec(repository, request.path);
+    await this.#assertPathspec(repository, request.path);
     const scope = request.staged ? ['--cached'] : [];
 
     // Measured first: numstat is locale-independent (unlike the diff's
     // "Binary files ... differ" line) and lets an oversized diff be refused
     // before its text is ever read.
-    const numstat = parseNumstat(
+    let untracked = false;
+    let numstat = parseNumstat(
       await this.#stdout(repository, [
         'diff',
         ...scope,
@@ -185,11 +192,37 @@ export class GitWorkbenchService {
         request.path
       ])
     );
+    if (numstat === null && !request.staged) {
+      const status = await this.#readPorcelainStatus(repository);
+      untracked = status.entries.some(
+        (entry) =>
+          entry.group === 'untracked' &&
+          entry.path === request.path
+      );
+      if (untracked) {
+        numstat = parseNumstat(
+          await this.#stdout(
+            repository,
+            [
+              'diff',
+              '--no-index',
+              '--numstat',
+              '-z',
+              '--',
+              '/dev/null',
+              request.path
+            ],
+            { acceptNoIndexDifferences: true }
+          )
+        );
+      }
+    }
 
     const diff = await this.#buildDiff(
       repository,
       request.path,
       scope,
+      untracked,
       numstat
     );
     return {
@@ -207,7 +240,7 @@ export class GitWorkbenchService {
       request.repoPath
     );
     for (const pathspec of request.paths) {
-      this.#assertPathspec(repository, pathspec);
+      await this.#assertPathspec(repository, pathspec);
     }
     await this.#stdout(repository, [
       'add',
@@ -223,7 +256,7 @@ export class GitWorkbenchService {
       request.repoPath
     );
     for (const pathspec of request.paths) {
-      this.#assertPathspec(repository, pathspec);
+      await this.#assertPathspec(repository, pathspec);
     }
     // `git reset` with a pathspec only rewrites index entries and never touches
     // the working tree, so no user edit can be lost here. It is also the only
@@ -273,7 +306,7 @@ export class GitWorkbenchService {
     await this.#stdout(
       repository,
       ['commit', '--message', request.message],
-      COMMIT_TIMEOUT_MS
+      { timeoutMs: COMMIT_TIMEOUT_MS }
     );
     const commitId = (
       await this.#stdout(repository, ['rev-parse', 'HEAD'])
@@ -291,6 +324,7 @@ export class GitWorkbenchService {
     repository: ResolvedRepository,
     pathspec: string,
     scope: readonly string[],
+    untracked: boolean,
     numstat: ReturnType<typeof parseNumstat>
   ): Promise<GitFileDiff> {
     if (numstat === null) {
@@ -303,17 +337,38 @@ export class GitWorkbenchService {
     if (changedLines > MAX_DIFF_CHANGED_LINES) {
       return { kind: 'too-large', changedLines };
     }
-    const stdout = await this.#stdout(repository, [
-      'diff',
-      ...scope,
-      `--unified=${DIFF_CONTEXT_LINES}`,
-      '--no-color',
-      '--',
-      pathspec
-    ]);
+    const stdout = untracked
+      ? await this.#stdout(
+          repository,
+          [
+            'diff',
+            '--no-index',
+            `--unified=${DIFF_CONTEXT_LINES}`,
+            '--no-color',
+            '--',
+            '/dev/null',
+            pathspec
+          ],
+          { acceptNoIndexDifferences: true }
+        )
+      : await this.#stdout(repository, [
+          'diff',
+          ...scope,
+          `--unified=${DIFF_CONTEXT_LINES}`,
+          '--no-color',
+          '--',
+          pathspec
+        ]);
+    const hunks = this.#parse(() => parseUnifiedDiff(stdout));
+    if (hunks.length === 0) {
+      return {
+        kind: 'metadata-only',
+        reason: untracked ? 'new-empty-file' : 'metadata-change'
+      };
+    }
     return {
       kind: 'text',
-      hunks: this.#parse(() => parseUnifiedDiff(stdout))
+      hunks
     };
   }
 
@@ -355,12 +410,17 @@ export class GitWorkbenchService {
       throw toServiceError(cause);
     }
 
-    const { stdout } = await this.#run(
-      { canonicalRoot: resolved.canonicalContainer, absolutePath: resolved.absolutePath },
-      ['rev-parse', '--show-toplevel']
-    );
-    const toplevel = stdout.trim();
-    if (!samePath(toplevel, resolved.absolutePath)) {
+    const discovered = await resolveDiscoveredWorkspaceRepository({
+      canonicalRoot: resolved.canonicalContainer,
+      workspaceName: workspace.name,
+      repoPath,
+      runner: this.#runner,
+      readDirectory: this.#readDirectory
+    });
+    if (
+      discovered === null ||
+      !samePath(discovered.absolutePath, resolved.absolutePath)
+    ) {
       throw new GitWorkbenchServiceError(
         'UNKNOWN_REPOSITORY',
         `Not a repository working-tree root: ${repoPath.length === 0 ? '.' : repoPath}`
@@ -373,17 +433,17 @@ export class GitWorkbenchService {
   }
 
   /**
-   * Validates a pathspec lexically only. A staged deletion has to remain
-   * addressable, so the file need not exist; `..` and absolute paths are already
-   * refused, and git resolves the pathspec against the repository itself rather
-   * than by following links.
+   * Existing targets must remain inside the canonical repository after links
+   * are resolved. A deletion has no target left to canonicalise, so its exact
+   * literal pathspec remains valid after lexical containment succeeds.
    */
-  #assertPathspec(
+  async #assertPathspec(
     repository: ResolvedRepository,
     pathspec: string
-  ): void {
+  ): Promise<void> {
     try {
       resolveLexicalPath(repository.absolutePath, pathspec);
+      await resolveContainedPath(repository.absolutePath, pathspec);
     } catch (cause) {
       if (
         cause instanceof WorkspacePathError &&
@@ -394,6 +454,12 @@ export class GitWorkbenchService {
           `Path resolves outside its Workspace Repository: ${pathspec}`,
           { cause }
         );
+      }
+      if (
+        cause instanceof WorkspacePathError &&
+        cause.rejection === 'not-found'
+      ) {
+        return;
       }
       throw toServiceError(cause);
     }
@@ -414,22 +480,30 @@ export class GitWorkbenchService {
   async #stdout(
     repository: ResolvedRepository,
     args: readonly string[],
-    timeoutMs?: number
+    options?: ServiceCommandOptions
   ): Promise<string> {
-    const { stdout } = await this.#run(repository, args, timeoutMs);
+    const { stdout } = await this.#run(repository, args, options);
     return stdout;
   }
 
   async #run(
     repository: ResolvedRepository,
     args: readonly string[],
-    timeoutMs?: number
+    options?: ServiceCommandOptions
   ): Promise<{ stdout: string; stderr: string }> {
     try {
       return await this.#runner.run({
         cwd: repository.absolutePath,
         args,
-        ...(timeoutMs === undefined ? {} : { timeoutMs })
+        ...(options?.timeoutMs === undefined
+          ? {}
+          : { timeoutMs: options.timeoutMs }),
+        ...(options?.acceptNoIndexDifferences === undefined
+          ? {}
+          : {
+              acceptNoIndexDifferences:
+                options.acceptNoIndexDifferences
+            })
       });
     } catch (cause) {
       throw toServiceError(cause);

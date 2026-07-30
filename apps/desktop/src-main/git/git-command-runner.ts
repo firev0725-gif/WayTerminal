@@ -1,5 +1,9 @@
 import { execFile } from 'node:child_process';
 
+import {
+  consoleStructuredLogSink,
+  type StructuredLogSink
+} from '../observability/structured-logger';
 import type { GitWorkbenchErrorCode } from '../../src-shared/git-workbench-contract';
 
 /**
@@ -23,7 +27,11 @@ const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1_024 * 1_024;
 const FIXED_GIT_ARGS: readonly string[] = [
   '-c',
   'core.quotepath=false',
-  '--no-optional-locks'
+  '--no-optional-locks',
+  // `--` stops option parsing but does not disable Git's `:(glob)` pathspec
+  // magic. Renderer paths are exact file identities, so enforce literal
+  // interpretation once at the process boundary.
+  '--literal-pathspecs'
 ];
 
 export interface GitCommandRequest {
@@ -32,6 +40,12 @@ export interface GitCommandRequest {
   args: readonly string[];
   timeoutMs?: number;
   maxOutputBytes?: number;
+  /**
+   * Allows Git's documented `diff --no-index` "differences found" exit 1.
+   * The runner also verifies the complete argument shape, so another command
+   * cannot opt itself into non-zero success by setting this flag.
+   */
+  acceptNoIndexDifferences?: true;
 }
 
 export interface GitCommandResult {
@@ -81,6 +95,7 @@ export type GitExecFile = (
 interface GitCommandRunnerOptions {
   gitPath?: string;
   execFileImpl?: GitExecFile;
+  logSink?: StructuredLogSink;
 }
 
 /**
@@ -91,18 +106,21 @@ interface GitCommandRunnerOptions {
  * Git query is not a Run, so it must not enter Run ownership, the live-Run
  * count, or the shutdown gate, and no state may be inferred from terminal text.
  *
- * Any non-zero exit is a typed failure. Nothing here treats an exit code as
- * data — the one command that would tempt us to (`git commit` returning 1 for
- * an empty commit) is gated by an explicit Commit Set check before it runs.
+ * Any non-zero exit is a typed failure unless the caller requests the
+ * no-index policy and the complete argument shape matches one of the two
+ * approved invocations. `git diff --no-index` reports "differences found" as
+ * 1, while commands such as `git commit` still fail on every non-zero code.
  */
 export function createGitCommandRunner(
   options: GitCommandRunnerOptions = {}
 ): GitCommandRunner {
   const gitPath = options.gitPath ?? 'git';
   const exec = options.execFileImpl ?? nodeExecFile;
+  const logSink = options.logSink ?? consoleStructuredLogSink;
 
   return {
     async run(request) {
+      const startedAt = performance.now();
       const timeout = request.timeoutMs ?? DEFAULT_TIMEOUT_MS;
       const maxBuffer =
         request.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
@@ -120,12 +138,84 @@ export function createGitCommandRunner(
       );
 
       const stderr = result.stderr.toString('utf8');
-      if (result.error !== null) {
-        throw mapExecFailure(result.error, stderr, timeout, maxBuffer);
+      const acceptedDataExitCode =
+        result.error !== null &&
+        result.error.code === 1 &&
+        result.error.killed !== true &&
+        typeof result.error.signal !== 'string' &&
+        request.acceptNoIndexDifferences === true &&
+        isApprovedNoIndexDiff(request.args);
+      if (result.error !== null && !acceptedDataExitCode) {
+        const error = mapExecFailure(
+          result.error,
+          stderr,
+          timeout,
+          maxBuffer
+        );
+        logSink.write({
+          timestamp: new Date().toISOString(),
+          level: 'error',
+          component: 'git-workbench',
+          event: 'git.command.failed',
+          runId: undefined,
+          durationMs: performance.now() - startedAt,
+          context: {
+            subcommand: request.args[0] ?? 'unknown',
+            argumentCount: request.args.length,
+            exitCode:
+              typeof result.error.code === 'number'
+                ? result.error.code
+                : null,
+            code: error.code
+          },
+          error: {
+            name: error.name,
+            message: `Git command failed with ${error.code}`,
+            stack: undefined,
+            cause: undefined
+          }
+        });
+        throw error;
       }
+      const exitCode =
+        result.error !== null &&
+        typeof result.error.code === 'number'
+          ? result.error.code
+          : 0;
+      logSink.write({
+        timestamp: new Date().toISOString(),
+        level: 'info',
+        component: 'git-workbench',
+        event: 'git.command.succeeded',
+        runId: undefined,
+        durationMs: performance.now() - startedAt,
+        context: {
+          subcommand: request.args[0] ?? 'unknown',
+          argumentCount: request.args.length,
+          exitCode
+        },
+        error: undefined
+      });
       return { stdout: result.stdout.toString('utf8'), stderr };
     }
   };
+}
+
+function isApprovedNoIndexDiff(args: readonly string[]): boolean {
+  if (
+    args.length !== 7 ||
+    args[0] !== 'diff' ||
+    args[1] !== '--no-index' ||
+    args[4] !== '--' ||
+    args[5] !== '/dev/null' ||
+    args[6]?.length === 0
+  ) {
+    return false;
+  }
+  return (
+    (args[2] === '--numstat' && args[3] === '-z') ||
+    (args[2] === '--unified=3' && args[3] === '--no-color')
+  );
 }
 
 /**
@@ -159,6 +249,13 @@ function mapExecFailure(
       { cause: error }
     );
   }
+  if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    return new GitCommandError(
+      'OUTPUT_TOO_LARGE',
+      `git produced more than ${maxBuffer} bytes of output`,
+      { cause: error }
+    );
+  }
   // A timed-out child is killed by signal; a plain non-zero exit reports a
   // numeric `code` with no signal. Test for a signal string rather than
   // `!== null`, because an absent field would otherwise read as a kill.
@@ -166,13 +263,6 @@ function mapExecFailure(
     return new GitCommandError(
       'GIT_TIMEOUT',
       `git did not finish within ${timeoutMs}ms`,
-      { cause: error }
-    );
-  }
-  if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-    return new GitCommandError(
-      'OUTPUT_TOO_LARGE',
-      `git produced more than ${maxBuffer} bytes of output`,
       { cause: error }
     );
   }

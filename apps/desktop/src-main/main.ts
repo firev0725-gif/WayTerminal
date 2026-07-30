@@ -9,6 +9,7 @@ import {
 
 import { registerTerminalIpcHandlers } from './ipc/terminal-ipc';
 import { registerAgentStatusIpcHandlers } from './ipc/agent-status-ipc';
+import { registerGitWorkbenchIpcHandlers } from './ipc/git-workbench-ipc';
 import { registerInteractionIpcHandlers } from './ipc/interaction-ipc';
 import { registerPromptIpcHandlers } from './ipc/prompt-ipc';
 import { registerUiIpcHandlers } from './ipc/ui-ipc';
@@ -21,6 +22,8 @@ import {
 import { AgentStatusModel } from './agent-status/agent-status-model';
 import { AgentLaunchCoordinator } from './agent-status/agent-launch-coordinator';
 import { AdapterRegistry } from './adapters/adapter-registry';
+import { createGitCommandRunner } from './git/git-command-runner';
+import { GitWorkbenchService } from './git/git-workbench-service';
 import {
   configureApplicationProfile,
   type ApplicationProfile,
@@ -61,6 +64,7 @@ let interactionModel: SessionInteractionModel | null = null;
 let agentStatusModel: AgentStatusModel | null = null;
 let promptCoordinator: PromptCoordinator | null = null;
 let unregisterAgentStatusIpc: (() => void) | null = null;
+let unregisterGitWorkbenchIpc: (() => void) | null = null;
 let unregisterInteractionIpc: (() => void) | null = null;
 let unregisterPromptIpc: (() => void) | null = null;
 let unregisterTerminalIpc: (() => void) | null = null;
@@ -360,6 +364,14 @@ function installApplicationLifecycle(
           }
         })
       });
+    unregisterGitWorkbenchIpc =
+      registerGitWorkbenchIpcHandlers({
+        ipcMain,
+        service: new GitWorkbenchService({
+          workspaceReader: persistence,
+          runner: createGitCommandRunner()
+        })
+      });
     unregisterUiIpc = registerUiIpcHandlers({
       ipcMain,
       getWindow: () => mainWindow
@@ -390,6 +402,7 @@ function installApplicationLifecycle(
       shutdownCoordinator.isComplete ||
       (persistence === null &&
         unregisterAgentStatusIpc === null &&
+        unregisterGitWorkbenchIpc === null &&
         unregisterInteractionIpc === null &&
         unregisterPromptIpc === null &&
         unregisterTerminalIpc === null &&
@@ -422,6 +435,7 @@ async function teardownApplication(): Promise<void> {
   let phase:
     | 'terminal-ipc-unregister'
     | 'agent-status-ipc-unregister'
+    | 'git-workbench-ipc-unregister'
     | 'interaction-ipc-unregister'
     | 'prompt-ipc-unregister'
     | 'ui-ipc-unregister'
@@ -438,6 +452,11 @@ async function teardownApplication(): Promise<void> {
     if (unregisterAgentStatusIpc !== null) {
       unregisterAgentStatusIpc();
       unregisterAgentStatusIpc = null;
+    }
+    phase = 'git-workbench-ipc-unregister';
+    if (unregisterGitWorkbenchIpc !== null) {
+      unregisterGitWorkbenchIpc();
+      unregisterGitWorkbenchIpc = null;
     }
     phase = 'interaction-ipc-unregister';
     if (unregisterInteractionIpc !== null) {

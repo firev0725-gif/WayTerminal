@@ -38,8 +38,11 @@ import {
 } from '@phosphor-icons/vue';
 import '@xterm/xterm/css/xterm.css';
 
+import GitChangesPanel from './components/GitChangesPanel.vue';
+import GitDiffOverlay from './components/GitDiffOverlay.vue';
 import LayoutTreeView from './components/LayoutTreeView.vue';
 import { createAppTheme } from './composables/app-theme';
+import { createGitWorkbenchController } from './composables/git-workbench-controller';
 import { LayoutRatioPersistence } from './composables/layout-ratio-persistence';
 import { PaneRepaintController } from './composables/pane-repaint';
 import { SessionPaneRegistry } from './composables/session-pane-registry';
@@ -80,6 +83,10 @@ interface VisibleWorkspaceFileEntry extends WorkspaceFileEntry {
 
 const showTabs = ref(true);
 const showFiles = ref(true);
+const rightRailTab = ref<'files' | 'changes'>('files');
+const gitWorkbench = createGitWorkbenchController(
+  window.wayterminal.git
+);
 const fileQuery = ref('');
 const expandedPaths = ref(new Set<string>());
 const fileEntriesByDirectory = ref(
@@ -304,6 +311,14 @@ watch(
   () => workspace.value?.id ?? null,
   (workspaceId) => {
     void resetWorkspaceFiles(workspaceId);
+    gitWorkbench.setWorkspace(workspaceId);
+    if (
+      workspaceId !== null &&
+      showFiles.value &&
+      rightRailTab.value === 'changes'
+    ) {
+      void gitWorkbench.open();
+    }
   }
 );
 
@@ -1961,7 +1976,23 @@ function toggleTabs(): void {
 
 function toggleFiles(): void {
   showFiles.value = !showFiles.value;
+  if (
+    showFiles.value &&
+    rightRailTab.value === 'changes'
+  ) {
+    void gitWorkbench.open();
+  }
   refitAfterLayoutChange();
+}
+
+function selectRightRailTab(tab: 'files' | 'changes'): void {
+  if (rightRailTab.value === tab) {
+    return;
+  }
+  rightRailTab.value = tab;
+  if (tab === 'changes') {
+    void gitWorkbench.open();
+  }
 }
 
 function refitAfterLayoutChange(): void {
@@ -2071,6 +2102,15 @@ async function toggleFolder(
   }
   nextPaths.add(path);
   expandedPaths.value = nextPaths;
+}
+
+function selectWorkspaceFileEntry(
+  entry: VisibleWorkspaceFileEntry
+): void {
+  void gitWorkbench.followWorkspaceFile(entry.relativePath);
+  if (entry.kind === 'directory') {
+    void toggleFolder(entry);
+  }
 }
 
 function isFolderOpen(entry: VisibleWorkspaceFileEntry): boolean {
@@ -2641,15 +2681,44 @@ function iconForEntry(entry: VisibleWorkspaceFileEntry): Component {
       <aside
         v-if="showFiles"
         class="file-sidebar"
-        aria-label="Active Workspace files"
+        :aria-label="
+          rightRailTab === 'files'
+            ? 'Active Workspace files'
+            : 'Active Workspace changes'
+        "
       >
-        <div class="panel-heading">
-          <span>FILES</span>
+        <div class="panel-heading right-rail-heading">
+          <div
+            class="right-rail-tabs"
+            role="tablist"
+            aria-label="Workspace rail"
+          >
+            <button
+              class="right-rail-tab"
+              :class="{ active: rightRailTab === 'files' }"
+              type="button"
+              role="tab"
+              :aria-selected="rightRailTab === 'files'"
+              @click="selectRightRailTab('files')"
+            >
+              FILES
+            </button>
+            <button
+              class="right-rail-tab"
+              :class="{ active: rightRailTab === 'changes' }"
+              type="button"
+              role="tab"
+              :aria-selected="rightRailTab === 'changes'"
+              @click="selectRightRailTab('changes')"
+            >
+              CHANGES
+            </button>
+          </div>
           <button
             class="icon-button subtle"
             type="button"
-            title="Hide project files"
-            aria-label="Hide project files"
+            title="Hide Workspace rail"
+            aria-label="Hide Workspace rail"
             @click="toggleFiles"
           >
             <PhSidebarSimple
@@ -2659,119 +2728,128 @@ function iconForEntry(entry: VisibleWorkspaceFileEntry): Component {
           </button>
         </div>
 
-        <label class="file-search">
-          <span class="sr-only">Filter loaded Workspace files</span>
-          <PhMagnifyingGlass
-            :size="15"
-            weight="regular"
-          />
-          <input
-            v-model="fileQuery"
-            type="search"
-            placeholder="Find"
-            autocomplete="off"
-          >
-        </label>
+        <template v-if="rightRailTab === 'files'">
+          <label class="file-search">
+            <span class="sr-only">Filter loaded Workspace files</span>
+            <PhMagnifyingGlass
+              :size="15"
+              weight="regular"
+            />
+            <input
+              v-model="fileQuery"
+              type="search"
+              placeholder="Find"
+              autocomplete="off"
+            >
+          </label>
 
-        <div
-          class="file-tree"
-          role="tree"
-          aria-label="Active Workspace file tree"
-        >
           <div
-            v-if="fileSidebarError !== null"
-            class="file-sidebar-error"
-            role="alert"
+            class="file-tree"
+            role="tree"
+            aria-label="Active Workspace file tree"
           >
-            <strong>{{ fileSidebarError.code }}</strong>
-            <span>{{ fileSidebarError.message }}</span>
-            <button
-              type="button"
-              @click="handleFileSidebarErrorAction"
+            <div
+              v-if="fileSidebarError !== null"
+              class="file-sidebar-error"
+              role="alert"
             >
-              {{ fileSidebarError.operation === 'list' ? 'Retry' : 'Dismiss' }}
-            </button>
-          </div>
-          <template
-            v-for="entry in visibleProjectEntries"
-            :key="entry.relativePath"
-          >
-            <button
-              v-if="entry.kind === 'directory'"
-              class="tree-row folder-row"
-              type="button"
-              role="treeitem"
-              :aria-expanded="isFolderOpen(entry)"
-              :disabled="isDirectoryLoading(entry.relativePath)"
-              :style="{ paddingLeft: `${10 + entry.depth * 14}px` }"
-              :title="entry.relativePath"
-              @click="toggleFolder(entry)"
+              <strong>{{ fileSidebarError.code }}</strong>
+              <span>{{ fileSidebarError.message }}</span>
+              <button
+                type="button"
+                @click="handleFileSidebarErrorAction"
+              >
+                {{ fileSidebarError.operation === 'list' ? 'Retry' : 'Dismiss' }}
+              </button>
+            </div>
+            <template
+              v-for="entry in visibleProjectEntries"
+              :key="entry.relativePath"
             >
-              <PhSpinnerGap
-                v-if="isDirectoryLoading(entry.relativePath)"
-                class="tree-caret spin"
-                :size="12"
-                weight="bold"
-              />
-              <component
-                :is="isFolderOpen(entry) ? PhCaretDown : PhCaretRight"
+              <button
+                v-if="entry.kind === 'directory'"
+                class="tree-row folder-row"
+                type="button"
+                role="treeitem"
+                :aria-expanded="isFolderOpen(entry)"
+                :disabled="isDirectoryLoading(entry.relativePath)"
+                :style="{ paddingLeft: `${10 + entry.depth * 14}px` }"
+                :title="entry.relativePath"
+                @click="selectWorkspaceFileEntry(entry)"
+              >
+                <PhSpinnerGap
+                  v-if="isDirectoryLoading(entry.relativePath)"
+                  class="tree-caret spin"
+                  :size="12"
+                  weight="bold"
+                />
+                <component
+                  :is="isFolderOpen(entry) ? PhCaretDown : PhCaretRight"
+                  v-else
+                  class="tree-caret"
+                  :size="12"
+                  weight="bold"
+                />
+                <component
+                  :is="iconForEntry(entry)"
+                  :size="16"
+                  weight="regular"
+                />
+                <span>{{ entry.name }}</span>
+              </button>
+              <button
                 v-else
-                class="tree-caret"
-                :size="12"
-                weight="bold"
-              />
-              <component
-                :is="iconForEntry(entry)"
-                :size="16"
-                weight="regular"
-              />
-              <span>{{ entry.name }}</span>
-            </button>
-            <button
-              v-else
-              class="tree-row file-row"
-              type="button"
-              role="treeitem"
-              :style="{ paddingLeft: `${25 + entry.depth * 14}px` }"
-              :title="`${entry.relativePath} · double-click to open with the default application`"
-              @dblclick.prevent="openWorkspaceFile(entry)"
-              @keydown.enter="openWorkspaceFile(entry)"
+                class="tree-row file-row"
+                type="button"
+                role="treeitem"
+                :style="{ paddingLeft: `${25 + entry.depth * 14}px` }"
+                :title="`${entry.relativePath} · double-click to open with the default application`"
+                @click="selectWorkspaceFileEntry(entry)"
+                @dblclick.prevent="openWorkspaceFile(entry)"
+                @keydown.enter="openWorkspaceFile(entry)"
+              >
+                <component
+                  :is="iconForEntry(entry)"
+                  :size="16"
+                  weight="regular"
+                />
+                <span>{{ entry.name }}</span>
+              </button>
+            </template>
+
+            <p
+              v-if="
+                fileSidebarError === null &&
+                  !isDirectoryLoading('') &&
+                  visibleProjectEntries.length === 0
+              "
+              class="empty-tree"
             >
-              <component
-                :is="iconForEntry(entry)"
-                :size="16"
-                weight="regular"
-              />
-              <span>{{ entry.name }}</span>
-            </button>
-          </template>
+              {{ fileQuery.trim().length > 0 ? 'No matching files' : 'Folder is empty' }}
+            </p>
+            <p
+              v-if="isDirectoryLoading('')"
+              class="empty-tree"
+            >
+              Loading Workspace files…
+            </p>
+          </div>
 
           <p
-            v-if="
-              fileSidebarError === null &&
-                !isDirectoryLoading('') &&
-                visibleProjectEntries.length === 0
-            "
-            class="empty-tree"
+            class="snapshot-note"
+            :title="workspace?.cwd ?? 'No active Workspace'"
           >
-            {{ fileQuery.trim().length > 0 ? 'No matching files' : 'Folder is empty' }}
+            {{ workspace?.cwd ?? 'No active Workspace' }}
           </p>
-          <p
-            v-if="isDirectoryLoading('')"
-            class="empty-tree"
-          >
-            Loading Workspace files…
-          </p>
-        </div>
-
-        <p
-          class="snapshot-note"
-          :title="workspace?.cwd ?? 'No active Workspace'"
-        >
-          {{ workspace?.cwd ?? 'No active Workspace' }}
-        </p>
+        </template>
+        <GitChangesPanel
+          v-else
+          :controller="gitWorkbench"
+        />
       </aside>
     </div>
+
+    <GitDiffOverlay :controller="gitWorkbench" />
 
     <Teleport to="body">
       <div

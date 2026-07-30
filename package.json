@@ -15,6 +15,7 @@
     "typecheck": "pnpm --filter @wayterminal/desktop typecheck",
     "test": "vitest run --config vitest.config.ts",
     "test:watch": "vitest --config vitest.config.ts",
+    "validate:git-workbench:electron": "pnpm build && node apps/desktop/scripts/validate-git-workbench-electron.mjs",
     "validate:wp45:electron": "pnpm build && node apps/desktop/scripts/validate-wp45-electron.mjs",
     "validate:preview:package": "pnpm package:dir && node apps/desktop/scripts/validate-preview-package.mjs",
     "validate:preview:installer": "pnpm package:win && node apps/desktop/scripts/validate-preview-installer.mjs"

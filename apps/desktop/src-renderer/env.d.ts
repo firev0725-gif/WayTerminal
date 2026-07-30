@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 
 import type { AgentStatusApi } from '../src-shared/adapter-contract';
+import type { GitWorkbenchApi } from '../src-shared/git-workbench-contract';
 import type { LayoutApi } from '../src-shared/layout-contract';
 import type {
   InteractionApi,
@@ -25,6 +26,7 @@ declare global {
       readonly session: SessionApi;
       readonly layout: LayoutApi;
       readonly files: WorkspaceFilesApi;
+      readonly git: GitWorkbenchApi;
       readonly ui: UiApi;
     };
   }

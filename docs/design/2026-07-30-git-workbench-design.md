@@ -1,6 +1,6 @@
 # Git 工作台设计（第一切片）
 
-状态：Proposed on `feat/git-workbench`（2026-07-30）
+状态：Accepted and implemented on `feat/git-workbench`（2026-07-30；review hardened 2026-07-31）
 
 用中文写，与本分支新增的 ADR-0012／0013／0014 一致。
 
@@ -88,6 +88,11 @@ canonical target 双重包含检查，因此经 symlink 或 junction 逃出 Root
 在别人仓库里」这种情形干净排除，并以 `REPOSITORY_ROOT_OUTSIDE_WORKSPACE` 区别于
 `NO_REPOSITORY_FOUND` 显式报告——这两种是不同处境，不能都说成「没找到仓库」。
 
+发现不维护 `build`／`dist`／`out`／`target` 等猜测性黑名单：它们都可能是用户真实
+命名的直接子仓库。只有点目录与 `node_modules` 是本切片批准的排除项。`.git` 不存在
+只在明确的 `ENOENT` 下成立；权限错误、损坏候选或已确认 marker 后的
+`rev-parse` 失败都必须显式上浮，不能伪装成 `NO_REPOSITORY_FOUND`。
+
 **每次操作都带 `repoPath`**（Root 相对，经上述校验），git 以
 `<canonical Root>/<repoPath>` 为 cwd 执行。
 
@@ -99,12 +104,14 @@ canonical target 双重包含检查，因此经 symlink 或 junction 逃出 Root
 porcelain 的原样输出形式，因此喂回 git 当 pathspec 是恒等变换，没有前缀拼接／剥离的
 错误空间——rename 记录带两个路径，任何转换的出错面都会翻倍。校验时对
 `Root/repoPath/filePath` 同时做「在 Root 内」与「在仓库内」两次包含检查，复用同一个
-helper。
+helper。现存文件同时执行 lexical + canonical realpath containment；删除路径因目标已
+不存在，只保留 lexical containment，并依赖 runner 的全局 literal pathspec 语义。
 
 ### D3. git 一律走 `execFile` + 参数数组，不拼 Shell，不走 PTY
 
 - roadmap §477 要求参数数组与路径隔离，不拼接 Shell 字符串。pathspec 一律放在
-  `--` 之后。
+  `--` 之后；runner 还固定加 `--literal-pathspecs`，因为 `--` 只终止 option parsing，
+  不会关闭 `:(glob)` 等 pathspec magic。
 - **不走 PTY**：AGENTS.md 禁止从 PTY 输出推断状态；且 PTY 与 Run 的所有权属于
   `PtyManager`，一次 Git 查询不是一个 Run，不应进入 Run 生命周期或 live run 计数。
 - 固定执行环境，不读写用户配置：不使用 `--global`，不调用 `git config --set`；
@@ -115,6 +122,11 @@ helper。
   用 `-z` 以 NUL 分隔，避免带空格、引号或中文的文件名产生歧义。
 - 每次调用带超时与 stdout 上限；超时为 `GIT_TIMEOUT`，超限为 `OUTPUT_TOO_LARGE`，
   都显式失败，不返回截断后的部分结果。
+- 标准 `git diff` 不包含 untracked 文件。Main 只在新鲜 porcelain status 仍把目标
+  报为 untracked 时，改用 `git diff --no-index ... -- /dev/null <path>`，把它显示为
+  整文件新增；numstat 与正文都走相同路径。Git for Windows 实测该命令用退出码 1
+  表示“发现差异”，runner 以 policy + 完整参数形态双重校验，仅为这两个精确调用接受
+  1，其他命令不能自行放宽；其他非零退出仍失败。
 
 ### D4. Diff 数据模型放 `src-shared`，第一版渲染行内但为并排留出位置
 
@@ -127,13 +139,21 @@ GitDiffLine {
 }
 GitDiffHunk { header: string; lines: GitDiffLine[] }
 GitFileDiff =
-  | { kind: 'text'; path: string; hunks: GitDiffHunk[] }
-  | { kind: 'binary'; path: string }
-  | { kind: 'too-large'; path: string; byteSize: number }
+  | { kind: 'text'; hunks: GitDiffHunk[] }
+  | { kind: 'binary' }
+  | { kind: 'metadata-only';
+      reason: 'new-empty-file' | 'metadata-change' }
+  | { kind: 'too-large'; changedLines: number }
 ```
 
 每行同时携带左右行号，所以后续要加并排开关时不需要重写数据层，只加一个渲染分支。
-二进制与超大 Diff 是判别式的独立分支，不是「内容为空的 text」——调用方无法忽略它们。
+二进制、metadata-only 与超大 Diff 是判别式的独立分支，不是「内容为空的 text」——
+调用方无法忽略它们。空的 untracked 文件使用 `new-empty-file`；mode-only 或
+rename-only 等 Git 已报告变化但没有文本行的情况使用 `metadata-change`。
+文件路径与 staged 方向由外层 `gitDiffValue` 关联；`too-large` 在读取 Diff 正文前用
+`--numstat` 门禁，因此能报告的是 changed-line count，而不是尚未读取的 byte size。
+untracked text 文件也先走 no-index numstat 门禁，再生成 whole-file-added hunks；
+空文件走 metadata-only，二者都不会落入“该方向无 Diff”的空 text 分支。
 
 这个模型也是后续 AI 层的输入。AI 消费的是这个类型化结构，不是 UI 里拼出来的字符串。
 
@@ -151,8 +171,23 @@ staged 集合，与 `expectedPaths` 不一致就以 `COMMIT_SET_CHANGED` 拒绝�
 一个 Workspace 里的 Agent 或外部进程完全可能改动 index；静默按新集合提交就是提交了
 用户没看过的内容。
 
-同时：不使用 `-a`，不支持 `--amend`，不 push；空提交信息与空集合显式拒绝
-（`EMPTY_COMMIT`）。提交信息按用户内容对待，见 D8。
+同时：不使用 `-a`，不支持 `--amend`，不 push；空白提交信息以
+`INVALID_REQUEST` 拒绝，实际 staged 集合为空以 `EMPTY_COMMIT` 拒绝。提交信息按用户
+内容对待，见 D8。
+
+实测 Git 后，提交与 unstage 的命令形态固定如下：
+
+- unstage 使用 `git reset --quiet -- <paths>`。它只重写 index，且在没有首个 commit
+  的仓库里也能工作；`git restore --staged` 此时会因无法解析 `HEAD` 退出 128。
+- rename 的整文件 stage／unstage 同时传 current path 与 original path；只传新路径会
+  把 rename 拆成 staged deletion + untracked addition，违反“整文件”语义。copy 不
+  扩展原路径，因为原文件仍是独立且未变化的文件。
+- Commit Set 相等后运行**无 pathspec**的 `git commit --message <message>`。
+  `git commit -- <paths>` 会按工作树路径提交并绕过 index，因此不能用来提交已验证的
+  staged 集合。D5 的集合校验由此是安全性不变量，而非额外提示。
+- porcelain 的 unmerged 记录保留为 `changeKind: 'conflicted'` 并放在 unstaged；
+  第一切片没有冲突编辑器，但不能隐藏它。combined diff 由 parser 明确拒绝，不能误按
+  普通 unified diff 渲染。
 
 ### D6. UI 挂在右栏，逻辑不进 App.vue
 
@@ -199,8 +234,9 @@ staged 集合，与 `expectedPaths` 不一致就以 `COMMIT_SET_CHANGED` 拒绝�
 component 用 `git-workbench-ipc` 与 `git-workbench`。记录 channel、senderId、
 workspaceId、git 子命令、参数**个数**、退出码、耗时、类型化错误链。
 
-**绝不记录 Diff 内容、文件内容、提交信息正文或 pathspec 的完整列表。** 提交信息是
-用户撰写的内容，与 Prompt 同级——CLAUDE.md 已禁止记录 prompt 内容，这里同等对待。
+**绝不记录 Diff 内容、文件内容、提交信息正文或 pathspec 的完整列表；单文件
+`git:diff` 的 path 也是完整 pathspec 集合，不能记录。** 提交信息是用户撰写的内容，
+与 Prompt 同级——CLAUDE.md 已禁止记录 prompt 内容，这里同等对待。
 
 ## 类型化错误
 
@@ -233,9 +269,9 @@ INTERNAL_ERROR
   新的信任边界，比功能本身更重。
 - 「输入意图 → 自动提交」只允许**提议勾选**，不允许直接提交，否则违反 D5。
 
-## 测试计划
+## 测试实现
 
-新增测试文件（`apps/desktop/tests/`，当前 52 个文件 426 例）：
+实现后的测试面包括：
 
 - `git-workbench-contract.test.ts` — schema 往返；拒绝绝对路径、`..`、null byte、
   超长路径；判别式联合的排他性
@@ -249,10 +285,15 @@ INTERNAL_ERROR
   `REPOSITORY_ROOT_OUTSIDE_WORKSPACE`；跳过点目录与 `node_modules`；深度 1 之外不误报
 - 路径逃逸：symlink / junction 指向 Root 之外必须失败；仓库相对路径逃出所属仓库
   （但仍在 Root 内）必须以 `PATH_OUTSIDE_REPOSITORY` 失败
+- discovery 只跳过点目录／`node_modules`，损坏候选必须显式失败；更深的真实仓库也
+  必须被 operation resolver 以 `UNKNOWN_REPOSITORY` 拒绝
+- 空 untracked 文件产生 `metadata-only/new-empty-file`；rename mutation 同时携带
+  current／original path；任意其他命令不能借 no-index policy 接受非零退出
 - 提交集合漂移：读取后被外部改动 → `COMMIT_SET_CHANGED` 且未产生提交
 - `git-workbench-controller.test.ts` — 切换 Workspace 清空全部状态（含仓库列表与选
   中仓库）；generation 丢弃迟到响应；错误状态可显式清除；FILES 单击落在某仓库内会更
-  新选择器，落在任何已发现仓库之外则不改变选择
+  新选择器，落在任何已发现仓库之外则不改变选择；mutation 期间刷新不得夺走其
+  generation；响应关联不匹配必须显式失败
 
 聚焦 Electron 矩阵新增检查：
 
@@ -264,20 +305,18 @@ INTERNAL_ERROR
 ## 完成门禁
 
 `pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build` 全绿，加聚焦源码 Electron
-矩阵。本切片不含 packaging 配置、原生模块或持久化 migration 变更，因此按 WP6 的同一
-理由不执行 packaged 矩阵。
+矩阵。聚焦矩阵由 `apps/desktop/scripts/validate-git-workbench-electron.mjs` 在两个
+真实临时仓库上验证 FILES／CHANGES、仓库选择、Change Entry、全高 Diff 与无文档横向
+溢出。本切片不含 packaging 配置、原生模块或持久化 migration 变更，因此按 WP6 的
+同一理由不执行 packaged 矩阵。
 
-## 需要同步的文档
+## 已同步的文档
 
-实现完成前必须更新，避免代码与文档漂移：
-
-- `AGENTS.md` — 新增本切片的绑定约束条目（D2／D3／D5／D7 各一条）与 ADR 索引
-- `docs/implementation/execution-roadmap.md` §16 — 标记第一切片已批准并进行中
-- `agent-terminal-implementation-plan.md` §23 — 同步状态
-- 新增 ADR-0015 — 记录 D2（Root 必须是仓库根）与 D5（提交集合校验）两个非显然决定
-- `CONTEXT.md` — **需要先定术语**。本切片引入了新的领域概念，而 CONTEXT.md 要求每个
-  术语带明确的 _Avoid_ 列表。待定名称：Workspace Repository（Root 之下被发现并可选中
-  的仓库）、变更条目、提交集合、暂存分组。必须与 Session／Run／Prompt 现有术语不冲
-  突，尤其不能用「Change」泛指 Run 的状态变化，也不能让「Repository」与 Workspace 的
-  _Avoid_ 列表撞车——CONTEXT.md 现有条目里 `Repository` 正是 **Workspace** 要避免的近
-  义词，因此新术语必须带 Workspace 前缀并说明二者是一对多关系。
+- `AGENTS.md` — D2／D3／D5／D7 绑定约束、ADR／设计／证据索引与分支状态
+- `docs/implementation/execution-roadmap.md` §16 — 第一切片已批准并实现
+- `agent-terminal-implementation-plan.md` §23 — 已实现范围与后续排除项
+- ADR-0015 — Root 下多仓库发现、Commit Set 校验与实测命令形态
+- `CONTEXT.md` — Workspace Repository、Change Entry、Staging Group、Commit Set
+  及各自 `_Avoid_`；Workspace Repository 保留前缀以避免与 Workspace 的
+  `Repository` 禁用近义词冲突
+- `docs/implementation/git-workbench-validation.md` — 自动化与真实 Electron 证据

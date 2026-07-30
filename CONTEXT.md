@@ -6,6 +6,22 @@ WayTerminal 管理本地终端型 Coding Agent 的工作槽位及其执行生命
 
 `feat/ephemeral-session-shell` 继承 `prototype/fullscreen-glass-shell` 的珍珠白半透明全面屏原型，并实现用户确认的终端优先布局与生命周期：Workspace 控件进入左侧栏，顶部右侧只保留主题／Session／Files 并贴近原生窗口按钮，Session 右键菜单承载 Split、Repaint 和 Close，终端标题行、AGENTS 路线图、底部 Dock 与 Prompt Composer 均不再出现。FILES 懒加载 Active Workspace 的真实目录，并只允许 Main 在精确 Root 内调用默认应用打开文件。Workspace 跨应用重启保留；Session、Run、Layout、Prompt Draft 与 Prompt History 在完整启动时原子清除，Renderer 随后创建并启动唯一 `Shell 1`。light／dark 应用主题和 Session 独立面板配色都保留；共享毛玻璃填充必须从当前主题的 `--raised`／`--border-pane` 派生，不能把浅色专用白色透明值泄漏进暗色 Session、Workspace、Files 或 Dialog。该实验不改写 `main` 与 Preview 的既有验证证据；决策见 ADR-0012／ADR-0013，交接见 `docs/implementation/ephemeral-session-shell-handoff.md`。
 
+## Git workbench first slice (2026-07-30)
+
+`feat/git-workbench` 在上述 shell 上实现用户批准的受限 Git 提交工具：右栏以
+FILES／CHANGES 分段切换，一个 Workspace 可发现并显式选择 Root 自身或直接子目录中的
+多个 Workspace Repository；Change Entry 按 Staging Group 展示，可多选整文件
+stage／unstage、打开全高行内统一 Diff，并以 Main 重新验证过的精确 Commit Set 提交。
+Git 只经 Main 的参数数组 runner 执行，不走 PTY，不持久化或轮询状态，也不记录 Diff、
+文件或提交信息内容。未跟踪文件的 Diff 是 Main 经新鲜 status 再确认后，以
+`git diff --no-index` 对空文件生成的整文件新增；仅该命令把退出码 1 视为
+“发现差异”。没有文本行的新增空文件或 mode／rename-only 变化使用独立
+`metadata-only` Diff，不能冒充“该方向无 Diff”。现存路径必须通过 canonical
+symlink／junction containment，删除路径则保留 literal lexical pathspec。该切片不含
+AI、push／PR、hunk staging、冲突编辑、历史或 rebase，
+不改变“不把 WayTerminal 做成通用 IDE”的边界。决策见 ADR-0015，设计见
+`docs/design/2026-07-30-git-workbench-design.md`。
+
 ## Language
 
 **Workspace**:
