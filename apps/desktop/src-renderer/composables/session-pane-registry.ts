@@ -11,6 +11,11 @@ import {
   attachTerminalTuiWheelHandler,
   type TerminalWheelDiagnostic
 } from '../terminal/terminal-tui-wheel';
+import {
+  attachTerminalCursorSettling,
+  type TerminalCursorDiagnostic,
+  type TerminalCursorSettlingController
+} from '../terminal/terminal-cursor-settling';
 
 import type {
   TerminalCommandError,
@@ -38,6 +43,8 @@ export interface SessionPane {
   inputBound: boolean;
   /** Persisted per-Session palette pin; `follow-app` tracks the app theme. */
   terminalAppearance: TerminalAppearance;
+  /** Owns the pane's deferred cursor-show timer; disposed with the pane. */
+  cursorSettling: TerminalCursorSettlingController;
 }
 
 /**
@@ -166,6 +173,10 @@ export class SessionPaneRegistry {
     const terminal = new Terminal({
       cursorBlink: true,
       cursorStyle: 'bar',
+      // An unfocused pane owns no cursor. ConPTY parks a visible cursor at the
+      // cell it wrote last during an application repaint, and xterm's default
+      // `outline` paints that park as a hollow block in an unfocused pane.
+      cursorInactiveStyle: 'none',
       fontFamily:
         '"Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, monospace',
       fontSize: 15,
@@ -183,6 +194,9 @@ export class SessionPaneRegistry {
     attachTerminalTuiWheelHandler(terminal, {
       onDiagnostic: wheelDiagnosticSink
     });
+    const cursorSettling = attachTerminalCursorSettling(terminal, {
+      onDiagnostic: createTerminalCursorDiagnosticSink(sessionId)
+    });
 
     const pane: SessionPane = {
       sessionId,
@@ -195,7 +209,8 @@ export class SessionPaneRegistry {
       lastDimensions: '',
       opened: false,
       inputBound: false,
-      terminalAppearance: appearance
+      terminalAppearance: appearance,
+      cursorSettling
     };
     this.#panes.set(sessionId, pane);
     return pane;
@@ -628,6 +643,9 @@ export class SessionPaneRegistry {
         this.#confirmedStops.delete(runId);
       }
     }
+    // Cancel any deferred cursor-show before the terminal goes away, so no
+    // settle timer can write into a disposed pane.
+    pane.cursorSettling.dispose();
     pane.terminal.dispose();
     this.#panes.delete(sessionId);
   }
@@ -689,6 +707,58 @@ export class SessionPaneRegistry {
     }
     return pane;
   }
+}
+
+/**
+ * Cursor-show deferrals happen once per application redraw, so raw logging
+ * would drown the console during an animating TUI. One sampled line per second
+ * keeps the settle interval, the deferral rate, and the honoured/cancelled
+ * split reconstructable without touching PTY content.
+ */
+function createTerminalCursorDiagnosticSink(
+  sessionId: string
+): (diagnostic: TerminalCursorDiagnostic) => void {
+  const sampleIntervalMs = 1_000;
+  let lastLoggedAt = Number.NEGATIVE_INFINITY;
+  let deferred = 0;
+  let settled = 0;
+  let cancelled = 0;
+
+  return (diagnostic) => {
+    if (diagnostic.event === 'terminal.cursor_show.deferred') {
+      deferred += 1;
+    } else if (diagnostic.event === 'terminal.cursor_show.settled') {
+      settled += 1;
+    } else {
+      cancelled += 1;
+    }
+
+    const now = performance.now();
+    if (now - lastLoggedAt < sampleIntervalMs) {
+      return;
+    }
+
+    console.info(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        level: 'info',
+        component: 'renderer-terminal',
+        event: diagnostic.event,
+        sessionId,
+        context: {
+          settleMs: diagnostic.settleMs,
+          pendingMs: Math.round(diagnostic.pendingMs),
+          sampledDeferred: deferred,
+          sampledSettled: settled,
+          sampledCancelled: cancelled
+        }
+      })
+    );
+    lastLoggedAt = now;
+    deferred = 0;
+    settled = 0;
+    cancelled = 0;
+  };
 }
 
 function createTerminalWheelDiagnosticSink(

@@ -31,8 +31,9 @@ pnpm install
    decisions, and exact resume instructions.
 3. `design-qa.md` — latest dark-glass QA at the top, followed by historical
    layout passes.
-4. `docs/adr/0012-ephemeral-sessions-and-automatic-shell-on-launch.md` and
-   `docs/adr/0013-scope-workspace-files-and-default-application-open.md`.
+4. `docs/adr/0012-ephemeral-sessions-and-automatic-shell-on-launch.md`,
+   `docs/adr/0013-scope-workspace-files-and-default-application-open.md`, and
+   `docs/adr/0014-paint-only-a-settled-terminal-cursor.md`.
 5. `CONTEXT.md` and `agent-terminal-implementation-plan.md` when changing domain
    language or product scope.
 
@@ -42,7 +43,8 @@ truth.
 ## Current state
 
 - The user-approved terminal-first shell, ephemeral Session lifecycle, live
-  Workspace-scoped Files rail, and dark-glass contrast follow-up are implemented.
+  Workspace-scoped Files rail, dark-glass contrast follow-up, and the ConPTY
+  cursor-park fix (ADR-0014) are implemented.
 - Recent implementation commits are `94065f3`, `ef47376`, and `0f2fbad`; inspect
   them with `git show` for exact diffs.
 - The latest same-viewport implementation evidence is

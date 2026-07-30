@@ -1962,6 +1962,111 @@ async function assertClipboardPasteDeliveredOnce(
   );
 }
 
+/**
+ * ConPTY ends a render pass wherever it wrote last, so a pane the user is not
+ * typing into must paint no cursor at all. xterm marks the cursor cell with
+ * `xterm-cursor` whether or not it is focused and carries the appearance in a
+ * second class, so this asserts the painted result: a bar while focused, and
+ * neither a style class nor any drawn box-shadow/outline once blurred.
+ */
+async function assertUnfocusedPaneOwnsNoCursor(client) {
+  await client.send('Page.bringToFront');
+  const focused = await client.evaluate(`
+    (() => {
+      const textarea = document.querySelector(
+        '.layout-pane.active .xterm-helper-textarea'
+      );
+      if (!(textarea instanceof HTMLTextAreaElement)) {
+        throw new Error('Active xterm textarea is missing');
+      }
+      textarea.focus();
+      return document.activeElement === textarea;
+    })()
+  `);
+  assert.equal(
+    focused,
+    true,
+    'Active xterm textarea did not receive focus for the cursor policy check'
+  );
+
+  /*
+   * The focused bar is drawn by an inset box-shadow that the blink keyframe
+   * clears at 50%, so appearance while focused is read from the class list and
+   * only the stable unfocused state is measured from computed style.
+   */
+  const readCursorPaint = `
+    (() => {
+      const cursor = document.querySelector(
+        '.layout-pane.active .xterm-cursor'
+      );
+      if (!(cursor instanceof HTMLElement)) {
+        return null;
+      }
+      const style = getComputedStyle(cursor);
+      return {
+        classes: cursor.className,
+        boxShadow: style.boxShadow,
+        outlineStyle: style.outlineStyle,
+        outlineWidth: style.outlineWidth,
+        backgroundColor: style.backgroundColor
+      };
+    })()
+  `;
+  const focusedCursor = await waitFor(
+    async () => {
+      const paint = await client.evaluate(readCursorPaint);
+      return paint !== null && /xterm-cursor-bar/u.test(paint.classes)
+        ? paint
+        : false;
+    },
+    'focused pane cursor bar',
+    15_000
+  );
+
+  const blurred = await client.evaluate(`
+    (() => {
+      const textarea = document.querySelector(
+        '.layout-pane.active .xterm-helper-textarea'
+      );
+      if (!(textarea instanceof HTMLTextAreaElement)) {
+        throw new Error('Active xterm textarea disappeared before blur');
+      }
+      textarea.blur();
+      return document.activeElement !== textarea;
+    })()
+  `);
+  assert.equal(blurred, true, 'Active xterm textarea kept focus after blur');
+
+  const unfocusedCursor = await waitFor(
+    async () => {
+      const paint = await client.evaluate(readCursorPaint);
+      if (paint === null) {
+        // No cursor cell at all also satisfies "an unfocused pane paints none".
+        return { classes: '<absent>', boxShadow: 'none' };
+      }
+      return /xterm-cursor-(bar|block|underline|outline)/u.test(paint.classes)
+        ? false
+        : paint;
+    },
+    'unfocused pane cursor appearance removal',
+    15_000
+  );
+  if (unfocusedCursor.classes !== '<absent>') {
+    assert.equal(
+      unfocusedCursor.boxShadow,
+      'none',
+      `Unfocused pane cursor still draws a bar: ${unfocusedCursor.boxShadow}`
+    );
+    assert.ok(
+      unfocusedCursor.outlineStyle === 'none' ||
+        unfocusedCursor.outlineWidth === '0px',
+      `Unfocused pane cursor still draws an outline: ${unfocusedCursor.outlineStyle} ${unfocusedCursor.outlineWidth}`
+    );
+  }
+
+  return { focusedCursor, unfocusedCursor };
+}
+
 async function closeElectron(instance) {
   let closeRequestError;
   if (instance?.client !== undefined) {
@@ -2585,6 +2690,12 @@ try {
   }
 
   if (focusOnly) {
+    const cursorPolicy = await assertUnfocusedPaneOwnsNoCursor(cdp);
+    record(
+      'unfocused pane paints no cursor',
+      `focused pane cursor cell drew a bar (${cursorPolicy.focusedCursor.classes}); after blur the same cell kept no appearance class (${cursorPolicy.unfocusedCursor.classes}) and drew box-shadow ${cursorPolicy.unfocusedCursor.boxShadow}, so a ConPTY cursor park cannot surface as a hollow block in an unfocused pane`
+    );
+
     const contextMenu = await cdp.evaluate(`
       (() => {
         const row = document.querySelector('.session-row.active');

@@ -162,16 +162,63 @@ their composite only **4–16 RGB levels** above the `rgb(39,39,39)` rail. The
 sidebar inset no longer contains a white highlight. The new top section of
 `design-qa.md` records `final result: passed` with no P0／P1／P2 finding.
 
+## ConPTY cursor park follow-up
+
+Reported symptom: while Codex runs, something blinks at the end of its status
+row. Zooming the user screenshot resolved it to a `rgb(69,184,127)` hollow
+rectangle — the dark pane palette's `cursor: '#45b87f'` drawn in xterm's default
+unfocused `outline` style — sitting one cell after `… used`.
+
+Measured, not inferred (node-pty capture of Codex v0.146.0 at `120 x 30`,
+replayed through the shipped xterm core):
+
+- ConPTY wraps each redraw in `ESC[?25l … ESC[?25h`, 115 pairs in 10 seconds.
+- 15 of 132 show-boundaries land on the status row (`x=53`／`x=57`); the rest
+  land on the Composer input position.
+- Each park lives 9–20 ms and recurs every 60–100 ms while the TUI animates. At
+  60 fps sampling that is 3.7–4.7% of frames overall and 12–19% during the
+  animated seconds.
+- Our own options are not implicated: `cursorStyle` stays `bar` for the whole
+  replay; Codex's `ESC[0 q` does not switch xterm to a block.
+- node-pty's bundled newer ConPTY (`useConptyDll: true`) is worse: 30 parks in
+  the equivalent capture.
+- A flat deferral is not acceptable: on a PowerShell capture typed at 70 ms per
+  character it raises cursorless frames from 14.4% to 43.3%.
+
+Implemented per ADR-0014: `cursorInactiveStyle: 'none'` plus
+`src-renderer/terminal/terminal-cursor-settling.ts`, a DECTCEM settling gate
+(50 ms quiet, 400 ms input grace, DECTCEM-only sequences, sampled structured
+diagnostics, disposed with the pane). With the settling policy the same captured
+stream paints the artifact in **0%** of sampled frames.
+
+Evidence: `apps/desktop/tests/terminal-cursor-settling.test.ts` (real xterm core
+driven by the measured frame shape; verified red before the fix — a bare
+terminal ends the park frame visible at row 5 column 37), the two new
+`session-pane-registry` cases, and the focused Electron check `unfocused pane
+paints no cursor`. Post-fix shell capture:
+`docs/implementation/cursor-settling-pass1.png`.
+
 ## Validation completed
 
 Final source gate on this branch:
 
-- `pnpm exec vitest run` — **415/415** tests across **51/51** files.
+- `pnpm test` — **426/426** tests across **52/52** files.
 - `pnpm lint` — passed.
 - `pnpm typecheck` — passed.
 - `pnpm build` — passed.
-- Focused real Electron matrix — **15/15** recorded checks passed, including the
-  dark glass luminance band and a same-size shell-state visual capture.
+- Focused real Electron matrix — **16/16** recorded checks passed, including the
+  dark glass luminance band, the new unfocused-cursor painting check, and a
+  same-size shell-state visual capture.
+
+The cursor follow-up run also reproduced a known environmental flake: the first
+attempt failed `pane legibility floor` with `markerSeenInPtyOutput: true` and no
+coloured cell anywhere in the pane — the documented "the SGR never reached the
+emulator" observation in `assertPaneContrastFloor`. The unchanged probe passed on
+the next two runs at the same `4.58:1`, so no assertion was relaxed. The first
+attempt also failed the new cursor check for a validation-only reason: it
+asserted the `.xterm-cursor` node disappears on blur, but xterm marks the cursor
+cell with that class regardless of focus and carries appearance in a second
+class. The check now asserts the painted result instead.
 
 Final Electron report on the originating machine:
 
@@ -180,6 +227,10 @@ Final Electron report on the originating machine:
 Latest dark contrast report:
 
 `C:\Users\11918\AppData\Local\Temp\wayterminal-dark-glass-qa-validation-20260730075833\report.json`
+
+Latest cursor-settling report (16/16):
+
+`C:\Users\11918\AppData\Local\Temp\wayterminal-cursor-settling-validation-20260730094222\report.json`
 
 The Electron matrix proves:
 
@@ -268,10 +319,11 @@ Read in this order before changing behavior:
 
 1. `docs/adr/0012-ephemeral-sessions-and-automatic-shell-on-launch.md`
 2. `docs/adr/0013-scope-workspace-files-and-default-application-open.md`
-3. this handoff
-4. `design-qa.md`
-5. `AGENTS.md` and `CONTEXT.md`
-6. `docs/implementation/fullscreen-glass-shell-handoff.md` for the inherited
+3. `docs/adr/0014-paint-only-a-settled-terminal-cursor.md`
+4. this handoff
+5. `design-qa.md`
+6. `AGENTS.md` and `CONTEXT.md`
+7. `docs/implementation/fullscreen-glass-shell-handoff.md` for the inherited
    visual and terminal-compatibility work
 
 Do not rerun the packaged installer matrix casually on a machine with another

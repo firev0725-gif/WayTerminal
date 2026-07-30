@@ -454,4 +454,27 @@ describe('SessionPaneRegistry delivered-geometry record', () => {
     });
     registry.disposeAll();
   });
+
+  test('an unfocused pane paints no cursor', () => {
+    const registry = new SessionPaneRegistry();
+    const pane = registry.ensure(crypto.randomUUID());
+
+    // ConPTY parks a visible cursor at the cell it wrote last during an
+    // application repaint; xterm's default `outline` would paint that park as a
+    // hollow block in a pane the user is not typing into.
+    expect(pane.terminal.options.cursorInactiveStyle).toBe('none');
+    registry.disposeAll();
+  });
+
+  test('dispose releases the pane cursor-settling controller', () => {
+    const registry = new SessionPaneRegistry();
+    const sessionId = crypto.randomUUID();
+    const pane = registry.ensure(sessionId);
+    const dispose = vi.spyOn(pane.cursorSettling, 'dispose');
+
+    registry.dispose(sessionId);
+
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(registry.get(sessionId)).toBeUndefined();
+  });
 });
