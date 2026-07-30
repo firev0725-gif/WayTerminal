@@ -2,6 +2,22 @@ import { describe, expect, test, vi } from 'vitest';
 
 import { SessionPaneRegistry } from '../src-renderer/composables/session-pane-registry';
 
+/**
+ * The re-parenting cases below drive `openIfNeeded` with hand-rolled element
+ * fakes under the node environment, which has no DOM globals. Mounting a pane
+ * applies its palette, and the palette sync narrows xterm's scroll gutter with
+ * `instanceof HTMLElement` — legitimate renderer code that needs the
+ * constructor to merely exist before it can evaluate. The fakes hold no
+ * viewport, so the narrowing correctly resolves to false and the gutter sync
+ * no-ops here; the real gutter colour is asserted in the Electron matrix.
+ */
+if (!('HTMLElement' in globalThis)) {
+  Object.defineProperty(globalThis, 'HTMLElement', {
+    configurable: true,
+    value: class {}
+  });
+}
+
 describe('SessionPaneRegistry', () => {
   test('openIfNeeded re-parents an already-open terminal onto a new host', () => {
     const registry = new SessionPaneRegistry();
@@ -9,7 +25,10 @@ describe('SessionPaneRegistry', () => {
     const pane = registry.ensure(sessionId);
 
     const element = {
-      parentElement: null as { appendChild: (n: unknown) => unknown } | null
+      parentElement: null as { appendChild: (n: unknown) => unknown } | null,
+      // xterm's element always exposes the query; the viewport child only
+      // exists once the real renderer has built it.
+      querySelector: () => null
     };
     const makeHost = () => {
       const host = {
@@ -83,10 +102,12 @@ describe('SessionPaneRegistry', () => {
       }
     };
     const firstElement = {
-      parentElement: null as typeof host | null
+      parentElement: null as typeof host | null,
+      querySelector: () => null
     };
     const secondElement = {
-      parentElement: null as typeof host | null
+      parentElement: null as typeof host | null,
+      querySelector: () => null
     };
 
     Object.defineProperty(firstPane.terminal, 'element', {
