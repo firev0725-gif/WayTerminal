@@ -115,6 +115,10 @@ active Run exists. UI no longer exposes a prerequisite Stop control.
   `800 px`, both rails collapse.
 - Light and dark application themes remain available. A fresh profile defaults
   to light; per-Session `follow-app`／light／dark pane palettes remain independent.
+- Shared glass fills derive from the active theme's `--raised` and
+  `--border-pane` surfaces. Active Session, `New session`, Files search, rail
+  highlights／dividers, and Workspace dialog no longer inherit unscoped white
+  alpha values in dark mode; error panels retain their semantic error surface.
 - FILES resets on Workspace switch, lists one directory level at a time, shows
   the exact Root path, and surfaces typed list/open failures in place.
 
@@ -140,6 +144,24 @@ final implementation in one input and finished with no actionable P0／P1／P2
 findings (`final result: passed`). No source or earlier prototype image was
 deleted.
 
+### Dark glass contrast follow-up
+
+- User dark-shell reference:
+  `docs/design/2026-07-30-dark-glass-contrast-reference.png`
+- Final same-size real Electron capture after a full restart:
+  `docs/implementation/dark-glass-contrast-pass2.png`
+- Full and focused combined QA inputs:
+  `docs/implementation/dark-glass-contrast-comparison-full-pass1.jpg` and
+  `docs/implementation/dark-glass-contrast-comparison-controls-pass1.jpg`
+
+The source and implementation are both `1920 x 1020` at device scale 1. The
+focused comparison confirms the active Session, `New session`, and Files search
+now read as restrained dark glass instead of pale slabs. Runtime color sampling
+resolved all three fills from achromatic `rgb(55,55,55)` with alpha and measured
+their composite only **4–16 RGB levels** above the `rgb(39,39,39)` rail. The
+sidebar inset no longer contains a white highlight. The new top section of
+`design-qa.md` records `final result: passed` with no P0／P1／P2 finding.
+
 ## Validation completed
 
 Final source gate on this branch:
@@ -148,11 +170,16 @@ Final source gate on this branch:
 - `pnpm lint` — passed.
 - `pnpm typecheck` — passed.
 - `pnpm build` — passed.
-- Focused real Electron matrix — **14/14** recorded checks passed.
+- Focused real Electron matrix — **15/15** recorded checks passed, including the
+  dark glass luminance band and a same-size shell-state visual capture.
 
 Final Electron report on the originating machine:
 
 `C:\Users\11918\AppData\Local\Temp\wayterminal-workspace-files-shell-validation-20260730072104\report.json`
+
+Latest dark contrast report:
+
+`C:\Users\11918\AppData\Local\Temp\wayterminal-dark-glass-qa-validation-20260730075833\report.json`
 
 The Electron matrix proves:
 
@@ -164,6 +191,10 @@ The Electron matrix proves:
   AGENTS nodes, no Prompt／dock, and **97.2%** terminal geometry;
 - Ctrl+V and Shift+Insert exact clipboard delivery;
 - 4.58:1 rendered contrast over an Agent-hardcoded `rgb(41,41,41)` band;
+- dark active Session／`New session`／Files search fills are achromatic and
+  composite only 4–16 RGB levels above their rail, with no white rail inset;
+- exact `1920 x 1020` dark-shell capture in the same shell state as the user
+  reference;
 - 1120／800 responsive collapse;
 - exact-Session context-menu labels, enablement, and viewport containment;
 - one-action close of a running Session plus `session.close.succeeded` logging;
@@ -177,6 +208,19 @@ Exact focused validation command from PowerShell:
 $env:WAYTERMINAL_VALIDATION_NAME='workspace-files-shell'
 $env:WAYTERMINAL_VALIDATION_FOCUS_ONLY='1'
 $env:WAYTERMINAL_VALIDATION_SCREENSHOT=(Resolve-Path 'docs\implementation').Path + '\live-workspace-files-pass1.png'
+node apps/desktop/scripts/validate-wp45-electron.mjs
+```
+
+Exact dark contrast／same-viewport capture variables:
+
+```powershell
+$env:WAYTERMINAL_VALIDATION_NAME='dark-glass-qa'
+$env:WAYTERMINAL_VALIDATION_FOCUS_ONLY='1'
+$env:WAYTERMINAL_VALIDATION_SCREENSHOT_THEME='dark'
+$env:WAYTERMINAL_VALIDATION_SCREENSHOT_CONTENT='shell'
+$env:WAYTERMINAL_VALIDATION_SCREENSHOT_WIDTH='1920'
+$env:WAYTERMINAL_VALIDATION_SCREENSHOT_HEIGHT='1020'
+$env:WAYTERMINAL_VALIDATION_SCREENSHOT=(Resolve-Path 'docs\implementation').Path + '\dark-glass-contrast-pass2.png'
 node apps/desktop/scripts/validate-wp45-electron.mjs
 ```
 

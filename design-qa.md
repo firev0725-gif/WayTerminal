@@ -1,3 +1,117 @@
+# Dark glass contrast refinement design QA
+
+final result: passed
+
+## Comparison target
+
+- User-provided dark-shell source visual truth:
+  `docs/design/2026-07-30-dark-glass-contrast-reference.png`
+- Final real Electron screenshot after a full application restart:
+  `docs/implementation/dark-glass-contrast-pass2.png`
+- Full-view comparison input, source left and implementation right:
+  `docs/implementation/dark-glass-contrast-comparison-full-pass1.jpg`
+- Focused controls comparison input: source Session rail, implementation Session
+  rail, source Files rail, and implementation Files rail from left to right:
+  `docs/implementation/dark-glass-contrast-comparison-controls-pass1.jpg`
+
+The source screenshot is authoritative for the reported defect: active Session,
+disabled／quiet `New session`, and Files search retained light-prototype white
+glass in the dark shell. The final screenshot preserves the accepted layout and
+intentionally replaces those bright slabs with dark, theme-derived glass.
+
+## Viewport, density, and state
+
+- Source pixels: `1920 x 1020`.
+- Implementation pixels and CSS viewport: `1920 x 1020` at
+  `devicePixelRatio = 1`.
+- Full comparison: both equal-size views are bicubic-scaled to `640 x 340` and
+  placed side by side without cropping.
+- Focused comparison: matching `320 px` rail crops preserve their source pixel
+  scale before being placed together.
+- State: dark application theme; Session and Files rails visible; one newly
+  created, automatically running `Shell 1` after a real Main-process restart;
+  PowerShell prompt visible. Dynamic Workspace roots and file rows differ by
+  design because the validation run uses an isolated temporary Workspace.
+
+## Findings
+
+No actionable P0, P1, or P2 finding remains.
+
+- Fonts and typography: the system UI and Cascadia／Consolas stacks, sizes,
+  weights, truncation, and hierarchy are unchanged. The darkened fills do not
+  reduce the legibility of Session title, shell metadata, button label, or
+  search placeholder.
+- Spacing and layout rhythm: title bar, three-column frame, rail widths, control
+  heights, radii, padding, and terminal coverage remain aligned with the source.
+  No control moved, wrapped, clipped, or changed density in this pass.
+- Colors and visual tokens: active Session, `New session`, and Files search now
+  derive their translucent fill from the current theme's `--raised` surface.
+  In dark mode each resolves to achromatic `rgb(55 55 55)` glass and composites
+  only **4–16 RGB levels** above its `rgb(39 39 39)` rail. The selected Session
+  remains visibly raised without becoming a white slab. Sidebar inset highlights,
+  dividers, dialogs, and dormant Workspace glass use the same theme-aware
+  recipe, eliminating the remaining unscoped white highlight.
+- Image quality and asset fidelity: the screen contains no photography or
+  illustration. Existing Phosphor icons remain crisp and unchanged; no CSS art,
+  custom SVG, emoji, text-glyph icon, placeholder, or decorative gradient was
+  introduced.
+- Copy and content: app-owned labels match the source. Workspace path, file rows,
+  and prompt path are runtime data and therefore expected to differ in the
+  isolated validation profile.
+- Affordances and responsiveness: the active Session still has an unambiguous
+  selected state; `New session`, Files search, panel toggles, and the Session
+  context menu remain reachable. The real Electron run also passed the existing
+  `1120 px` and `800 px` collapse checks.
+
+## Interaction and runtime evidence
+
+The final isolated Electron run passed **15/15** recorded checks in:
+
+`C:\Users\11918\AppData\Local\Temp\wayterminal-dark-glass-qa-validation-20260730075833\report.json`
+
+It verified the dark control luminance band, exact `1920 x 1020` screenshot,
+live Workspace files, clipboard delivery, terminal contrast floor, responsive
+collapse, exact-Session context menu, one-action active-Session close, structured
+cleanup, and a full restart producing one new running `Shell 1`.
+
+## Comparison history
+
+### User dark-shell capture — blocked
+
+- [P2] Three light-prototype fills remained active in dark mode. The active
+  Session and `New session` controls became large pale cards, while Files search
+  became a pale pill; the rail inset highlight also read nearly white.
+  - Impact: the controls dominated the terminal-first composition and made the
+    dark shell look partially themed.
+  - Fix: replace unscoped white-alpha fills and highlights with semantic glass
+    tokens derived from the active theme's raised surface and border tokens.
+
+### Theme-derived glass capture — passed
+
+- The final source／implementation full comparison and focused control comparison
+  were inspected together at the same viewport and state.
+- The former bright regions are now restrained dark glass, while borders, text,
+  semantic cyan／green, selected state, and panel hierarchy remain clear.
+- No further P0, P1, or P2 issue was found, so another visual iteration is not
+  required.
+
+## Implementation checklist
+
+- [x] Active Session fill follows the current theme
+- [x] `New session` fill and border follow the current theme
+- [x] Files search fill follows the current theme
+- [x] Rail inset highlight and glass dividers contain no unscoped white
+- [x] Workspace dialog and error surface keep correct theme／semantic ownership
+- [x] Dark surfaces remain achromatic and within the measured luminance band
+- [x] Same-size source and implementation inspected in combined inputs
+- [x] No actionable P0／P1／P2 findings remain
+
+## Follow-up polish
+
+No P3 visual change is required for this contrast pass.
+
+---
+
 # Terminal-first live Workspace files design QA
 
 final result: passed

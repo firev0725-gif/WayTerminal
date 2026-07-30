@@ -4,7 +4,7 @@ WayTerminal 管理本地终端型 Coding Agent 的工作槽位及其执行生命
 
 ## Experimental UI and lifecycle branch (2026-07-30)
 
-`feat/ephemeral-session-shell` 继承 `prototype/fullscreen-glass-shell` 的珍珠白半透明全面屏原型，并实现用户确认的终端优先布局与生命周期：Workspace 控件进入左侧栏，顶部右侧只保留主题／Session／Files 并贴近原生窗口按钮，Session 右键菜单承载 Split、Repaint 和 Close，终端标题行、AGENTS 路线图、底部 Dock 与 Prompt Composer 均不再出现。FILES 懒加载 Active Workspace 的真实目录，并只允许 Main 在精确 Root 内调用默认应用打开文件。Workspace 跨应用重启保留；Session、Run、Layout、Prompt Draft 与 Prompt History 在完整启动时原子清除，Renderer 随后创建并启动唯一 `Shell 1`。light／dark 应用主题和 Session 独立面板配色都保留。该实验不改写 `main` 与 Preview 的既有验证证据；决策见 ADR-0012／ADR-0013，交接见 `docs/implementation/ephemeral-session-shell-handoff.md`。
+`feat/ephemeral-session-shell` 继承 `prototype/fullscreen-glass-shell` 的珍珠白半透明全面屏原型，并实现用户确认的终端优先布局与生命周期：Workspace 控件进入左侧栏，顶部右侧只保留主题／Session／Files 并贴近原生窗口按钮，Session 右键菜单承载 Split、Repaint 和 Close，终端标题行、AGENTS 路线图、底部 Dock 与 Prompt Composer 均不再出现。FILES 懒加载 Active Workspace 的真实目录，并只允许 Main 在精确 Root 内调用默认应用打开文件。Workspace 跨应用重启保留；Session、Run、Layout、Prompt Draft 与 Prompt History 在完整启动时原子清除，Renderer 随后创建并启动唯一 `Shell 1`。light／dark 应用主题和 Session 独立面板配色都保留；共享毛玻璃填充必须从当前主题的 `--raised`／`--border-pane` 派生，不能把浅色专用白色透明值泄漏进暗色 Session、Workspace、Files 或 Dialog。该实验不改写 `main` 与 Preview 的既有验证证据；决策见 ADR-0012／ADR-0013，交接见 `docs/implementation/ephemeral-session-shell-handoff.md`。
 
 ## Language
 
@@ -69,7 +69,7 @@ _Avoid_: 未读行数、PTY 文本状态推断、应用重启后恢复 unread、
 _Avoid_: 全局主题、Workspace 主题、改写应用 ANSI、`NO_COLOR` 兜底、按 Agent 类型自动猜测
 
 **Shipped Theme**:
-当前构建实际交付给用户的应用主题集合（`AVAILABLE_THEMES`）。`feat/ephemeral-session-shell` 交付 `light` 与 `dark`，fresh profile 默认 light；选择写入 localStorage，Main 的原生 title-bar overlay 同步切换。`main` 曾因 Agent TUI 硬编码深色配色而撤下 light；实验分支的 xterm 4.5:1 minimum contrast floor 修复了不可读灰字，独立 Pane Dark pin 继续处理硬编码深色块与浅色 shell 的接缝。主题选择仍不得改写应用自己的 ANSI 或按 Agent 类型自动猜测。
+当前构建实际交付给用户的应用主题集合（`AVAILABLE_THEMES`）。`feat/ephemeral-session-shell` 交付 `light` 与 `dark`，fresh profile 默认 light；选择写入 localStorage，Main 的原生 title-bar overlay 同步切换。`main` 曾因 Agent TUI 硬编码深色配色而撤下 light；实验分支的 xterm 4.5:1 minimum contrast floor 修复了不可读灰字，独立 Pane Dark pin 继续处理硬编码深色块与浅色 shell 的接缝。共享 glass alpha recipe 解析当前主题的语义 surface；暗色 active Session、`New session` 与 Files search 只比 rail 高 4–16 RGB levels，既保留层级又不形成白色贴片。主题选择仍不得改写应用自己的 ANSI 或按 Agent 类型自动猜测。
 _Avoid_: 删除任一主题实现、用 CSS 覆盖应用自己的 RGB、按 Agent 猜测主题、把 Pane palette 与 App theme 合并
 
 **Host Scrollback**:

@@ -17,6 +17,30 @@
   --raised: #ffffff;
   --control: #f7f6f1;
 
+  /*
+   * Glass fills deliberately derive from the current theme's raised surface.
+   * Keeping the alpha recipe here prevents the light prototype's white glass
+   * from leaking into the dark shell.
+   */
+  --glass-inset-highlight: color-mix(
+    in srgb,
+    var(--raised) 92%,
+    transparent
+  );
+  --glass-active-session: color-mix(
+    in srgb,
+    var(--raised) 70%,
+    transparent
+  );
+  --glass-control: color-mix(in srgb, var(--raised) 56%, transparent);
+  --glass-search: color-mix(in srgb, var(--raised) 62%, transparent);
+  --glass-dialog: color-mix(in srgb, var(--raised) 82%, transparent);
+  --glass-divider: color-mix(
+    in srgb,
+    var(--border-pane) 83%,
+    transparent
+  );
+
   /* Borders */
   --border: #d8d6ce;
   --border-soft: #e5e3dd;
@@ -1545,7 +1569,7 @@ p {
 }
 
 .brand-button svg {
-  color: #343b40;
+  color: var(--toolbar-icon);
 }
 
 .workspace-selector {
@@ -1560,11 +1584,11 @@ p {
   max-width: min(660px, calc(100% - 470px));
   gap: 0;
   overflow: hidden;
-  border: 1px solid rgb(179 188 197 / 60%);
+  border: 1px solid var(--border-pane);
   border-radius: 15px;
-  background: rgb(255 255 255 / 72%);
+  background: color-mix(in srgb, var(--raised) 72%, transparent);
   box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 92%),
+    inset 0 1px 0 var(--glass-inset-highlight),
     0 9px 26px rgb(44 54 64 / 10%);
   backdrop-filter: blur(28px) saturate(122%);
   transform: translateX(-50%);
@@ -1593,14 +1617,14 @@ p {
   border-right: 0;
   border-bottom: 0;
   border-radius: 0;
-  background: rgb(255 255 255 / 34%);
+  background: color-mix(in srgb, var(--raised) 34%, transparent);
   box-shadow: none;
 }
 
 .workspace-create-button {
   order: 3;
   padding: 0 14px;
-  border-left: 1px solid rgb(179 188 197 / 48%);
+  border-left: 1px solid var(--glass-divider);
   color: #1477aa;
 }
 
@@ -1608,7 +1632,7 @@ p {
   order: 2;
   min-width: 38px;
   padding: 0;
-  border-left: 1px solid rgb(179 188 197 / 36%);
+  border-left: 1px solid var(--glass-divider);
 }
 
 .window-title {
@@ -1627,7 +1651,7 @@ p {
 .window-actions .tabs-toggle,
 .window-actions .files-toggle {
   display: none;
-  background: rgb(255 255 255 / 66%);
+  background: color-mix(in srgb, var(--raised) 66%, transparent);
   box-shadow: var(--shadow-card);
 }
 
@@ -1666,7 +1690,7 @@ p {
   border-radius: 18px;
   background: var(--sidebar);
   box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 92%),
+    inset 0 1px 0 var(--glass-inset-highlight),
     0 18px 44px rgb(43 53 62 / 11%);
   backdrop-filter: blur(30px) saturate(118%);
   -webkit-backdrop-filter: blur(30px) saturate(118%);
@@ -1683,7 +1707,7 @@ p {
 .panel-heading {
   min-height: 50px;
   padding: 0 12px 0 18px;
-  color: #5f6971;
+  color: var(--section-label);
   font-size: 10px;
   letter-spacing: 0.06em;
 }
@@ -1704,16 +1728,16 @@ p {
 }
 
 .session-row.active {
-  background: rgb(255 255 255 / 70%);
+  background: var(--glass-active-session);
 }
 
 .new-session-button {
   min-height: 46px;
   margin-top: 8px;
   padding: 0 13px;
-  border-color: rgb(187 196 204 / 54%);
+  border-color: var(--border-pane);
   border-radius: 11px;
-  background: rgb(255 255 255 / 56%);
+  background: var(--glass-control);
   box-shadow: 0 5px 15px rgb(47 58 67 / 5%);
 }
 
@@ -1723,7 +1747,7 @@ p {
 
 .section-label {
   padding: 16px 4px 9px;
-  border-top-color: rgb(187 196 204 / 45%);
+  border-top-color: var(--glass-divider);
 }
 
 .roadmap-row {
@@ -1737,7 +1761,7 @@ p {
   justify-content: space-between;
   min-height: 54px;
   margin: 0 13px;
-  border-top: 1px solid rgb(187 196 204 / 45%);
+  border-top: 1px solid var(--glass-divider);
 }
 
 .sidebar-footer .icon-button:disabled {
@@ -1779,7 +1803,7 @@ p {
   min-height: 38px;
   margin: 0 11px 10px;
   border-radius: 19px;
-  background: rgb(255 255 255 / 62%);
+  background: var(--glass-search);
 }
 
 .file-tree {
@@ -1794,13 +1818,19 @@ p {
 
 .snapshot-note {
   padding: 11px 14px 13px;
-  border-top-color: rgb(187 196 204 / 45%);
+  border-top-color: var(--glass-divider);
 }
 
-.workspace-dialog,
-.error-panel {
+.workspace-dialog {
   border-color: var(--border-pane);
-  background: rgb(255 255 255 / 82%);
+  background: var(--glass-dialog);
+  backdrop-filter: blur(30px) saturate(120%);
+  -webkit-backdrop-filter: blur(30px) saturate(120%);
+}
+
+.error-panel {
+  border-color: var(--error-border);
+  background: var(--error-bg);
   backdrop-filter: blur(30px) saturate(120%);
   -webkit-backdrop-filter: blur(30px) saturate(120%);
 }

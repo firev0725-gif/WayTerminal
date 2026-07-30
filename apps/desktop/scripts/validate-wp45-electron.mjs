@@ -61,6 +61,18 @@ const deployRoot = path.join(rootsDirectory, 'Deploy');
 const missingRoot = path.join(rootsDirectory, 'MissingRoot');
 const reportPath = path.join(validationDirectory, 'report.json');
 const screenshotPath = process.env['WAYTERMINAL_VALIDATION_SCREENSHOT'];
+const screenshotTheme =
+  process.env['WAYTERMINAL_VALIDATION_SCREENSHOT_THEME'];
+const screenshotContent =
+  process.env['WAYTERMINAL_VALIDATION_SCREENSHOT_CONTENT'] ?? 'codex';
+const screenshotWidth = Number.parseInt(
+  process.env['WAYTERMINAL_VALIDATION_SCREENSHOT_WIDTH'] ?? '1704',
+  10
+);
+const screenshotHeight = Number.parseInt(
+  process.env['WAYTERMINAL_VALIDATION_SCREENSHOT_HEIGHT'] ?? '923',
+  10
+);
 if (screenshotPath !== undefined) {
   assert.equal(
     path.isAbsolute(screenshotPath),
@@ -68,6 +80,35 @@ if (screenshotPath !== undefined) {
     `Validation screenshot path must be absolute: ${screenshotPath}`
   );
   mkdirSync(path.dirname(screenshotPath), { recursive: true });
+  assert.match(
+    screenshotContent,
+    /^(?:codex|shell)$/u,
+    `Invalid screenshot content: ${screenshotContent}`
+  );
+  assert.ok(
+    Number.isInteger(screenshotWidth) &&
+      screenshotWidth >= 800 &&
+      screenshotWidth <= 3840,
+    `Invalid screenshot width: ${screenshotWidth}`
+  );
+  assert.ok(
+    Number.isInteger(screenshotHeight) &&
+      screenshotHeight >= 600 &&
+      screenshotHeight <= 2160,
+    `Invalid screenshot height: ${screenshotHeight}`
+  );
+}
+if (screenshotTheme !== undefined) {
+  assert.notEqual(
+    screenshotPath,
+    undefined,
+    'WAYTERMINAL_VALIDATION_SCREENSHOT_THEME requires a screenshot path'
+  );
+  assert.match(
+    screenshotTheme,
+    /^(?:dark|light)$/u,
+    `Invalid screenshot theme: ${screenshotTheme}`
+  );
 }
 const ansiCsiPattern = new RegExp(
   `${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`,
@@ -465,6 +506,84 @@ async function reloadRenderer(client) {
     20_000
   );
   await installDataCapture(client);
+}
+
+async function applyStoredTheme(client, theme) {
+  await client.evaluate(`
+    localStorage.setItem('wayterminal.theme', ${JSON.stringify(theme)})
+  `);
+  await reloadRenderer(client);
+  return await waitFor(
+    async () =>
+      (await client.evaluate(
+        `document.documentElement.dataset['theme'] ?? null`
+      )) === theme,
+    `stored ${theme} theme applied after Renderer reload`,
+    20_000
+  );
+}
+
+async function assertDarkGlassTones(client) {
+  const evidence = await client.evaluate(`
+    (() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1;
+      canvas.height = 1;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      if (context === null) throw new Error('Canvas 2D context is unavailable');
+      const read = (selector) => {
+        const element = document.querySelector(selector);
+        if (!(element instanceof HTMLElement)) {
+          throw new Error('Missing dark-glass surface: ' + selector);
+        }
+        const style = getComputedStyle(element);
+        context.clearRect(0, 0, 1, 1);
+        context.fillStyle = style.backgroundColor;
+        context.fillRect(0, 0, 1, 1);
+        return {
+          color: style.backgroundColor,
+          rgba: [...context.getImageData(0, 0, 1, 1).data],
+          boxShadow: style.boxShadow
+        };
+      };
+      return {
+        sidebar: read('.session-sidebar'),
+        activeSession: read('.session-row.active'),
+        newSession: read('.new-session-button'),
+        fileSearch: read('.file-search')
+      };
+    })()
+  `);
+  const backdrop = evidence.sidebar.rgba;
+  for (const [name, surface] of Object.entries({
+    activeSession: evidence.activeSession,
+    newSession: evidence.newSession,
+    fileSearch: evidence.fileSearch
+  })) {
+    const [red, green, blue, alphaByte] = surface.rgba;
+    assert.ok(
+      Math.max(red, green, blue) <= 64,
+      `${name} retained a light-theme fill in dark mode: ${surface.color}`
+    );
+    assert.ok(
+      Math.max(red, green, blue) - Math.min(red, green, blue) <= 1,
+      `${name} must stay achromatic in dark mode: ${surface.color}`
+    );
+    const alpha = alphaByte / 255;
+    const composited = Math.round(red * alpha + backdrop[0] * (1 - alpha));
+    const delta = composited - backdrop[0];
+    assert.ok(
+      delta >= 4 && delta <= 16,
+      `${name} must remain distinct without becoming a bright slab: ` +
+        `${surface.color} over ${evidence.sidebar.color} produced ${delta}`
+    );
+  }
+  assert.doesNotMatch(
+    evidence.sidebar.boxShadow,
+    /rgba?\(255, 255, 255/gu,
+    `dark sidebar retained a white inset highlight: ${evidence.sidebar.boxShadow}`
+  );
+  return evidence;
 }
 
 async function installDataCapture(client) {
@@ -2079,8 +2198,8 @@ function compactTerminalText(text) {
 }
 
 async function captureRendererScreenshot(client, outputPath) {
-  const width = 1704;
-  const height = 923;
+  const width = screenshotWidth;
+  const height = screenshotHeight;
   await client.send('Emulation.setDeviceMetricsOverride', {
     width,
     height,
@@ -2393,45 +2512,61 @@ try {
       `no PTY parsing, ANSI rewriting, or Agent-type palette inference`
   );
 
+  if (screenshotTheme !== undefined) {
+    await applyStoredTheme(cdp, screenshotTheme);
+    if (screenshotTheme === 'dark') {
+      const darkGlass = await assertDarkGlassTones(cdp);
+      record(
+        'dark glass controls stay restrained',
+        `active Session ${darkGlass.activeSession.color}, New session ` +
+          `${darkGlass.newSession.color}, Files search ` +
+          `${darkGlass.fileSearch.color}; each stays achromatic and within ` +
+          '4-16 RGB levels of its sidebar'
+      );
+    }
+  }
+
   if (screenshotPath !== undefined) {
-    expectOk(
-      await cdp.evaluate(`
-        window.wayterminal.terminal.write(
-          ${JSON.stringify({
+    if (screenshotContent === 'codex') {
+      expectOk(
+        await cdp.evaluate(`
+          window.wayterminal.terminal.write(
+            ${JSON.stringify({
+              runId: live.run.id,
+              data: '\u0003\r'
+            })}
+          )
+        `),
+        'terminal.write(glass-shell clear pending input)'
+      );
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const captureCommand =
+        `Set-Location -LiteralPath ${JSON.stringify(projectRoot)}; codex\r`;
+      expectOk(
+        await cdp.evaluate(`
+          window.wayterminal.terminal.write(${JSON.stringify({
             runId: live.run.id,
-            data: '\u0003\r'
-          })}
-        )
-      `),
-      'terminal.write(glass-shell clear pending input)'
-    );
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    const captureCommand =
-      `Set-Location -LiteralPath ${JSON.stringify(projectRoot)}; codex\r`;
-    expectOk(
-      await cdp.evaluate(`
-        window.wayterminal.terminal.write(${JSON.stringify({
-          runId: live.run.id,
-          data: captureCommand
-        })})
-      `),
-      'terminal.write(glass-shell capture content)'
-    );
-    await waitFor(
-      async () => {
-        const events = await cdp.evaluate(
-          'window.__wp45DataEvents ?? []'
-        );
-        return compactTerminalText(
-          events
-            .filter((event) => event.runId === live.run.id)
-            .map((event) => event.data)
-            .join('')
-        ).includes('OpenAI Codex');
-      },
-      'glass-shell Codex capture content',
-      40_000
-    );
+            data: captureCommand
+          })})
+        `),
+        'terminal.write(glass-shell capture content)'
+      );
+      await waitFor(
+        async () => {
+          const events = await cdp.evaluate(
+            'window.__wp45DataEvents ?? []'
+          );
+          return compactTerminalText(
+            events
+              .filter((event) => event.runId === live.run.id)
+              .map((event) => event.data)
+              .join('')
+          ).includes('OpenAI Codex');
+        },
+        'glass-shell Codex capture content',
+        40_000
+      );
+    }
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     const captureViewport = await captureRendererScreenshot(
       cdp,
@@ -2439,7 +2574,8 @@ try {
     );
     record(
       'glass-shell implementation screenshot',
-      `${screenshotPath} at ${captureViewport.width}x${captureViewport.height} CSS pixels`
+      `${screenshotPath} at ${captureViewport.width}x${captureViewport.height} ` +
+        `CSS pixels with ${screenshotContent} content`
     );
     const responsiveResults = await assertGlassShellResponsive(cdp);
     record(
@@ -2617,32 +2753,34 @@ try {
 
     if (screenshotPath !== undefined) {
       const restartedRun = restarted.liveRuns[0].run;
-      const captureCommand =
-        `Set-Location -LiteralPath ${JSON.stringify(projectRoot)}; codex\r`;
-      expectOk(
-        await cdp.evaluate(`
-          window.wayterminal.terminal.write(${JSON.stringify({
-            runId: restartedRun.id,
-            data: captureCommand
-          })})
-        `),
-        'terminal.write(post-restart capture content)'
-      );
-      await waitFor(
-        async () => {
-          const events = await cdp.evaluate(
-            'window.__wp45DataEvents ?? []'
-          );
-          return compactTerminalText(
-            events
-              .filter((event) => event.runId === restartedRun.id)
-              .map((event) => event.data)
-              .join('')
-          ).includes('OpenAI Codex');
-        },
-        'post-restart Codex capture content',
-        40_000
-      );
+      if (screenshotContent === 'codex') {
+        const captureCommand =
+          `Set-Location -LiteralPath ${JSON.stringify(projectRoot)}; codex\r`;
+        expectOk(
+          await cdp.evaluate(`
+            window.wayterminal.terminal.write(${JSON.stringify({
+              runId: restartedRun.id,
+              data: captureCommand
+            })})
+          `),
+          'terminal.write(post-restart capture content)'
+        );
+        await waitFor(
+          async () => {
+            const events = await cdp.evaluate(
+              'window.__wp45DataEvents ?? []'
+            );
+            return compactTerminalText(
+              events
+                .filter((event) => event.runId === restartedRun.id)
+                .map((event) => event.data)
+                .join('')
+            ).includes('OpenAI Codex');
+          },
+          'post-restart Codex capture content',
+          40_000
+        );
+      }
       await new Promise((resolve) => setTimeout(resolve, 1_500));
       const captureViewport = await captureRendererScreenshot(
         cdp,
@@ -2650,7 +2788,9 @@ try {
       );
       record(
         'post-restart ephemeral shell screenshot',
-        `${screenshotPath} at ${captureViewport.width}x${captureViewport.height} CSS pixels with one automatically started Shell 1`
+        `${screenshotPath} at ${captureViewport.width}x${captureViewport.height} ` +
+          `CSS pixels with one automatically started Shell 1 and ` +
+          `${screenshotContent} content`
       );
     }
 
@@ -2770,6 +2910,7 @@ try {
     true,
     `dark shell surfaces must stay achromatic, got ${darkSurfaces.xtermBackground}`
   );
+  const darkGlass = await assertDarkGlassTones(cdp);
 
   // Round-trip back explicitly rather than clearing the key: the OS preference
   // on a validation host is unknown, and the rest of the matrix should not
@@ -2811,7 +2952,7 @@ try {
   );
   record(
     'both shells stay coherent end to end',
-    `fresh profile boots light (--paper ${lightSurfaces.paper}, xterm ${lightSurfaces.xtermBackground}, viewport gutter ${lightSurfaces.viewportBackground}) with one reachable toggle; a stored dark choice survived a Renderer reload with achromatic surfaces (--paper ${darkSurfaces.paper}, xterm ${darkSurfaces.xtermBackground}); a stored light choice restored the glass shell; Main logged ui.theme.applied for both shells`
+    `fresh profile boots light (--paper ${lightSurfaces.paper}, xterm ${lightSurfaces.xtermBackground}, viewport gutter ${lightSurfaces.viewportBackground}) with one reachable toggle; a stored dark choice survived a Renderer reload with achromatic surfaces (--paper ${darkSurfaces.paper}, xterm ${darkSurfaces.xtermBackground}) and restrained controls (active Session ${darkGlass.activeSession.color}, New session ${darkGlass.newSession.color}, Files search ${darkGlass.fileSearch.color}); a stored light choice restored the glass shell; Main logged ui.theme.applied for both shells`
   );
   await stopSession(cdp, newSessionId);
   const firstRunId = live.run.id;
