@@ -12,6 +12,7 @@ import type {
 import type { PromptApi } from '../src-shared/prompt-contract';
 import type { TerminalApi } from '../src-shared/terminal-contract';
 import type { UiApi } from '../src-shared/ui-contract';
+import type { WorkspaceFilesApi } from '../src-shared/workspace-files-contract';
 
 declare global {
   interface Window {
@@ -23,6 +24,7 @@ declare global {
       readonly workspace: InteractionWorkspaceApi;
       readonly session: SessionApi;
       readonly layout: LayoutApi;
+      readonly files: WorkspaceFilesApi;
       readonly ui: UiApi;
     };
   }

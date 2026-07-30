@@ -4,7 +4,7 @@ WayTerminal 管理本地终端型 Coding Agent 的工作槽位及其执行生命
 
 ## Experimental UI and lifecycle branch (2026-07-30)
 
-`feat/ephemeral-session-shell` 继承 `prototype/fullscreen-glass-shell` 的珍珠白半透明全面屏原型，并实现用户确认的紧凑布局与生命周期：Workspace 控件进入左侧栏，顶部右侧只保留主题／Session／Files，Session 右键菜单承载 Split、Repaint 和 Close，底部 Dock 与 Prompt Composer 不再出现。Workspace 跨应用重启保留；Session、Run、Layout、Prompt Draft 与 Prompt History 在完整启动时原子清除，Renderer 随后创建并启动唯一 `Shell 1`。light／dark 应用主题和 Session 独立面板配色都保留。该实验不改写 `main` 与 Preview 的既有验证证据；决策见 ADR-0012，交接见 `docs/implementation/ephemeral-session-shell-handoff.md`。
+`feat/ephemeral-session-shell` 继承 `prototype/fullscreen-glass-shell` 的珍珠白半透明全面屏原型，并实现用户确认的终端优先布局与生命周期：Workspace 控件进入左侧栏，顶部右侧只保留主题／Session／Files 并贴近原生窗口按钮，Session 右键菜单承载 Split、Repaint 和 Close，终端标题行、AGENTS 路线图、底部 Dock 与 Prompt Composer 均不再出现。FILES 懒加载 Active Workspace 的真实目录，并只允许 Main 在精确 Root 内调用默认应用打开文件。Workspace 跨应用重启保留；Session、Run、Layout、Prompt Draft 与 Prompt History 在完整启动时原子清除，Renderer 随后创建并启动唯一 `Shell 1`。light／dark 应用主题和 Session 独立面板配色都保留。该实验不改写 `main` 与 Preview 的既有验证证据；决策见 ADR-0012／ADR-0013，交接见 `docs/implementation/ephemeral-session-shell-handoff.md`。
 
 ## Language
 
@@ -19,6 +19,14 @@ _Avoid_: 当前目录、应用启动目录、隐式 `process.cwd()`
 **Active Workspace**:
 当前在 Renderer 中可见并接收新建 Session、分屏和交互目标的 Workspace；其他 Workspace 可以同时拥有仍在运行的 Run。
 _Avoid_: Primary Workspace、唯一运行中的 Workspace、Current Working Directory
+
+**Workspace File View**:
+右侧 FILES 中对精确 Active Workspace Root 的按层懒加载视图。Renderer 只持有 Workspace UUID、规范化相对路径和条目元数据；Main 每次从 Persistence 解析 Root，并拒绝绝对路径、`..`、Root 外 canonical target 与符号链接／junction 逃逸。切换 Workspace 会清空旧树及迟到响应。
+_Avoid_: Project Snapshot、应用仓库树、递归索引、Renderer 文件系统权限、隐式 Active Workspace 回退
+
+**Default Application File Open**:
+用户双击 Workspace File View 中的文件或聚焦后按 Enter，Main 在重新验证 canonical target 位于精确 Workspace Root 且为文件后调用 Electron `shell.openPath()`。任何 OS 返回文本或异常都是可见的类型化失败；目录、Root 外路径和无关联应用不得静默回退。
+_Avoid_: 内置编辑器、单击即打开、任意绝对路径打开、Renderer `shell` 能力、错误时改用其他应用
 
 **Session**:
 Workspace 中由用户命名、仅在当前 Electron Main 生命周期内保持身份的工作槽位；SQLite 为 Renderer reload、Workspace 切换和 Main 权威关系提供支持，但完整应用重启会永久删除该身份及其 Run、Layout 和 Prompt 数据。

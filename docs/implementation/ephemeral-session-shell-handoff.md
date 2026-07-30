@@ -14,6 +14,12 @@ smaller, terminal-first chrome:
 - Workspace switch/create/rename belongs inside the left Session rail.
 - Theme, Session-rail visibility, and Files visibility belong at the right of
   the title bar, immediately before the native Windows caption area.
+- The terminal heading row (Workspace path, Shell title, Shell Profile, Pane
+  Palette, and encoding) is absent so the xterm surface owns the center height.
+- The left AGENTS roadmap is hidden completely with no placeholder; its visible
+  delivery is indefinitely deferred.
+- FILES lists the exact Active Workspace Root and lazily expands directories.
+  Double-clicking a file opens it with the OS default application.
 - Split H, Split V, Repaint, and Close belong to the exact Session's right-click
   menu.
 - Start, Stop, Restart, Prompt, and the entire bottom command dock are absent.
@@ -26,8 +32,9 @@ smaller, terminal-first chrome:
 - A Renderer-only reload is not a full restart and must preserve/re-attach the
   exact Main-owned Runs.
 
-ADR-0012 is authoritative for the lifecycle change. It supersedes ADR-0008 and
-the cross-restart durability portion of ADR-0002 on this branch without rewriting
+ADR-0012 is authoritative for the lifecycle change. ADR-0013 is authoritative
+for the Workspace file boundary. ADR-0012 supersedes ADR-0008 and the
+cross-restart durability portion of ADR-0002 on this branch without rewriting
 the immutable `main`／Preview evidence.
 
 ## Implemented lifecycle
@@ -81,13 +88,20 @@ active Run exists. UI no longer exposes a prerequisite Stop control.
   no current Renderer surface. Startup cleanup removes their per-Session data.
 - Internal start/stop IPC remains for lifecycle orchestration and validation; it
   is not a visible product concept.
+- `WorkspaceFilesApi` is a separate narrow Preload boundary. Main resolves the
+  persisted Workspace Root, canonicalizes each requested target, rejects
+  absolute/traversal/symlink escape, and opens only a verified file. Renderer
+  never receives arbitrary filesystem or Electron `shell` capability.
 
 ## Implemented shell layout
 
 - `48 px` title bar with WayTerminal brand left and theme／Session／Files right.
-- Workspace selector, New Workspace, rename, Sessions, and Agent roadmap share
-  the left translucent rail.
-- Terminal pane has a compact `42 px` heading and one remaining content row.
+- The action group ends `142.4 px` before the window edge, directly beside the
+  native caption reserve rather than an implicit fourth CSS grid column.
+- Workspace selector, New Workspace, rename, and Sessions share the left
+  translucent rail. The AGENTS roadmap has no rendered node or placeholder.
+- Terminal pane has one full-height content row. The old `42 px` terminal
+  heading is not rendered and `.terminal-surface` explicitly owns grid row 1.
 - xterm reaches the bottom of the workspace; no Prompt or status row exists.
 - Session `×` directly invokes combined close and is never disabled merely
   because the PTY is running.
@@ -101,43 +115,53 @@ active Run exists. UI no longer exposes a prerequisite Stop control.
   `800 px`, both rails collapse.
 - Light and dark application themes remain available. A fresh profile defaults
   to light; per-Session `follow-app`／light／dark pane palettes remain independent.
+- FILES resets on Workspace switch, lists one directory level at a time, shows
+  the exact Root path, and surfaces typed list/open failures in place.
 
 ## Visual truth and design QA
 
-- Full-layout user reference:
-  `docs/implementation/ephemeral-shell-layout-reference.png`
-- Focused title-bar user reference:
-  `docs/implementation/ephemeral-shell-titlebar-reference.png`
+- Full current-state user reference:
+  `docs/implementation/live-workspace-files-reference-full.png`
+- Focused user references:
+  `docs/implementation/remove-terminal-heading-reference.png`,
+  `docs/implementation/titlebar-actions-right-reference.png`, and
+  `docs/implementation/hide-agents-roadmap-reference.png`
 - Final real Electron capture after a full restart:
-  `docs/implementation/ephemeral-session-shell-pass1.png`
+  `docs/implementation/live-workspace-files-pass1.png`
+- Combined source／implementation QA input:
+  `docs/implementation/live-workspace-files-design-comparison.png`
 - QA report: `design-qa.md`
 
 The final `1704 x 923` capture has exactly one automatically running `Shell 1`.
-The measured terminal surface covers **91.7%** of workspace height. Design QA
-compared the full layout and focused title bar in normalized combined inputs and
-finished with no actionable P0／P1／P2 findings (`final result: passed`). No source
-or earlier prototype image was deleted.
+The measured terminal surface covers **97.2%** of workspace height. The heading
+and AGENTS roadmap both have zero DOM nodes; the action group ends `142.4 px`
+before native controls. Design QA compared all four user references and the
+final implementation in one input and finished with no actionable P0／P1／P2
+findings (`final result: passed`). No source or earlier prototype image was
+deleted.
 
 ## Validation completed
 
 Final source gate on this branch:
 
-- `pnpm exec vitest run` — **400/400** tests across **48/48** files.
+- `pnpm exec vitest run` — **415/415** tests across **51/51** files.
 - `pnpm lint` — passed.
 - `pnpm typecheck` — passed.
 - `pnpm build` — passed.
-- Focused real Electron matrix — **13/13** recorded checks passed.
+- Focused real Electron matrix — **14/14** recorded checks passed.
 
 Final Electron report on the originating machine:
 
-`C:\Users\11918\AppData\Local\Temp\wayterminal-ephemeral-shell-validation-20260730065041\report.json`
+`C:\Users\11918\AppData\Local\Temp\wayterminal-workspace-files-shell-validation-20260730072104\report.json`
 
 The Electron matrix proves:
 
 - Profile single-instance ownership and fresh database behavior;
 - two durable Workspaces and equivalent-root rejection;
-- left-rail Workspace controls, right title-bar actions, no Prompt／dock, and
-  terminal geometry;
+- real Active Workspace root listing, lazy nested directory expansion, stale
+  project-snapshot copy removal, and a default-application file affordance;
+- left-rail Workspace controls, right title-bar actions, zero terminal-heading／
+  AGENTS nodes, no Prompt／dock, and **97.2%** terminal geometry;
 - Ctrl+V and Shift+Insert exact clipboard delivery;
 - 4.58:1 rendered contrast over an Agent-hardcoded `rgb(41,41,41)` band;
 - 1120／800 responsive collapse;
@@ -150,9 +174,9 @@ The Electron matrix proves:
 Exact focused validation command from PowerShell:
 
 ```powershell
-$env:WAYTERMINAL_VALIDATION_NAME='ephemeral-shell'
+$env:WAYTERMINAL_VALIDATION_NAME='workspace-files-shell'
 $env:WAYTERMINAL_VALIDATION_FOCUS_ONLY='1'
-$env:WAYTERMINAL_VALIDATION_SCREENSHOT=(Resolve-Path 'docs\implementation').Path + '\ephemeral-session-shell-pass1.png'
+$env:WAYTERMINAL_VALIDATION_SCREENSHOT=(Resolve-Path 'docs\implementation').Path + '\live-workspace-files-pass1.png'
 node apps/desktop/scripts/validate-wp45-electron.mjs
 ```
 
@@ -179,7 +203,8 @@ matrices. Packaged gates were not run in this round.
 3. Decide later whether to delete dormant Prompt UI infrastructure or reintroduce
    it in a non-dock form. Its current absence is deliberate; its safe delivery
    contracts remain.
-4. Replace the Files snapshot only in its own filesystem-provider work package.
+4. Keep FILES intentionally shallow. Built-in editing, recursive indexing,
+   rename, delete, drag/drop, and file-content IPC remain outside scope.
 5. Run packaged matrices only after the source matrix has been updated to the
    chosen lifecycle semantics.
 
@@ -198,10 +223,11 @@ pnpm build
 Read in this order before changing behavior:
 
 1. `docs/adr/0012-ephemeral-sessions-and-automatic-shell-on-launch.md`
-2. this handoff
-3. `design-qa.md`
-4. `AGENTS.md` and `CONTEXT.md`
-5. `docs/implementation/fullscreen-glass-shell-handoff.md` for the inherited
+2. `docs/adr/0013-scope-workspace-files-and-default-application-open.md`
+3. this handoff
+4. `design-qa.md`
+5. `AGENTS.md` and `CONTEXT.md`
+6. `docs/implementation/fullscreen-glass-shell-handoff.md` for the inherited
    visual and terminal-compatibility work
 
 Do not rerun the packaged installer matrix casually on a machine with another

@@ -2,6 +2,7 @@ import {
   app,
   dialog,
   ipcMain,
+  shell,
   type BrowserWindow,
   type Event
 } from 'electron';
@@ -11,6 +12,7 @@ import { registerAgentStatusIpcHandlers } from './ipc/agent-status-ipc';
 import { registerInteractionIpcHandlers } from './ipc/interaction-ipc';
 import { registerPromptIpcHandlers } from './ipc/prompt-ipc';
 import { registerUiIpcHandlers } from './ipc/ui-ipc';
+import { registerWorkspaceFilesIpcHandlers } from './ipc/workspace-files-ipc';
 import { registerWorkspaceSessionIpcHandlers } from './ipc/workspace-session-ipc';
 import {
   SessionInteractionModel,
@@ -47,6 +49,7 @@ import {
   SessionRuntimeError
 } from './runtime/session-runtime';
 import { createMainWindow } from './window/create-main-window';
+import { WorkspaceFileService } from './workspace-files/workspace-file-service';
 
 const ptyManager = new PtyManager();
 const SHUTDOWN_GRACEFUL_DEADLINE_MS = 2_000;
@@ -62,6 +65,7 @@ let unregisterInteractionIpc: (() => void) | null = null;
 let unregisterPromptIpc: (() => void) | null = null;
 let unregisterTerminalIpc: (() => void) | null = null;
 let unregisterUiIpc: (() => void) | null = null;
+let unregisterWorkspaceFilesIpc: (() => void) | null = null;
 let unregisterWorkspaceSessionIpc: (() => void) | null = null;
 const shutdownCoordinator = new ApplicationShutdownCoordinator({
   getActiveRunCount: getShutdownRunCount,
@@ -344,6 +348,18 @@ function installApplicationLifecycle(
           }
         }
       });
+    unregisterWorkspaceFilesIpc =
+      registerWorkspaceFilesIpcHandlers({
+        ipcMain,
+        service: new WorkspaceFileService({
+          workspaceReader: persistence,
+          opener: {
+            async openPath(absolutePath) {
+              return await shell.openPath(absolutePath);
+            }
+          }
+        })
+      });
     unregisterUiIpc = registerUiIpcHandlers({
       ipcMain,
       getWindow: () => mainWindow
@@ -378,6 +394,7 @@ function installApplicationLifecycle(
         unregisterPromptIpc === null &&
         unregisterTerminalIpc === null &&
         unregisterUiIpc === null &&
+        unregisterWorkspaceFilesIpc === null &&
         unregisterWorkspaceSessionIpc === null)
     ) {
       return;
@@ -408,6 +425,7 @@ async function teardownApplication(): Promise<void> {
     | 'interaction-ipc-unregister'
     | 'prompt-ipc-unregister'
     | 'ui-ipc-unregister'
+    | 'workspace-files-ipc-unregister'
     | 'workspace-ipc-unregister'
     | 'persistence-close'
     | 'runtime-release' = 'terminal-ipc-unregister';
@@ -435,6 +453,11 @@ async function teardownApplication(): Promise<void> {
     if (unregisterUiIpc !== null) {
       unregisterUiIpc();
       unregisterUiIpc = null;
+    }
+    phase = 'workspace-files-ipc-unregister';
+    if (unregisterWorkspaceFilesIpc !== null) {
+      unregisterWorkspaceFilesIpc();
+      unregisterWorkspaceFilesIpc = null;
     }
     phase = 'workspace-ipc-unregister';
     if (unregisterWorkspaceSessionIpc !== null) {

@@ -1,4 +1,131 @@
-# Ephemeral Session fullscreen shell design QA
+# Terminal-first live Workspace files design QA
+
+final result: passed
+
+## Comparison target
+
+- Full user reference:
+  `docs/implementation/live-workspace-files-reference-full.png`
+- Focused user references:
+  `docs/implementation/remove-terminal-heading-reference.png`,
+  `docs/implementation/titlebar-actions-right-reference.png`, and
+  `docs/implementation/hide-agents-roadmap-reference.png`
+- Final real Electron screenshot after a full application restart:
+  `docs/implementation/live-workspace-files-pass1.png`
+- Source and implementation inspected together in one comparison input:
+  `docs/implementation/live-workspace-files-design-comparison.png`
+
+The full reference is authoritative for the accepted pearl-white glass shell.
+The three later focused references and written instructions are authoritative
+for the intentional differences: remove the terminal heading, move title-bar
+actions next to native controls, hide AGENTS without a placeholder, and replace
+the static FILES tree with the Active Workspace.
+
+## Viewport, density, and state
+
+- Full source: `1920 x 1020` pixels.
+- Implementation: `1704 x 923` CSS pixels at `devicePixelRatio = 1`.
+- Combined QA input: `1920 x 1250`; the source and implementation full views
+  preserve aspect ratio and are bicubic-scaled to equal `900 px` widths. The
+  three focused references remain separately legible below them.
+- State: light application theme; Session and Files rails visible; one newly
+  created, automatically running `Shell 1` after a real Main-process restart;
+  real Codex v0.146.0 content; current validation Workspace root in FILES.
+
+## Findings
+
+No actionable P0, P1, or P2 finding remains.
+
+- Layout and density: xterm begins at the top of the center card and reaches its
+  bottom. Runtime geometry measures `.terminal-surface` at **97.2%** of total
+  workspace height; the remaining difference is the fullscreen canvas padding,
+  not hidden terminal chrome. The old terminal heading has zero DOM nodes.
+- Left rail: Workspace and Sessions retain the accepted hierarchy. The AGENTS
+  roadmap has zero DOM nodes and leaves no heading, divider, status labels, or
+  placeholder; the Session list receives the flexible remaining height and the
+  quiet footer stays anchored at the bottom.
+- Title bar: theme／Session／Files form one compact right-aligned group. Its right
+  edge ends **142.4 px** before the Renderer edge, immediately before the native
+  Windows caption reserve. The old `grid-column: 4` implicit-column drift is
+  gone.
+- FILES: the captured rows are the validation Workspace's real `live-folder`
+  and `workspace-live.txt`, not the WayTerminal repository scaffold. The exact
+  Workspace Root is shown in the footer; directories expand lazily. File rows
+  communicate double-click default-application open and also support Enter.
+- Typography, colors, and assets: existing system UI／Cascadia stacks, pearl
+  surfaces, restrained borders, glass blur, semantic cyan／green, and Phosphor
+  icons remain coherent with the accepted design. No placeholder asset, CSS
+  drawing, text-glyph icon, emoji, or decorative gradient was introduced.
+- Responsive behavior: at `1120 px`, Files collapses while both panel toggles
+  remain reachable; at `800 px`, both rails collapse. There is no horizontal
+  document overflow, terminal heading, Prompt Composer, or bottom dock at either
+  boundary.
+
+## Interaction and runtime evidence
+
+The final isolated Electron run passed **14/14** recorded checks in:
+
+`C:\Users\11918\AppData\Local\Temp\wayterminal-workspace-files-shell-validation-20260730072104\report.json`
+
+It proved live root listing, lazy nested expansion, static-snapshot removal,
+title action placement, zero heading／AGENTS nodes, terminal coverage, responsive
+collapse, exact clipboard delivery, contrast, exact-Session context menu,
+one-action running-Session close, and a full restart producing one new running
+`Shell 1`. The real matrix deliberately did not launch an external editor;
+injected service tests verify that default-application open receives the exact
+canonical in-Root path and exposes OS errors.
+
+Automated source gate:
+
+- `pnpm exec vitest run` — **415/415**, **51/51** files
+- `pnpm lint` — passed
+- `pnpm typecheck` — passed
+- `pnpm build` — passed
+
+## Comparison history
+
+### Initial full-height assertion — blocked
+
+- [P2] Removing the header DOM left the inherited `.terminal-surface {
+  grid-row: 2 }` placement active. CSS created an implicit second row, so the
+  requested space was not fully returned to xterm.
+  - Fix: the final terminal pane declares one row and explicitly assigns the
+    surface to grid row 1. Coverage rose to **97.2%**.
+
+### First post-fix matrix — harness mismatch
+
+- Product geometry, dynamic FILES, heading removal, AGENTS removal, and title-bar
+  placement all passed. A later helper still required the removed Shell Profile
+  `<select>` to decide whether a terminal host was mounted.
+  - Fix: the validation-only helper now reads the active Session row's persisted
+    `powershell-7` metadata. No application assertion was relaxed. A new Profile
+    then passed all 14 checks.
+
+### Final combined comparison — passed
+
+- The source and final screenshot were placed in the same comparison input with
+  the three focused removal／placement references.
+- Center chrome, left roadmap, and static FILES content are absent exactly where
+  requested; the remaining shell preserves the accepted spacing, radius,
+  palette, and hierarchy.
+- No additional visual iteration is required.
+
+## Implementation checklist
+
+- [x] Terminal heading entirely absent
+- [x] Terminal surface explicitly owns the only center grid row
+- [x] AGENTS roadmap absent without placeholder
+- [x] Title actions adjacent to native caption reserve
+- [x] FILES follows the exact Active Workspace Root
+- [x] Lazy directory expansion and visible typed errors
+- [x] Double-click／Enter default-application affordance
+- [x] 1120／800 responsive checks passed
+- [x] Source and implementation inspected in one comparison input
+- [x] No actionable P0／P1／P2 findings remain
+
+---
+
+# Historical Ephemeral Session fullscreen shell design QA
 
 final result: passed
 

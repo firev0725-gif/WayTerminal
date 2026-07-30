@@ -87,6 +87,17 @@ for (const directory of [
 ]) {
   mkdirSync(directory, { recursive: true });
 }
+mkdirSync(path.join(allInOneRoot, 'live-folder'), { recursive: true });
+writeFileSync(
+  path.join(allInOneRoot, 'workspace-live.txt'),
+  'WayTerminal live Workspace file provider validation\n',
+  'utf8'
+);
+writeFileSync(
+  path.join(allInOneRoot, 'live-folder', 'inside.txt'),
+  'Nested live file\n',
+  'utf8'
+);
 
 const report = {
   status: 'running',
@@ -952,12 +963,23 @@ async function assertEphemeralShellGeometry(client) {
         document.querySelector('.window-actions .tabs-toggle'),
         document.querySelector('.window-actions .files-toggle')
       ].map(measure);
+      const measuredTitleActions = titleActions.filter(
+        (measurement) => measurement !== null
+      );
       return {
         newWorkspace: measure(findButton('New Workspace')),
         newSession: measure(findButton('New session')),
         titleActions,
+        titleActionRightGap:
+          window.innerWidth - Math.max(
+            ...measuredTitleActions.map((measurement) => measurement.right)
+          ),
         workspaceInsideSessionSidebar:
           workspacePicker?.closest('.session-sidebar') !== null,
+        terminalHeadingCount:
+          document.querySelectorAll('.terminal-heading').length,
+        agentRoadmapCount:
+          document.querySelectorAll('.roadmap, #adapter-roadmap-heading').length,
         commandDockCount:
           document.querySelectorAll('.terminal-statusbar').length,
         promptComposerCount:
@@ -1008,16 +1030,112 @@ async function assertEphemeralShellGeometry(client) {
     true,
     `title-bar actions are not all reachable: ${JSON.stringify(result.titleActions)}`
   );
+  assert.equal(
+    result.titleActionRightGap >= 128 &&
+      result.titleActionRightGap <= 154,
+    true,
+    `title-bar actions do not end beside the native caption controls: ${JSON.stringify(result)}`
+  );
   assert.equal(result.workspaceInsideSessionSidebar, true);
+  assert.equal(result.terminalHeadingCount, 0, 'terminal heading still exists');
+  assert.equal(result.agentRoadmapCount, 0, 'AGENTS roadmap still exists');
   assert.equal(result.commandDockCount, 0, 'bottom command dock still exists');
   assert.equal(result.promptComposerCount, 0, 'Prompt Composer still exists');
   assert.notEqual(result.geometry, null, 'terminal geometry is missing');
   assert.equal(result.geometry.titlebarHeight <= 48, true);
   assert.equal(result.geometry.paneTopGap <= 10, true);
   assert.equal(result.geometry.paneBottomGap <= 14, true);
-  assert.equal(result.geometry.surfaceCoverage >= 0.9, true);
+  assert.equal(result.geometry.surfaceCoverage >= 0.96, true);
   assert.equal(result.geometry.paneInside, true);
   return result;
+}
+
+async function assertLiveWorkspaceFiles(
+  client,
+  workspaceId,
+  workspaceRoot
+) {
+  const rootEvidence = await waitFor(
+    async () => {
+      const evidence = await client.evaluate(`
+        (async () => {
+          const result = await window.wayterminal.files.listDirectory({
+            workspaceId: ${JSON.stringify(workspaceId)},
+            relativePath: ''
+          });
+          const rows = [...document.querySelectorAll('.file-tree .tree-row')];
+          const marker = rows.find(
+            (row) => row.getAttribute('title')?.startsWith('workspace-live.txt')
+          );
+          const folder = rows.find(
+            (row) => row.getAttribute('title') === 'live-folder'
+          );
+          const rootNote = document.querySelector('.snapshot-note');
+          return {
+            result,
+            markerVisible: marker instanceof HTMLButtonElement,
+            markerTitle: marker?.getAttribute('title') ?? null,
+            folderVisible: folder instanceof HTMLButtonElement,
+            rootNote: rootNote?.getAttribute('title') ?? null,
+            staticSnapshotCopyPresent:
+              document.body.textContent?.includes('Project snapshot') === true
+          };
+        })()
+      `);
+      return evidence.result.ok &&
+        evidence.markerVisible &&
+        evidence.folderVisible
+        ? evidence
+        : null;
+    },
+    'live Workspace root files'
+  );
+  assert.equal(rootEvidence.result.value.workspaceId, workspaceId);
+  assert.equal(rootEvidence.result.value.directory, '');
+  assert.equal(
+    rootEvidence.result.value.entries.some(
+      (entry) => entry.relativePath === 'workspace-live.txt'
+    ),
+    true
+  );
+  assert.equal(rootEvidence.rootNote, workspaceRoot);
+  assert.equal(rootEvidence.staticSnapshotCopyPresent, false);
+
+  await client.evaluate(`
+    (() => {
+      const folder = [...document.querySelectorAll('.file-tree .folder-row')]
+        .find((row) => row.getAttribute('title') === 'live-folder');
+      if (!(folder instanceof HTMLButtonElement)) {
+        throw new Error('live-folder row is missing');
+      }
+      folder.click();
+    })()
+  `);
+  const nestedEvidence = await waitFor(
+    async () => {
+      const evidence = await client.evaluate(`
+        (() => {
+          const nested = [...document.querySelectorAll('.file-tree .file-row')]
+            .find(
+              (row) => row.getAttribute('title')?.startsWith(
+                'live-folder/inside.txt'
+              )
+            );
+          return nested instanceof HTMLButtonElement
+            ? {
+                tagName: nested.tagName,
+                title: nested.getAttribute('title'),
+                text: nested.textContent?.trim() ?? ''
+              }
+            : null;
+        })()
+      `);
+      return evidence;
+    },
+    'lazy nested Workspace files'
+  );
+  assert.match(nestedEvidence.title, /double-click to open/u);
+  return { rootEvidence, nestedEvidence };
 }
 
 async function createSessionFromUi(client) {
@@ -1171,10 +1289,9 @@ async function waitForSessionHost(client, sessionId, title) {
           const activeTitle = document.querySelector(
             '.session-row.active strong'
           )?.textContent?.trim();
-          const powershell = document.querySelector(
-            'select[aria-label="Shell profile"] ' +
-            'option[value="powershell-7"]'
-          );
+          const activeShellProfile = document.querySelector(
+            '.session-row.active .session-copy small'
+          )?.textContent?.trim();
           const terminalHosts = [
             ...document.querySelectorAll('.terminal-host')
           ];
@@ -1188,8 +1305,7 @@ async function waitForSessionHost(client, sessionId, title) {
               (host) =>
                 host.querySelectorAll(':scope > .xterm').length === 1
             ) &&
-            powershell instanceof HTMLOptionElement &&
-            !powershell.disabled;
+            activeShellProfile === 'powershell-7';
         })()
       `);
     },
@@ -2030,12 +2146,6 @@ async function assertGlassShellResponsive(client) {
           return rect.left >= 0 && rect.right <= window.innerWidth &&
             rect.top >= 0 && rect.bottom <= window.innerHeight;
         };
-        const heading = document.querySelector('.terminal-heading');
-        const breadcrumb = document.querySelector('.breadcrumb');
-        const headingMeta = document.querySelector('.terminal-heading-meta');
-        const headingRect = heading?.getBoundingClientRect();
-        const breadcrumbRect = breadcrumb?.getBoundingClientRect();
-        const headingMetaRect = headingMeta?.getBoundingClientRect();
         return {
           width: window.innerWidth,
           horizontalOverflow:
@@ -2051,13 +2161,8 @@ async function assertGlassShellResponsive(client) {
             document.querySelector('.terminal-statusbar') === null,
           promptComposerAbsent:
             document.querySelector('#prompt-composer') === null,
-          headingFits:
-            headingRect !== undefined &&
-            breadcrumbRect !== undefined &&
-            headingMetaRect !== undefined &&
-            breadcrumbRect.left >= headingRect.left &&
-            breadcrumbRect.right <= headingMetaRect.left &&
-            headingMetaRect.right <= headingRect.right
+          terminalHeadingAbsent:
+            document.querySelector('.terminal-heading') === null
         };
       })()
     `);
@@ -2071,9 +2176,9 @@ async function assertGlassShellResponsive(client) {
     assert.equal(result.commandDockAbsent, true);
     assert.equal(result.promptComposerAbsent, true);
     assert.equal(
-      result.headingFits,
+      result.terminalHeadingAbsent,
       true,
-      `terminal heading overflows at ${width}px: ${JSON.stringify(result)}`
+      `terminal heading returned at ${width}px: ${JSON.stringify(result)}`
     );
     if (width === 1120) {
       assert.equal(result.sessionVisible, true);
@@ -2219,13 +2324,22 @@ try {
 
   await reloadRenderer(cdp);
   await openWorkspaceInUi(cdp, allInOneId);
+  const liveWorkspaceFiles = await assertLiveWorkspaceFiles(
+    cdp,
+    allInOneId,
+    allInOneRoot
+  );
+  record(
+    'active Workspace files are live',
+    `root marker and lazy nested file came from ${allInOneRoot}; file rows are buttons advertising default-application open and the static project snapshot copy is absent (${liveWorkspaceFiles.nestedEvidence.text})`
+  );
   const actionAffordances = focusOnly
     ? await assertEphemeralShellGeometry(cdp)
     : await assertPrimaryActionAffordances(cdp);
   record(
     'primary action affordances',
     focusOnly
-      ? `Workspace controls are inside the Session rail; New Workspace ${actionAffordances.newWorkspace.width}px and New session ${actionAffordances.newSession.width}px are reachable; title-bar panel actions are right-aligned; no bottom dock or Prompt Composer remains; terminal surface covers ${(actionAffordances.geometry.surfaceCoverage * 100).toFixed(1)}% of the workspace height`
+      ? `Workspace controls are inside the Session rail; New Workspace ${actionAffordances.newWorkspace.width}px and New session ${actionAffordances.newSession.width}px are reachable; title-bar panel actions end ${actionAffordances.titleActionRightGap.toFixed(1)}px before the native controls; terminal heading, AGENTS roadmap, bottom dock, and Prompt Composer are absent; terminal surface covers ${(actionAffordances.geometry.surfaceCoverage * 100).toFixed(1)}% of the workspace height`
       : `New Workspace ${actionAffordances.newWorkspace.width}px, New session ${actionAffordances.newSession.width}px, and collapsed Prompt ${actionAffordances.promptToggle.width}px; all unclipped, uncovered, bordered, and filled; the brand stays centered in native chrome while the Workspace capsule bridges chrome and canvas`
   );
   const newSessionId = await createSessionFromUi(cdp);
@@ -2330,7 +2444,7 @@ try {
     const responsiveResults = await assertGlassShellResponsive(cdp);
     record(
       'glass-shell responsive collapse',
-      `1120px hides Files while keeping both title-bar toggles reachable; 800px hides both sidebars; Workspace selector, heading, and document stay inside the viewport while the removed dock and Prompt Composer remain absent (${responsiveResults.map((result) => result.width).join(' / ')}px)`
+      `1120px hides Files while keeping both title-bar toggles reachable; 800px hides both sidebars; Workspace selector and document stay inside the viewport while the terminal heading, dock, and Prompt Composer remain absent (${responsiveResults.map((result) => result.width).join(' / ')}px)`
     );
   }
 

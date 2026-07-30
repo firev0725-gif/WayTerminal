@@ -13,6 +13,7 @@ import {
   type IpcRendererBoundary
 } from './terminal-api';
 import { createUiApi } from './ui-api';
+import { createWorkspaceFilesApi } from './workspace-files-api';
 
 const ipcRendererBoundary: IpcRendererBoundary = {
   invoke: async (channel, payload) =>
@@ -39,6 +40,9 @@ contextBridge.exposeInMainWorld(
     workspace: Object.freeze(createWorkspaceApi(ipcRendererBoundary)),
     session: Object.freeze(createSessionApi(ipcRendererBoundary)),
     layout: Object.freeze(createLayoutApi(ipcRendererBoundary)),
+    files: Object.freeze(
+      createWorkspaceFilesApi(ipcRendererBoundary)
+    ),
     ui: Object.freeze(createUiApi(ipcRendererBoundary))
   })
 );

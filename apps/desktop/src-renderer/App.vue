@@ -26,9 +26,7 @@ import {
   PhMoon,
   PhPaintBrushBroad,
   PhPencilSimple,
-  PhPlay,
   PhPlus,
-  PhRobot,
   PhSidebar,
   PhSidebarSimple,
   PhSpinnerGap,
@@ -41,16 +39,10 @@ import {
 import '@xterm/xterm/css/xterm.css';
 
 import LayoutTreeView from './components/LayoutTreeView.vue';
-import {
-  createAppTheme,
-  themeLabels
-} from './composables/app-theme';
+import { createAppTheme } from './composables/app-theme';
 import { LayoutRatioPersistence } from './composables/layout-ratio-persistence';
 import { PaneRepaintController } from './composables/pane-repaint';
-import {
-  AVAILABLE_TERMINAL_PALETTES,
-  SessionPaneRegistry
-} from './composables/session-pane-registry';
+import { SessionPaneRegistry } from './composables/session-pane-registry';
 import { SessionTerminalIo } from './composables/session-terminal-io';
 import { useAgentStatusStore } from './stores/agent-status-store';
 import { useSessionInteractionStore } from './stores/session-interaction-store';
@@ -59,13 +51,8 @@ import type {
   SessionDto,
   SessionSummaryDto,
   RunStatus,
-  TerminalAppearance,
   WorkspaceDto,
   WorkspaceSummaryDto
-} from '../src-shared/persistence-contract';
-import {
-  DEFAULT_TERMINAL_APPEARANCE,
-  terminalAppearanceSchema
 } from '../src-shared/persistence-contract';
 import type { LayoutRendererInvariant } from '../src-shared/layout-contract';
 import {
@@ -85,157 +72,26 @@ import type {
   TerminalCommandError,
   TerminalRun
 } from '../src-shared/terminal-contract';
+import type { WorkspaceFileEntry } from '../src-shared/workspace-files-contract';
 
-interface ProjectEntry {
-  name: string;
-  path: string;
-  kind: 'file' | 'folder';
+interface VisibleWorkspaceFileEntry extends WorkspaceFileEntry {
   depth: number;
-  parents: string[];
 }
-
-const projectEntries: ProjectEntry[] = [
-  {
-    name: 'apps',
-    path: 'apps',
-    kind: 'folder',
-    depth: 0,
-    parents: []
-  },
-  {
-    name: 'desktop',
-    path: 'apps/desktop',
-    kind: 'folder',
-    depth: 1,
-    parents: ['apps']
-  },
-  {
-    name: 'src-main',
-    path: 'apps/desktop/src-main',
-    kind: 'folder',
-    depth: 2,
-    parents: ['apps', 'apps/desktop']
-  },
-  {
-    name: 'src-renderer',
-    path: 'apps/desktop/src-renderer',
-    kind: 'folder',
-    depth: 2,
-    parents: ['apps', 'apps/desktop']
-  },
-  {
-    name: 'App.vue',
-    path: 'apps/desktop/src-renderer/App.vue',
-    kind: 'file',
-    depth: 3,
-    parents: ['apps', 'apps/desktop', 'apps/desktop/src-renderer']
-  },
-  {
-    name: 'styles.css',
-    path: 'apps/desktop/src-renderer/styles.css',
-    kind: 'file',
-    depth: 3,
-    parents: ['apps', 'apps/desktop', 'apps/desktop/src-renderer']
-  },
-  {
-    name: 'docs',
-    path: 'docs',
-    kind: 'folder',
-    depth: 0,
-    parents: []
-  },
-  {
-    name: 'adr',
-    path: 'docs/adr',
-    kind: 'folder',
-    depth: 1,
-    parents: ['docs']
-  },
-  {
-    name: 'implementation',
-    path: 'docs/implementation',
-    kind: 'folder',
-    depth: 1,
-    parents: ['docs']
-  },
-  {
-    name: 'wp1-validation.md',
-    path: 'docs/implementation/wp1-validation.md',
-    kind: 'file',
-    depth: 2,
-    parents: ['docs', 'docs/implementation']
-  },
-  {
-    name: 'agent-terminal-implementation-plan.md',
-    path: 'agent-terminal-implementation-plan.md',
-    kind: 'file',
-    depth: 0,
-    parents: []
-  },
-  {
-    name: 'AGENTS.md',
-    path: 'AGENTS.md',
-    kind: 'file',
-    depth: 0,
-    parents: []
-  },
-  {
-    name: 'CONTEXT.md',
-    path: 'CONTEXT.md',
-    kind: 'file',
-    depth: 0,
-    parents: []
-  },
-  {
-    name: 'eslint.config.mjs',
-    path: 'eslint.config.mjs',
-    kind: 'file',
-    depth: 0,
-    parents: []
-  },
-  {
-    name: 'package.json',
-    path: 'package.json',
-    kind: 'file',
-    depth: 0,
-    parents: []
-  },
-  {
-    name: 'pnpm-workspace.yaml',
-    path: 'pnpm-workspace.yaml',
-    kind: 'file',
-    depth: 0,
-    parents: []
-  },
-  {
-    name: 'tsconfig.base.json',
-    path: 'tsconfig.base.json',
-    kind: 'file',
-    depth: 0,
-    parents: []
-  },
-  {
-    name: 'vitest.config.ts',
-    path: 'vitest.config.ts',
-    kind: 'file',
-    depth: 0,
-    parents: []
-  }
-];
-
-const adapterRoadmap = [
-  { name: 'Grok Build', state: 'next' },
-  { name: 'Codex', state: 'planned' },
-  { name: 'OpenCode', state: 'planned' },
-  { name: 'Pi', state: 'planned' }
-];
 
 const showTabs = ref(true);
 const showFiles = ref(true);
 const fileQuery = ref('');
-const expandedPaths = ref(
-  new Set(['apps', 'apps/desktop', 'apps/desktop/src-renderer', 'docs'])
+const expandedPaths = ref(new Set<string>());
+const fileEntriesByDirectory = ref(
+  new Map<string, WorkspaceFileEntry[]>()
 );
+const loadingDirectoryPaths = ref(new Set<string>());
+const fileSidebarError = ref<{
+  code: string;
+  message: string;
+  operation: 'list' | 'open';
+} | null>(null);
+let workspaceFilesGeneration = 0;
 const shellProfiles = ref<ShellProfileSummary[]>([]);
 const selectedShellProfileId = ref<ShellProfileId>(DEFAULT_SHELL_PROFILE_ID);
 const shellProfilesReady = ref(false);
@@ -336,29 +192,6 @@ const activePane = computed(() => {
 
 type DisplayRunStatus = RunStatus | 'idle';
 
-const activeInteraction = computed(() =>
-  selectedSessionId.value === null
-    ? null
-    : interactionStore.bySessionId(selectedSessionId.value)
-);
-const activeRunStatus = computed<DisplayRunStatus>(() =>
-  selectedSessionId.value === null
-    ? 'idle'
-    : paneStatus(selectedSessionId.value)
-);
-
-const isRunning = computed(
-  () =>
-    activeInteraction.value?.hasActiveRun === true &&
-    activeRunStatus.value === 'running'
-);
-const isBusy = computed(() => {
-  const status = activeRunStatus.value;
-  return status === 'starting' || status === 'stopping';
-});
-const canChangeShell = computed(
-  () => !isRunning.value && !isBusy.value
-);
 const activeError = computed(
   () =>
     (themeFailure.value === null
@@ -413,78 +246,6 @@ function paneHasUnread(sessionId: string): boolean {
   );
 }
 
-/**
- * Shell availability and Session terminal palettes stay independent even now
- * that both shells ship: `follow-app` tracks whichever shell the user picked,
- * while an explicit pin keeps one pane on its own palette for Agent
- * compatibility regardless of the chrome around it.
- */
-const paletteOptions = computed<
-  { value: TerminalAppearance; label: string }[]
->(() => [
-  { value: DEFAULT_TERMINAL_APPEARANCE, label: 'Palette: App theme' },
-  ...AVAILABLE_TERMINAL_PALETTES.map((value) => ({
-    value,
-    label: `Palette: ${themeLabels[value]}`
-  }))
-]);
-
-const selectedTerminalAppearance = computed<TerminalAppearance>(() => {
-  const pinned =
-    selectedPersistedSession.value?.terminalAppearance ??
-    DEFAULT_TERMINAL_APPEARANCE;
-  return paletteOptions.value.some((option) => option.value === pinned)
-    ? pinned
-    : DEFAULT_TERMINAL_APPEARANCE;
-});
-
-async function onTerminalAppearanceChange(event: Event): Promise<void> {
-  const sessionId = selectedSessionId.value;
-  if (sessionId === null) {
-    return;
-  }
-  const target = event.target;
-  if (!(target instanceof HTMLSelectElement)) {
-    throw new Error('Pane palette change fired without a select target');
-  }
-  const parsed = terminalAppearanceSchema.safeParse(target.value);
-  if (!parsed.success) {
-    throw new Error(`Unsupported pane palette: ${target.value}`);
-  }
-  const terminalAppearance = parsed.data;
-
-  // Apply locally first so the live xterm restyles without waiting on IPC;
-  // a rejected write is surfaced and the persisted value re-syncs the pane.
-  paneRegistry.setTerminalAppearance(sessionId, terminalAppearance);
-  try {
-    const result =
-      await window.wayterminal.session.updateTerminalAppearance({
-        sessionId,
-        terminalAppearance
-      });
-    if (!result.ok) {
-      // Roll the optimistic restyle back to whatever persistence still holds.
-      paneRegistry.setTerminalAppearance(
-        sessionId,
-        selectedTerminalAppearance.value
-      );
-      failSession(sessionId, {
-        code: 'INTERNAL_ERROR',
-        message: `${result.error.code}: ${result.error.message}`
-      });
-      return;
-    }
-    patchSession(result.value);
-  } catch (cause) {
-    failSession(sessionId, {
-      code: 'INTERNAL_ERROR',
-      message: `Pane palette update failed: ${
-        cause instanceof Error ? cause.message : String(cause)
-      }`
-    });
-  }
-}
-
 // Single sync point for the persisted pane palette so bootstrap, Workspace
 // switch, create, and update all land the same way.
 watch(
@@ -503,15 +264,48 @@ watch(
 const visibleProjectEntries = computed(() => {
   const query = fileQuery.value.trim().toLocaleLowerCase();
   if (query.length > 0) {
-    return projectEntries.filter((entry) =>
-      entry.path.toLocaleLowerCase().includes(query)
-    );
+    const loadedEntries = new Map<string, WorkspaceFileEntry>();
+    for (const entries of fileEntriesByDirectory.value.values()) {
+      for (const entry of entries) {
+        loadedEntries.set(entry.relativePath, entry);
+      }
+    }
+    return [...loadedEntries.values()]
+      .filter((entry) =>
+        entry.relativePath.toLocaleLowerCase().includes(query)
+      )
+      .map((entry): VisibleWorkspaceFileEntry => ({
+        ...entry,
+        depth: entry.relativePath.split('/').length - 1
+      }))
+      .sort((left, right) =>
+        left.relativePath.localeCompare(right.relativePath)
+      );
   }
 
-  return projectEntries.filter((entry) =>
-    entry.parents.every((parent) => expandedPaths.value.has(parent))
-  );
+  const visible: VisibleWorkspaceFileEntry[] = [];
+  const appendDirectory = (relativePath: string, depth: number): void => {
+    const entries = fileEntriesByDirectory.value.get(relativePath) ?? [];
+    for (const entry of entries) {
+      visible.push({ ...entry, depth });
+      if (
+        entry.kind === 'directory' &&
+        expandedPaths.value.has(entry.relativePath)
+      ) {
+        appendDirectory(entry.relativePath, depth + 1);
+      }
+    }
+  };
+  appendDirectory('', 0);
+  return visible;
 });
+
+watch(
+  () => workspace.value?.id ?? null,
+  (workspaceId) => {
+    void resetWorkspaceFiles(workspaceId);
+  }
+);
 
 let resizeObserver: ResizeObserver | null = null;
 let resizeFrame: number | null = null;
@@ -1818,16 +1612,6 @@ async function copySelectionToClipboard(sessionId: string): Promise<void> {
   }
 }
 
-function profileOptionLabel(profile: ShellProfileSummary): string {
-  if (profile.available) {
-    return profile.name;
-  }
-  const detail = profile.detail?.trim();
-  return detail === undefined || detail.length === 0
-    ? `${profile.name} (unavailable)`
-    : `${profile.name} (unavailable: ${detail})`;
-}
-
 function fitAndResize(): void {
   // Prefer laid-out panes; still resize any mounted host so background Runs stay correct.
   const sessionIds =
@@ -2187,24 +1971,164 @@ function refitAfterLayoutChange(): void {
   });
 }
 
-function toggleFolder(path: string): void {
+async function resetWorkspaceFiles(
+  workspaceId: string | null
+): Promise<void> {
+  const generation = ++workspaceFilesGeneration;
+  fileQuery.value = '';
+  expandedPaths.value = new Set();
+  fileEntriesByDirectory.value = new Map();
+  loadingDirectoryPaths.value = new Set();
+  fileSidebarError.value = null;
+  if (workspaceId === null) {
+    return;
+  }
+  await loadWorkspaceDirectory(workspaceId, '', generation);
+}
+
+async function loadWorkspaceDirectory(
+  workspaceId: string,
+  relativePath: string,
+  generation = workspaceFilesGeneration
+): Promise<boolean> {
+  if (fileEntriesByDirectory.value.has(relativePath)) {
+    return true;
+  }
+  if (loadingDirectoryPaths.value.has(relativePath)) {
+    return false;
+  }
+  setDirectoryLoading(relativePath, true);
+  try {
+    const result = await window.wayterminal.files.listDirectory({
+      workspaceId,
+      relativePath
+    });
+    if (
+      generation !== workspaceFilesGeneration ||
+      workspace.value?.id !== workspaceId
+    ) {
+      return false;
+    }
+    if (!result.ok) {
+      fileSidebarError.value = {
+        ...result.error,
+        operation: 'list'
+      };
+      return false;
+    }
+    const nextDirectories = new Map(fileEntriesByDirectory.value);
+    nextDirectories.set(relativePath, result.value.entries);
+    fileEntriesByDirectory.value = nextDirectories;
+    fileSidebarError.value = null;
+    return true;
+  } catch (cause) {
+    if (
+      generation === workspaceFilesGeneration &&
+      workspace.value?.id === workspaceId
+    ) {
+      fileSidebarError.value = {
+        code: 'INTERNAL_ERROR',
+        message: `Workspace files request failed: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+        operation: 'list'
+      };
+    }
+    return false;
+  } finally {
+    if (generation === workspaceFilesGeneration) {
+      setDirectoryLoading(relativePath, false);
+    }
+  }
+}
+
+function setDirectoryLoading(relativePath: string, loading: boolean): void {
+  const nextLoading = new Set(loadingDirectoryPaths.value);
+  if (loading) {
+    nextLoading.add(relativePath);
+  } else {
+    nextLoading.delete(relativePath);
+  }
+  loadingDirectoryPaths.value = nextLoading;
+}
+
+async function toggleFolder(
+  entry: VisibleWorkspaceFileEntry
+): Promise<void> {
+  const path = entry.relativePath;
   const nextPaths = new Set(expandedPaths.value);
   if (nextPaths.has(path)) {
     nextPaths.delete(path);
-  } else {
-    nextPaths.add(path);
+    expandedPaths.value = nextPaths;
+    return;
   }
+  const workspaceId = workspace.value?.id;
+  if (workspaceId === undefined) {
+    return;
+  }
+  if (!(await loadWorkspaceDirectory(workspaceId, path))) {
+    return;
+  }
+  nextPaths.add(path);
   expandedPaths.value = nextPaths;
 }
 
-function isFolderOpen(entry: ProjectEntry): boolean {
+function isFolderOpen(entry: VisibleWorkspaceFileEntry): boolean {
   return (
-    fileQuery.value.trim().length > 0 || expandedPaths.value.has(entry.path)
+    fileQuery.value.trim().length > 0 ||
+    expandedPaths.value.has(entry.relativePath)
   );
 }
 
-function iconForEntry(entry: ProjectEntry): Component {
-  if (entry.kind === 'folder') {
+function isDirectoryLoading(relativePath: string): boolean {
+  return loadingDirectoryPaths.value.has(relativePath);
+}
+
+async function openWorkspaceFile(
+  entry: VisibleWorkspaceFileEntry
+): Promise<void> {
+  const workspaceId = workspace.value?.id;
+  if (workspaceId === undefined || entry.kind !== 'file') {
+    return;
+  }
+  try {
+    const result = await window.wayterminal.files.openFile({
+      workspaceId,
+      relativePath: entry.relativePath
+    });
+    if (!result.ok) {
+      fileSidebarError.value = {
+        ...result.error,
+        operation: 'open'
+      };
+      return;
+    }
+    fileSidebarError.value = null;
+  } catch (cause) {
+    fileSidebarError.value = {
+      code: 'INTERNAL_ERROR',
+      message: `Workspace file open failed: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`,
+      operation: 'open'
+    };
+  }
+}
+
+function retryWorkspaceFiles(): void {
+  void resetWorkspaceFiles(workspace.value?.id ?? null);
+}
+
+function handleFileSidebarErrorAction(): void {
+  if (fileSidebarError.value?.operation === 'list') {
+    retryWorkspaceFiles();
+    return;
+  }
+  fileSidebarError.value = null;
+}
+
+function iconForEntry(entry: VisibleWorkspaceFileEntry): Component {
+  if (entry.kind === 'directory') {
     return isFolderOpen(entry) ? PhFolderOpen : PhFolder;
   }
   if (entry.name.endsWith('.vue')) {
@@ -2318,7 +2242,7 @@ function iconForEntry(entry: ProjectEntry): Component {
       <aside
         v-if="showTabs"
         class="session-sidebar"
-        aria-label="Terminal tabs and adapter roadmap"
+        aria-label="Workspace and terminal sessions"
       >
         <div class="panel-heading">
           <span>WORKSPACE</span>
@@ -2501,28 +2425,6 @@ function iconForEntry(entry: ProjectEntry): Component {
           </button>
         </div>
 
-        <section
-          class="roadmap"
-          aria-labelledby="adapter-roadmap-heading"
-        >
-          <div class="section-label">
-            <span id="adapter-roadmap-heading">AGENTS</span>
-            <span>V1</span>
-          </div>
-          <div
-            v-for="adapter in adapterRoadmap"
-            :key="adapter.name"
-            class="roadmap-row"
-          >
-            <PhRobot
-              :size="16"
-              weight="regular"
-            />
-            <span>{{ adapter.name }}</span>
-            <small>{{ adapter.state }}</small>
-          </div>
-        </section>
-
         <div class="sidebar-footer">
           <button
             class="icon-button subtle"
@@ -2626,90 +2528,6 @@ function iconForEntry(entry: ProjectEntry): Component {
             </button>
           </div>
         </div>
-        <header class="terminal-heading">
-          <div class="breadcrumb">
-            <span class="working-directory">{{
-              workspace?.cwd ?? 'No workspace'
-            }}</span>
-            <span
-              v-if="rootUnavailable"
-              class="root-warning"
-              :title="rootUnavailableDetail ?? undefined"
-            >
-              Root unavailable
-            </span>
-            <PhPlay
-              class="play-icon"
-              :size="15"
-              weight="fill"
-            />
-            <strong>{{ terminalTitle }}</strong>
-          </div>
-          <div class="terminal-heading-meta">
-            <label class="shell-picker">
-              <span class="sr-only">Shell profile</span>
-              <select
-                v-model="selectedShellProfileId"
-                :disabled="!canChangeShell"
-                aria-label="Shell profile"
-              >
-                <component
-                  :is="'button'"
-                  class="shell-picker-button"
-                >
-                  <selectedcontent />
-                </component>
-                <option
-                  v-for="profile in shellProfiles"
-                  :key="profile.id"
-                  :value="profile.id"
-                  :disabled="!profile.available"
-                  :title="profile.detail ?? profile.name"
-                >
-                  {{ profileOptionLabel(profile) }}
-                </option>
-              </select>
-              <PhCaretDown
-                class="picker-caret"
-                :size="12"
-                weight="bold"
-                aria-hidden="true"
-              />
-            </label>
-            <label class="shell-picker">
-              <span class="sr-only">Pane palette</span>
-              <select
-                :value="selectedTerminalAppearance"
-                :disabled="selectedPersistedSession === null"
-                aria-label="Pane palette"
-                title="Pin this Session's terminal palette. Agents that hardcode their own colours (Codex) stay legible when pinned to Dark."
-                @change="onTerminalAppearanceChange"
-              >
-                <component
-                  :is="'button'"
-                  class="shell-picker-button"
-                >
-                  <selectedcontent />
-                </component>
-                <option
-                  v-for="option in paletteOptions"
-                  :key="option.value"
-                  :value="option.value"
-                >
-                  {{ option.label }}
-                </option>
-              </select>
-              <PhCaretDown
-                class="picker-caret"
-                :size="12"
-                weight="bold"
-                aria-hidden="true"
-              />
-            </label>
-            <span class="encoding">UTF-8 · xterm-256color</span>
-          </div>
-        </header>
-
         <div
           ref="surfaceHost"
           class="terminal-surface"
@@ -2823,7 +2641,7 @@ function iconForEntry(entry: ProjectEntry): Component {
       <aside
         v-if="showFiles"
         class="file-sidebar"
-        aria-label="Project file snapshot"
+        aria-label="Active Workspace files"
       >
         <div class="panel-heading">
           <span>FILES</span>
@@ -2842,7 +2660,7 @@ function iconForEntry(entry: ProjectEntry): Component {
         </div>
 
         <label class="file-search">
-          <span class="sr-only">Filter project files</span>
+          <span class="sr-only">Filter loaded Workspace files</span>
           <PhMagnifyingGlass
             :size="15"
             weight="regular"
@@ -2858,24 +2676,46 @@ function iconForEntry(entry: ProjectEntry): Component {
         <div
           class="file-tree"
           role="tree"
-          aria-label="WayTerminal project snapshot"
+          aria-label="Active Workspace file tree"
         >
+          <div
+            v-if="fileSidebarError !== null"
+            class="file-sidebar-error"
+            role="alert"
+          >
+            <strong>{{ fileSidebarError.code }}</strong>
+            <span>{{ fileSidebarError.message }}</span>
+            <button
+              type="button"
+              @click="handleFileSidebarErrorAction"
+            >
+              {{ fileSidebarError.operation === 'list' ? 'Retry' : 'Dismiss' }}
+            </button>
+          </div>
           <template
             v-for="entry in visibleProjectEntries"
-            :key="entry.path"
+            :key="entry.relativePath"
           >
             <button
-              v-if="entry.kind === 'folder'"
+              v-if="entry.kind === 'directory'"
               class="tree-row folder-row"
               type="button"
               role="treeitem"
               :aria-expanded="isFolderOpen(entry)"
+              :disabled="isDirectoryLoading(entry.relativePath)"
               :style="{ paddingLeft: `${10 + entry.depth * 14}px` }"
-              :title="entry.path"
-              @click="toggleFolder(entry.path)"
+              :title="entry.relativePath"
+              @click="toggleFolder(entry)"
             >
+              <PhSpinnerGap
+                v-if="isDirectoryLoading(entry.relativePath)"
+                class="tree-caret spin"
+                :size="12"
+                weight="bold"
+              />
               <component
                 :is="isFolderOpen(entry) ? PhCaretDown : PhCaretRight"
+                v-else
                 class="tree-caret"
                 :size="12"
                 weight="bold"
@@ -2887,12 +2727,15 @@ function iconForEntry(entry: ProjectEntry): Component {
               />
               <span>{{ entry.name }}</span>
             </button>
-            <div
+            <button
               v-else
               class="tree-row file-row"
+              type="button"
               role="treeitem"
               :style="{ paddingLeft: `${25 + entry.depth * 14}px` }"
-              :title="`${entry.path} · file opening follows a later work package`"
+              :title="`${entry.relativePath} · double-click to open with the default application`"
+              @dblclick.prevent="openWorkspaceFile(entry)"
+              @keydown.enter="openWorkspaceFile(entry)"
             >
               <component
                 :is="iconForEntry(entry)"
@@ -2900,19 +2743,32 @@ function iconForEntry(entry: ProjectEntry): Component {
                 weight="regular"
               />
               <span>{{ entry.name }}</span>
-            </div>
+            </button>
           </template>
 
           <p
-            v-if="visibleProjectEntries.length === 0"
+            v-if="
+              fileSidebarError === null &&
+                !isDirectoryLoading('') &&
+                visibleProjectEntries.length === 0
+            "
             class="empty-tree"
           >
-            No matching files
+            {{ fileQuery.trim().length > 0 ? 'No matching files' : 'Folder is empty' }}
+          </p>
+          <p
+            v-if="isDirectoryLoading('')"
+            class="empty-tree"
+          >
+            Loading Workspace files…
           </p>
         </div>
 
-        <p class="snapshot-note">
-          Project snapshot · file opening is not part of WP1
+        <p
+          class="snapshot-note"
+          :title="workspace?.cwd ?? 'No active Workspace'"
+        >
+          {{ workspace?.cwd ?? 'No active Workspace' }}
         </p>
       </aside>
     </div>
