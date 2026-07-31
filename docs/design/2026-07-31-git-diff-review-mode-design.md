@@ -266,6 +266,32 @@ stage／unstage。
 Previous／Next、layout、Refresh、Stage／Unstage 和 Close 都有可见按钮、accessible
 name 与 disabled state；键盘是加速路径，不是唯一入口。
 
+全高覆盖层进入 Electron `titleBarOverlay` 的顶部区域时，所有可交互 controls 还必须
+避开原生 caption rectangle。Renderer 复用与 Main overlay 对齐的
+`--window-caption-inset`／`--window-caption-height`，并只为居中 Diff header 与该区
+实际相交的水平部分增加 safe-area；Diff body、overlay 宽高与 scroll surface 不因此
+缩小。原生 caption buttons 位于网页内容之上，提高 CSS z-index 不是修复。
+
+### D8. Diff Review header 分成文件层与审阅层
+
+用户在实机确认 caption-safe follow-up 后指出：把 navigation、layout、Refresh、
+Stage & Next 和 Close 排成一个右侧按钮簇虽然可点击，但视觉优先级过高且层级混乱。
+用户从三张基于实机截图生成的方向中选择了 two-tier review header；视觉真值保存为
+`docs/design/2026-07-31-git-diff-two-tier-reference.png`。
+
+最终 header 固定为两个语义层：
+
+1. `54px` document row：Close 位于最左，随后是当前文件 identity；该层仍为长路径保留
+   与 native caption rectangle 对齐的右侧 safe-area。
+2. `56px` review toolbar：Previous／position／Next、layout 和 Refresh 作为一组在
+   overlay 几何中心；Stage／Unstage & Next 单独靠右，是唯一绿色主操作。toolbar
+   已位于 `54px` native caption 高度以下，不为系统按钮额外缩窄正文。
+
+Close 是 document utility，不再与 mutation CTA 争夺右侧视觉权重。Refresh 保持显式、
+tertiary，layout 保持一个 grouped control。这个 follow-up 只改变 Renderer
+presentation；Review Queue、typed IPC、mutation、Refresh、focus trap 与快捷键语义
+不变。
+
 ## 错误和并发语义
 
 - 快速切换 Workspace／Repository：增加 generation，清空 Review，旧 status／Diff／
@@ -345,6 +371,9 @@ name 与 disabled state；键盘是加速路径，不是唯一入口。
 - 外部写入不会自动改变 queue；显式 Refresh 后才出现
 - Stage & Next／Unstage & Next 实际修改 Git index 并移动到正确 successor
 - mutation failure 保持当前项；`Escape` 关闭并恢复焦点
+- Stage、Close 与其余 header controls 均不与原生 caption rectangle 相交
+- document row 为 `54px`、review toolbar 为 `56px`；navigation 保持 overlay 居中，
+  Stage／Unstage & Next 独立靠右
 - binary、metadata-only、too-large 与 complete 状态仍可见
 
 ### 完成门禁
@@ -374,7 +403,9 @@ Data Profile。与第一切片相同，只运行源码 Electron 聚焦矩阵；�
 
 ## 实施结果
 
-DR-01 至 DR-05 已完成。最终门禁为 60/60 test files、538/538 tests、lint、
-typecheck、production build、14/14 聚焦源码 Electron 与 whitespace check。实现未
+DR-01 至 DR-05 已完成。原始第二切片门禁为 60/60 test files、538/538 tests、lint、
+typecheck、production build、14/14 聚焦源码 Electron 与 whitespace check。rail A
+与用户实机 caption-safe／two-tier follow-up 后，合并门禁为 61/61 files、
+543/543 tests 与 22/22 聚焦源码 Electron。实现未
 新增 IPC、持久化、原生依赖或 packaging 配置；可复现证据见
 `docs/implementation/git-diff-review-mode-validation.md`。

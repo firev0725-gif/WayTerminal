@@ -1,3 +1,143 @@
+# Git Diff Review two-tier header design QA
+
+final result: passed
+
+## Comparison target
+
+- User-selected ImageGen visual truth:
+  `docs/design/2026-07-31-git-diff-two-tier-reference.png`
+- Final real Electron implementation:
+  `docs/implementation/git-diff-two-tier-pass4.png`
+- Pixel-normalized implementation:
+  `docs/implementation/git-diff-two-tier-pass4-normalized.png`
+- Full-view comparison, source left and implementation right:
+  `docs/implementation/git-diff-two-tier-comparison-full.png`
+- Focused header comparison, source above and implementation below:
+  `docs/implementation/git-diff-two-tier-comparison-header.png`
+
+The selected direction is authoritative for the two-tier hierarchy: Close and
+file identity occupy the document row; navigation, layout, and Refresh form a
+centered review group below it; Stage／Unstage & Next is the only green action
+and sits independently at the right of the second row. Existing WayTerminal
+tokens, typography, overlay canvas padding, and Phosphor icon system remain the
+product source of truth.
+
+## Viewport, density, and state
+
+- Source pixels: `1717 x 916`.
+- Implementation CSS viewport: `1374 x 733` at
+  `devicePixelRatio = 1.25`.
+- Raw implementation pixels: `1718 x 916`; normalization removes the final
+  right-edge pixel only, without scaling, to produce `1717 x 916`.
+- State: dark shell; inline Diff; modal focused; current untracked Change Entry;
+  actionable Stage & Next; previous／next, layout, Refresh, and Close visible.
+  Filename, queue position, and Diff lines are real temporary-repository data
+  and therefore differ from the illustrative source.
+
+## Findings
+
+No actionable P0, P1, or P2 finding remains.
+
+- Fonts and typography: the implementation preserves WayTerminal's Windows
+  system UI and Cascadia／Consolas stacks, existing `11px` file title, `9px`
+  metadata, position, and action labels, and the same truncation behavior. The
+  generated target renders some text slightly larger, but adopting that scale
+  would break the established dense shell; hierarchy and legibility match the
+  intended direction.
+- Spacing and layout rhythm: the header is deterministically `110px`, split into
+  a `54px` document row and `56px` review toolbar. At the captured Windows
+  density those tracks place the row boundary and Diff body at the same physical
+  y-coordinates as the selected direction once WayTerminal's existing `15px`
+  outer canvas padding is retained. Close precedes file identity, navigation is
+  centered on the overlay, and the widened file action retains the selected
+  right-side breathing room.
+- Colors and visual tokens: both rows use restrained, achromatic
+  `--raised`／`--border-pane` recipes. Cyan remains limited to the active layout
+  state and Diff hunk, while green remains limited to additions and the one
+  Stage／Unstage action. No pale slab, gradient, or new surface language was
+  introduced.
+- Image quality and asset fidelity: the screen contains no photography,
+  illustration, logo, or decorative raster asset. All visible controls continue
+  to use `@phosphor-icons/vue`; no custom SVG, CSS drawing, emoji, text glyph, or
+  placeholder replaced an icon.
+- Copy and content: all app-owned labels and accessible names remain unchanged.
+  Dynamic file content differs only because validation uses a real isolated Git
+  repository rather than the illustrative YAML file.
+- Icons and affordances: Close is now a quiet document utility at the far left;
+  navigation arrows are individually bounded; the layout pair remains grouped;
+  Refresh is tertiary; Stage & Next is the sole semantic CTA. Hover, disabled,
+  pressed, and keyboard-focus behavior remain live.
+- Accessibility and responsiveness: the dialog still captures and traps focus,
+  restores the trigger on close, handles Escape and Alt+Arrow navigation, and
+  retains the shared visible button focus ring. Every header button is asserted
+  outside the native `142px x 54px` caption rectangle. The toolbar remains
+  usable down to the product's desktop minimum without wrapping or document
+  overflow.
+
+The focused comparison is required because control weight, icon alignment,
+caption clearance, and the row boundary are too small to judge reliably in the
+half-scale full view. Native Windows caption buttons appear in the selected
+source but are not part of a CDP Renderer screenshot; the real Electron geometry
+assertion covers their exact non-client rectangle instead of faking them in the
+captured image.
+
+## Interaction and runtime evidence
+
+The final isolated real Electron run passed **22/22** checks through the actual
+Renderer／Preload／IPC／Main path. It verified the two-tier `54px + 56px`
+geometry, centered review tools, right-side file action, native caption safety,
+modal focus, navigation, inline／side-by-side layout, explicit Refresh, real
+Stage／Unstage mutations, stale recovery, FILES round-trip, and a clean Renderer
+console.
+
+Final matrix report:
+`C:\Users\11918\AppData\Local\Temp\wayterminal-git-workbench-EmEK6f\report.json`
+
+## Comparison history
+
+### Density-matched preflight capture — blocked
+
+- Blocked visual evidence:
+  `docs/implementation/git-diff-two-tier-pass3.png`
+- [P2] Programmatic dialog focus could expose Chromium's default white section
+  outline around the full overlay.
+  - Impact: the bright frame overwhelmed the restrained dark border and was
+    nondeterministic across otherwise identical capture runs.
+  - Fix: the dialog owns an explicit zero outline, while all actionable buttons
+    retain the shared `:focus-visible` ring.
+- [P2] The first implementation action was narrower and closer to the right edge
+  than the selected direction.
+  - Impact: the CTA felt attached to the window edge rather than deliberately
+    separated from the centered review tools.
+  - Fix: the action now uses the selected physical width and an independent
+    right margin without shifting the centered navigation group.
+
+### Same-size full and focused comparison — passed
+
+- Source and implementation were inspected together at `1717 x 916`; the
+  implementation was cropped by one right-edge pixel only and was not rescaled.
+- The full view confirms the same two-level hierarchy and restrained terminal-
+  first composition. The focused stack confirms row heights, control grouping,
+  icon treatment, CTA spacing, color roles, and Diff transition.
+- No actionable P0/P1/P2 difference remains.
+
+## Implementation checklist
+
+- [x] Close and file identity occupy the first row
+- [x] Navigation, layout, and Refresh are centered in the second row
+- [x] Stage／Unstage & Next is the sole green action at the right
+- [x] All controls avoid the native caption rectangle
+- [x] Dialog and button focus treatments are deterministic
+- [x] Existing Diff behavior and typed error states remain live
+- [x] Same-size full and focused comparisons inspected
+- [x] No actionable P0／P1／P2 findings remain
+
+## Follow-up polish
+
+No P3 visual change is required for this pass.
+
+---
+
 # Git Workbench rail A design QA
 
 final result: passed

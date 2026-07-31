@@ -25,6 +25,17 @@ const userDataDirectory = path.join(validationDirectory, 'user-data');
 const workspaceRoot = path.join(validationDirectory, 'workspace');
 const screenshotPath =
   process.env['WAYTERMINAL_GIT_VALIDATION_SCREENSHOT'];
+const screenshotViewportWidth = Number.parseInt(
+  process.env['WAYTERMINAL_GIT_VALIDATION_VIEWPORT_WIDTH'] ?? '1690',
+  10
+);
+const screenshotViewportHeight = Number.parseInt(
+  process.env['WAYTERMINAL_GIT_VALIDATION_VIEWPORT_HEIGHT'] ?? '931',
+  10
+);
+const screenshotDeviceScaleFactor = Number.parseFloat(
+  process.env['WAYTERMINAL_GIT_VALIDATION_DEVICE_SCALE_FACTOR'] ?? '1'
+);
 const changesScreenshotPath =
   screenshotPath === undefined
     ? undefined
@@ -51,6 +62,24 @@ if (screenshotPath !== undefined) {
     path.isAbsolute(screenshotPath),
     true,
     `Screenshot path must be absolute: ${screenshotPath}`
+  );
+  assert.equal(
+    Number.isSafeInteger(screenshotViewportWidth) &&
+      screenshotViewportWidth > 0,
+    true,
+    `Screenshot viewport width must be a positive integer: ${screenshotViewportWidth}`
+  );
+  assert.equal(
+    Number.isSafeInteger(screenshotViewportHeight) &&
+      screenshotViewportHeight > 0,
+    true,
+    `Screenshot viewport height must be a positive integer: ${screenshotViewportHeight}`
+  );
+  assert.equal(
+    Number.isFinite(screenshotDeviceScaleFactor) &&
+      screenshotDeviceScaleFactor > 0,
+    true,
+    `Screenshot device scale factor must be positive: ${screenshotDeviceScaleFactor}`
   );
   mkdirSync(path.dirname(screenshotPath), { recursive: true });
 }
@@ -374,12 +403,148 @@ async function closeReview() {
   );
 }
 
+async function validateDiffReviewCaptionSafety() {
+  const evidence = await cdp.evaluate(`
+    (() => {
+      const windowBar = document.querySelector('.window-bar');
+      const overlay = document.querySelector('.git-diff-overlay');
+      const header = document.querySelector('.git-diff-header');
+      const documentRow = document.querySelector('.git-diff-document-row');
+      const toolbar = document.querySelector('.git-review-toolbar');
+      const tools = document.querySelector('.git-review-tools');
+      const close = document.querySelector('.git-diff-close');
+      const title = document.querySelector('.git-diff-title');
+      const action = document.querySelector('.git-review-action');
+      const controls = [
+        ...document.querySelectorAll('.git-diff-header button')
+      ];
+      if (
+        !(windowBar instanceof HTMLElement) ||
+        !(overlay instanceof HTMLElement) ||
+        !(header instanceof HTMLElement) ||
+        !(documentRow instanceof HTMLElement) ||
+        !(toolbar instanceof HTMLElement) ||
+        !(tools instanceof HTMLElement) ||
+        !(close instanceof HTMLButtonElement) ||
+        !(title instanceof HTMLElement) ||
+        !(action instanceof HTMLButtonElement) ||
+        controls.some(
+          (control) => !(control instanceof HTMLButtonElement)
+        )
+      ) {
+        throw new Error('Diff Review caption-safety controls are incomplete');
+      }
+      const captionRightInset = Number.parseFloat(
+        getComputedStyle(windowBar).paddingRight
+      );
+      const captionHeight = Number.parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue(
+          '--window-caption-height'
+        )
+      );
+      const captionRect = {
+        left: window.innerWidth - captionRightInset,
+        right: window.innerWidth,
+        top: 0,
+        bottom: captionHeight
+      };
+      const blockedControls = controls.flatMap((control) => {
+        const rect = control.getBoundingClientRect();
+        const intersectsCaption =
+          rect.left < captionRect.right &&
+          rect.right > captionRect.left &&
+          rect.top < captionRect.bottom &&
+          rect.bottom > captionRect.top;
+        return intersectsCaption
+          ? [
+              control.getAttribute('aria-label') ??
+                control.textContent?.replace(/\\s+/gu, ' ').trim() ??
+                'unlabelled control'
+            ]
+          : [];
+      });
+      const overlayRect = overlay.getBoundingClientRect();
+      const headerRect = header.getBoundingClientRect();
+      const documentRect = documentRow.getBoundingClientRect();
+      const toolbarRect = toolbar.getBoundingClientRect();
+      const toolsRect = tools.getBoundingClientRect();
+      const closeRect = close.getBoundingClientRect();
+      const titleRect = title.getBoundingClientRect();
+      const actionRect = action.getBoundingClientRect();
+      return {
+        viewportWidth: window.innerWidth,
+        captionRightInset,
+        captionHeight,
+        blockedControls,
+        headerHeight: Math.round(headerRect.height),
+        documentRowHeight: Math.round(documentRect.height),
+        toolbarHeight: Math.round(toolbarRect.height),
+        toolbarStartsAfterCaption:
+          toolbarRect.top >= captionRect.bottom,
+        rowsAreContiguous:
+          Math.abs(documentRect.bottom - toolbarRect.top) <= 1,
+        closePrecedesTitle: closeRect.right < titleRect.left,
+        actionInsideToolbar:
+          actionRect.left >= toolbarRect.left &&
+          actionRect.right <= toolbarRect.right &&
+          actionRect.top >= toolbarRect.top &&
+          actionRect.bottom <= toolbarRect.bottom,
+        toolsCenterOffset: Math.round(
+          toolsRect.left +
+            toolsRect.width / 2 -
+            (overlayRect.left + overlayRect.width / 2)
+        )
+      };
+    })()
+  `);
+  assert.deepEqual(
+    evidence.blockedControls,
+    [],
+    `Diff Review controls enter the native caption area: ${JSON.stringify(
+      evidence
+    )}`
+  );
+  assert.deepEqual(
+    {
+      headerHeight: evidence.headerHeight,
+      documentRowHeight: evidence.documentRowHeight,
+      toolbarHeight: evidence.toolbarHeight,
+      toolbarStartsAfterCaption: evidence.toolbarStartsAfterCaption,
+      rowsAreContiguous: evidence.rowsAreContiguous,
+      closePrecedesTitle: evidence.closePrecedesTitle,
+      actionInsideToolbar: evidence.actionInsideToolbar,
+      toolsCenterOffset: evidence.toolsCenterOffset
+    },
+    {
+      headerHeight: 110,
+      documentRowHeight: 54,
+      toolbarHeight: 56,
+      toolbarStartsAfterCaption: true,
+      rowsAreContiguous: true,
+      closePrecedesTitle: true,
+      actionInsideToolbar: true,
+      toolsCenterOffset: 0
+    },
+    `Diff Review two-tier header geometry drifted: ${JSON.stringify(
+      evidence
+    )}`
+  );
+  record(
+    'Diff Review caption safety',
+    `all Review controls stayed outside the ${evidence.captionRightInset}px × ${evidence.captionHeight}px native caption area`
+  );
+  record(
+    'Diff Review two-tier hierarchy',
+    `${evidence.documentRowHeight}px document row above a ${evidence.toolbarHeight}px review toolbar with centered navigation and the file action on the right`
+  );
+}
+
 async function captureScreenshot(destination) {
   await cdp.send('Page.enable');
   await cdp.send('Emulation.setDeviceMetricsOverride', {
-    width: 1690,
-    height: 931,
-    deviceScaleFactor: 1,
+    width: screenshotViewportWidth,
+    height: screenshotViewportHeight,
+    deviceScaleFactor: screenshotDeviceScaleFactor,
     mobile: false
   });
   const result = await cdp.send('Page.captureScreenshot', {
@@ -1103,6 +1268,8 @@ try {
     `Diff Review did not capture focus: ${JSON.stringify(queueEvidence)}`
   );
 
+  await validateDiffReviewCaptionSafety();
+
   const altRightHandled = await cdp.evaluate(`
     (() => {
       const dialog = document.querySelector('.git-diff-overlay');
@@ -1705,6 +1872,14 @@ try {
         screenshotPath: screenshotPath ?? null,
         changesScreenshotPath: changesScreenshotPath ?? null,
         sideBySideScreenshotPath: sideBySideScreenshotPath ?? null,
+        screenshotViewport:
+          screenshotPath === undefined
+            ? null
+            : {
+                width: screenshotViewportWidth,
+                height: screenshotViewportHeight,
+                deviceScaleFactor: screenshotDeviceScaleFactor
+              },
         checks
       },
       null,

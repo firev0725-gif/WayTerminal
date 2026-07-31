@@ -31,6 +31,11 @@ Reason: emergency workstation shutdown and transfer to another computer
 - Added explicit Refresh, previous/next navigation, Stage/Unstage, and Stage/Unstage & Next.
 - Added stale-snapshot handling that never silently replays a mutation.
 - Added modal focus management, keyboard navigation, and typed error surfaces.
+- Follow-up after transfer keeps Stage and Close outside the native Windows
+  caption rectangle while preserving the full-width Diff body.
+- User-selected visual follow-up splits Diff Review into a `54px` document row
+  and `56px` review toolbar: Close／file identity above, centered review tools
+  below, and Stage／Unstage & Next as the sole right-side primary action.
 - Preserved the narrow Renderer-to-Main Git capability boundary.
 
 ### Git Changes Rail — approved A direction
@@ -53,6 +58,11 @@ Reason: emergency workstation shutdown and transfer to another computer
   - `docs/implementation/git-workbench-rail-a-pass1.png`
   - `docs/implementation/git-workbench-rail-a-comparison-full-pass1.png`
   - `docs/implementation/git-workbench-rail-a-comparison-focus-pass1.png`
+- Selected Diff Review reference and final comparison:
+  - `docs/design/2026-07-31-git-diff-two-tier-reference.png`
+  - `docs/implementation/git-diff-two-tier-pass4.png`
+  - `docs/implementation/git-diff-two-tier-comparison-full.png`
+  - `docs/implementation/git-diff-two-tier-comparison-header.png`
 - Design QA result is recorded as passed in `design-qa.md`.
 - `AGENTS.md`, `CONTEXT.md`, the implementation plan, and execution roadmap were synchronized.
 
@@ -63,11 +73,16 @@ Reason: emergency workstation shutdown and transfer to another computer
 - TypeScript typecheck: passed.
 - Production build: passed.
 - `git diff --check`: passed.
-- Real Electron Git workbench matrix: `20/20` checks passed.
+- Real Electron Git workbench matrix: `22/22` checks passed.
 - Matrix report from the completed run:
-  `C:\Users\Admin\AppData\Local\Temp\wayterminal-git-workbench-3nd8aZ\report.json`
+  `C:\Users\11918\AppData\Local\Temp\wayterminal-git-workbench-EmEK6f\report.json`
 
-The final source edit after that matrix only hardens unexpected pointer-capture loss while resizing the rail. It does not alter the approved layout or Git behavior. Lint, typecheck, and `git diff --check` were rerun before the handoff commit.
+The original handoff matrix was followed by focused source hardenings:
+unexpected pointer-capture loss while resizing the rail, and a user-reported
+native-caption overlap in Diff Review. The later two-tier visual pass adds
+deterministic row, centering, action-containment, and caption-geometry
+assertions in the full 22-check Electron matrix. None of these changes alters
+Git authority or behavior.
 
 ## Work Not Completed
 
@@ -105,7 +120,7 @@ These were deliberately not staged or pushed. `cs.txt` was user-created test con
 After pulling the branch, run:
 
 ```powershell
-pnpm --filter @wayterminal/desktop test
+pnpm test
 pnpm lint
 pnpm typecheck
 pnpm build

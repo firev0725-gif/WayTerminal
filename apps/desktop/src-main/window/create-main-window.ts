@@ -9,8 +9,8 @@ export const titleBarOverlays: Record<
   AppTheme,
   { color: string; symbolColor: string; height: number }
 > = {
-  light: { color: '#f7f8f9', symbolColor: '#252a2d', height: 54 },
-  dark: { color: '#232323', symbolColor: '#b7b7b7', height: 54 }
+  light: { color: '#f7f8f9', symbolColor: '#252a2d', height: 48 },
+  dark: { color: '#232323', symbolColor: '#b7b7b7', height: 48 }
 };
 
 /**

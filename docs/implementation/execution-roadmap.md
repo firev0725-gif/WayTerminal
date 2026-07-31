@@ -1,6 +1,6 @@
 # WayTerminal 执行交接路线图
 
-状态：WP0–WP6 与 Preview 基线保持已验证；`feat/git-workbench` 在 `feat/ephemeral-session-shell` 上完成并推送用户批准的 Git 工作台第一切片，包括多 Workspace Repository 发现、FILES／CHANGES 右栏、整文件 stage／unstage、类型化全高 Diff 与 Commit Set 校验。源码与聚焦 Electron 门禁见 `docs/implementation/git-workbench-validation.md`。用户于 2026-07-31 再次确认 WP7–WP10 继续延期，因为四个 CLI 已可直接从终端启动，而快速 Diff 当前更能提升工作效率；后继分支 `feat/git-diff-review-mode` 的第二切片及用户确认的 rail A 可读性 pass 已实现，合并门禁为 543/543 tests 与 20/20 聚焦源码 Electron，证据见 `docs/implementation/git-diff-review-mode-validation.md`。
+状态：WP0–WP6 与 Preview 基线保持已验证；`feat/git-workbench` 在 `feat/ephemeral-session-shell` 上完成并推送用户批准的 Git 工作台第一切片，包括多 Workspace Repository 发现、FILES／CHANGES 右栏、整文件 stage／unstage、类型化全高 Diff 与 Commit Set 校验。源码与聚焦 Electron 门禁见 `docs/implementation/git-workbench-validation.md`。用户于 2026-07-31 再次确认 WP7–WP10 继续延期，因为四个 CLI 已可直接从终端启动，而快速 Diff 当前更能提升工作效率；后继分支 `feat/git-diff-review-mode` 的第二切片、用户确认的 rail A 可读性 pass、Diff header 原生 caption safe-area follow-up 及用户选择的 two-tier header 已实现，合并门禁为 543/543 tests 与 22/22 聚焦源码 Electron，证据见 `docs/implementation/git-diff-review-mode-validation.md`。
 更新日期：2026-07-31
 
 本文是执行模型的起点。它规定实施顺序和阶段门禁；详细接口、数据结构和设计依据仍以根目录实施方案、领域词汇和 ADR 为准。
@@ -518,11 +518,16 @@ Rail A 可读性 pass（2026-07-31 已实现并验证）：
 - UNSTAGED 默认展开；UNTRACKED／STAGED count-visible collapsed；本地 filter
   临时展开匹配并在清空时恢复先前 collapse
 - title bar 只保留一个 icon-only Workspace rail toggle，rail 内不重复 collapse
+- Diff Review header 的 Stage／Close 与其他 controls 必须避开 Electron 原生
+  `142px × 54px` caption rectangle；最终 two-tier 方案在 `54px` document row
+  放置 Close／file identity，并在下方 `56px` review toolbar 居中
+  navigation／layout／Refresh、独立右置 Stage／Unstage & Next，不缩窄 Diff body
 - 不改变 status／Review Queue／Commit Set／selection authority，不新增 IPC、刷新、
   polling、watcher 或 persistence
-- 设计见 `docs/design/2026-07-31-git-workbench-rail-a-design.md`；合并门禁为
-  543/543 tests、lint、typecheck、production build、whitespace check 与 20/20
-  聚焦源码 Electron
+- 设计见 `docs/design/2026-07-31-git-workbench-rail-a-design.md` 与
+  `docs/design/2026-07-31-git-diff-review-mode-design.md`；合并门禁为 543/543 tests、
+  lint、typecheck、production build、whitespace check、22/22 聚焦源码 Electron 与
+  无 P0／P1／P2 的 density-matched design QA
 
 继续不做：
 

@@ -4,7 +4,8 @@
 分支：`feat/git-diff-review-mode`
 基线：`8a48ead0ffeb7dc4fc25efc223180f33ccecd9b5`
 状态：第二切片与用户确认的 rail A 可读性 pass 均通过源码及聚焦 Electron 验收；
-已纳入本分支交接提交，未运行 packaged matrices
+用户后续选择的 two-tier Diff Review header 也已通过同一源码门禁；未运行 packaged
+matrices
 
 ## 验证范围
 
@@ -19,6 +20,10 @@
 - 当前项执行 whole-file Stage & Next／Unstage & Next
 - mutation 不确定性进入 `stale`，只允许 Refresh／Close，禁止自动重放
 - modal focus trap、`Escape`、`Alt+Left`／`Alt+Right` 和触发元素焦点恢复
+- Diff header controls 避开 Electron 原生 `142px × 54px` caption rectangle，同时
+  保持 Diff body 全宽
+- Diff header 使用 `54px` document row + `56px` review toolbar：Close／file
+  identity 在上，navigation／layout／Refresh 居中在下，Stage／Unstage & Next 独立靠右
 
 第二切片没有新增 Main／Preload／shared wire 能力、IPC channel、SQLite migration、
 native dependency、Application Data Profile 行为或 packaging 配置。第一切片的
@@ -57,10 +62,15 @@ Rail 设计：`docs/design/2026-07-31-git-workbench-rail-a-design.md`
   刷新失败都会进入 `stale`，不会提供 mutation retry。
 - `App.vue` 的终端聚焦统一经过 Review-visible guard。Shell 异步启动完成、窗口恢复
   可读或布局 refit 都不能在 Review 打开时让 xterm 抢回焦点。
+- `--window-caption-inset`／`--window-caption-height` 是 Renderer chrome 共用的原生
+  caption geometry；document row 只补偿其居中边界与 caption 的实际交集，review
+  toolbar 从 caption 高度以下开始，不移动或缩窄正文。
+- Diff dialog 显式去除非交互 section 的 Chromium 默认 outline；所有 actionable
+  buttons 继续使用共享 `:focus-visible` ring，不以视觉稳定性换取键盘可达性。
 
 ## 自动化门禁
 
-在 `D:\Work\WayTerminal` 执行：
+在仓库根目录执行：
 
 ```text
 pnpm test
@@ -77,7 +87,7 @@ git diff --check
 - ESLint：pass
 - TypeScript + Vue typecheck：pass
 - production Electron/Vite build：pass
-- focused source Electron：20/20
+- focused source Electron：22/22
 - whitespace check：pass
 
 新增 controller 与 presentation 测试覆盖：
@@ -111,7 +121,10 @@ pnpm validate:git-workbench:electron
 6. 通过真实 `.git/index.lock` 制造 mutation failure，再移除 lock 并显式 Refresh，
    证明 stale 恢复不会重放 mutation。
 
-最终结果：20/20。
+截图入口还接受可选 viewport width／height／device scale factor，用同一真实产品状态
+生成与视觉真值相同物理密度的 QA evidence；默认 `1690 × 931 @ 1x` 保持不变。
+
+最终结果：22/22。
 
 | Check | Result | Evidence |
 | --- | --- | --- |
@@ -125,6 +138,8 @@ pnpm validate:git-workbench:electron
 | changed-file filter | pass | `partial` 只显示两个 exact partial-staging identity |
 | filename-first nested path | pass | `OrderService.java` 与深层 parent path 分行且无横向 overflow |
 | deterministic Review Queue | pass | `empty.txt` 从 `1 / 6` 开始，组顺序固定 |
+| Diff Review caption safety | pass | 所有 Review controls 避开 `142px × 54px` 原生 caption rectangle |
+| Diff Review two-tier hierarchy | pass | `54px` document row + `56px` toolbar，review tools 几何居中，file action 独立靠右 |
 | modal keyboard and focus | pass | Alt+Right 到 `fresh.txt`；Escape 关闭并恢复 Review 按钮焦点 |
 | full-height inline Diff | pass | whole-file addition，全高 overlay，document 无横向 overflow |
 | empty-file metadata Diff | pass | `empty.txt` 显示 `New empty file` |
@@ -137,7 +152,20 @@ pnpm validate:git-workbench:electron
 | Renderer console | pass | 全矩阵无 `console.error` 或未捕获 Renderer exception |
 
 最终报告：
-`C:\Users\Admin\AppData\Local\Temp\wayterminal-git-workbench-3nd8aZ\report.json`
+`C:\Users\11918\AppData\Local\Temp\wayterminal-git-workbench-EmEK6f\report.json`
+
+1717 × 916 two-tier Diff Review 目视证据：
+
+- `docs/design/2026-07-31-git-diff-two-tier-reference.png`
+- `docs/implementation/git-diff-two-tier-pass4.png`
+- `docs/implementation/git-diff-two-tier-pass4-normalized.png`
+- `docs/implementation/git-diff-two-tier-comparison-full.png`
+- `docs/implementation/git-diff-two-tier-comparison-header.png`
+
+实现以 `1374 × 733 @ 1.25x` 捕获为 `1718 × 916`，只裁去最右一像素后与
+`1717 × 916` visual truth 同图比较；没有缩放实现图。full comparison 左为 source、
+右为 implementation；focused header comparison 上为 source、下为 implementation。
+最终 `design-qa.md` 为 `final result: passed`，无剩余 P0／P1／P2。
 
 1690 × 931 rail A 目视证据：
 
@@ -151,6 +179,20 @@ bottom commit 区与效果图保持同一层级；inline／side-by-side 仍使�
 只扩大 overlay-owned scroll surface，没有扩大 document 或改变 terminal grid。
 
 ### 验收中发现并修复
+
+用户实机截图发现全高 Diff Review 的 `Stage & Next` 与 Close 进入 Windows 原生
+caption buttons 区，网页按钮虽然可见却无法可靠点击。新增
+真实 Electron 几何断言，计算每个 Review button 与 caption rectangle 的交集；修复前
+运行 `node apps/desktop/scripts/validate-git-workbench-electron.mjs` 稳定报告
+`["Stage & Next", "Close Diff review"]`，修复后为空。实现只为居中 header 的实际
+caption overlap 增加动态右 padding，未缩窄 Diff body。用户随后指出单层右侧按钮簇
+仍然视觉过重，并从三案中选择 two-tier header：Close／file identity 移入上层，
+review tools 居中在 caption 下方的第二层，file action 独立靠右。矩阵新增固定
+`54px + 56px`、工具组中心偏移 `0px` 与 action containment 断言，完整结果为 22/22。
+
+密度对齐的视觉捕获还暴露出 programmatic dialog focus 偶发绘制 Chromium 默认白色
+section outline。最终 overlay 显式 `outline: 0`，但没有移除任何 button 的
+`:focus-visible` ring；post-fix full／focused combined comparison 通过。
 
 真实 Electron 矩阵发现 Shell 仍在异步启动时，启动完成路径会无条件调用
 `terminal.focus()`，从已经打开的 Review dialog 抢走焦点。修正后所有终端聚焦都经过
@@ -166,6 +208,50 @@ truth 状态不一致；最终 harness 显式应用 dark theme 后再截图。�
 Change Entry 保持 keyboard focus，正确出现了无障碍 focus ring，但这不是效果图中的
 neutral list state；最终截图先验证 hover／focus affordance opacity，再 blur 并捕获
 neutral state。两次都只修正验收状态，没有弱化产品 focus 样式。
+
+## 用户回报修复（2026-07-31）：caption 区色差
+
+用户实机截图发现：窗口宽度小于 1908px 时，右上角原生 caption buttons 区域在
+Diff Review document row 上呈现一块更暗的补丁。根因是 Electron 以
+`titleBarOverlay.color`（dark `#232323`／light `#f7f8f9`，即 `--chrome` 的镜像值）
+在窗口右上角不透明地重绘 142px × 54px 原生矩形，而 document row 当时是
+`--raised 24%` 半透明玻璃（合成后约浅 16 个 RGB 层级）。Web 内容永远无法盖住该
+原生矩形，任何 z-index 都无效，因此修复只能让相接的 Web 表面与该颜色完全一致：
+`.git-diff-document-row` 背景改为不透明的 `var(--chrome)`，原生矩形的左缘与下缘
+（仍在 row 内）两侧颜色从此完全相同，视觉上等同弹窗的标题行延伸到按钮下方。
+54px + 56px two-tier 几何、动态右 padding 与 toolbar 玻璃层均未改变；light theme
+下 `[data-theme='light'] --chrome #f7f8f9` 与 `titleBarOverlays.light.color` 同样
+逐一相等。曾评估在 backdrop 角落补一块同色衬底，但该区域在任何视口宽度下都被
+原生矩形或 overlay 完全覆盖，属于不可见死代码，未保留。
+
+验证：543/543 vitest、eslint、vue-tsc、production build，以及完整源码 Electron
+矩阵 22/22（含 caption-safety 与 two-tier 断言）。按用户窗口宽度 1568 × 931 截图
+取样：document row 在原生矩形左缘、下缘与内部均为 rgb(35,35,35)，与
+`titleBarOverlays.dark.color` 精确相等；row 最右端的边框像素位于原生矩形内部，
+由 OS 重绘，不构成色差。
+
+## 用户回报修复②（2026-07-31）：caption 高度错位
+
+用户随后实机截图发现普通窗口栏右上角仍然存在横向接缝：按钮区偏灰、其下方一条
+偏黑，dark 与 light 两主题一致。用一次性 PrintWindow（PW_RENDERFULLCONTENT）
+探针逐行量取真实窗口像素后发现根因不是颜色而是高度：当前生效的窗口栏是
+48px（`styles.css` 后段 `.window-bar { min-height: 48px }` + 48px grid row），栏下方
+紧贴一条 `--canvas` 暗带；而原生 caption overlay 仍按更早的 54px 栏设计以
+`titleBarOverlay.height: 54` 绘制。于是 48..54 这 6px 里，按钮区是原生
+`#232323`，左侧与下方是 `#1a1a1a` → 按钮区底部多出一截灰色，接缝横贯全宽；light
+下为 `#f7f8f9` 对 `--canvas` 的同款错位。
+
+修复：原生高度与 Web 栏对齐为 48px —— `titleBarOverlays[*].height` 54 → 48，
+`--window-caption-height` 54px → 48px（该变量本就是 Main 几何的镜像，验收脚本
+动态读取）。修复后逐行测量（dark 与 light 各一遍）：按钮条与窗口栏在同一物理行
+（y = 60，即逻辑 48px）同步结束，48px 以下的 canvas 暗带在按钮区下方也连续无
+补丁。Diff Review 的 54px document row 不受影响：其顶部仍处于 caption 矩形内、
+颜色同为 `--chrome`；56px review toolbar 顶边（窗口 y = 66）仍在 caption 底边之下。
+
+验证：543/543 vitest、eslint、vue-tsc、production build；git-workbench 源码 Electron
+矩阵 22/22（caption-safety 现按 142 × 48 断言）；wp45 源码 Electron 矩阵
+ephemeral-shell 模式全数通过（含 title-bar actions 与原生控件 142.4px 间距断言）。
+探针为一次性脚本，留存于 OS 临时目录，未进仓库。
 
 ## Packaged matrix 决定
 

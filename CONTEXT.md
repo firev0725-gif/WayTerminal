@@ -42,7 +42,17 @@ typecheck、production build 与 14/14 聚焦源码 Electron；设计和证据�
 本地 filter 只过滤现有投影，hover／focus 才显示 Diff affordance。顶栏以唯一图标
 开关整个 FILES／CHANGES rail，栏内不再重复关闭动作。该 pass 不改变 Git authority、
 Review Queue 或 wire boundary；合并后的门禁为 543/543 tests 与 20/20 源码
-Electron。设计见 `docs/design/2026-07-31-git-workbench-rail-a-design.md`。
+Electron。用户实机随后发现全高 Diff header 的 Stage／Close 进入 Electron 原生
+caption 区；Renderer 现复用 `142px × 54px` caption geometry，只为居中 header 与该区
+实际相交的部分留白，不缩窄 Diff body。加入真实几何回归后合并门禁更新为 543/543
+tests 与 21/21 源码 Electron。用户再从三案中选择 two-tier header：`54px` document
+row 放置 Close／file identity，`56px` review toolbar 在 native caption 高度以下将
+navigation／layout／Refresh 居中，并让 Stage／Unstage & Next 成为独立的唯一绿色
+action；Diff body 与 Git 行为不变。固定行高、工具居中、action containment 与 caption
+回归将最终门禁更新为 543/543 tests 与 22/22 源码 Electron，同尺寸 full／focused
+design QA 无 P0／P1／P2。设计见
+`docs/design/2026-07-31-git-workbench-rail-a-design.md` 与
+`docs/design/2026-07-31-git-diff-review-mode-design.md`。
 
 ## Language
 

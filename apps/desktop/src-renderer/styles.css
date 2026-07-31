@@ -18,6 +18,14 @@
   --control: #f7f6f1;
 
   /*
+   * Mirrors the Windows titleBarOverlay geometry in create-main-window.ts.
+   * Renderer chrome that reaches the top-right corner must reserve this
+   * native, non-clickable web-content area.
+   */
+  --window-caption-inset: 142px;
+  --window-caption-height: 48px;
+
+  /*
    * Glass fills deliberately derive from the current theme's raised surface.
    * Keeping the alpha recipe here prevents the light prototype's white glass
    * from leaking into the dark shell.
@@ -1555,7 +1563,7 @@ p {
 .window-bar {
   grid-template-columns: auto minmax(0, 1fr) auto;
   column-gap: 12px;
-  padding: 0 142px 0 14px;
+  padding: 0 var(--window-caption-inset) 0 14px;
   border-bottom: 0;
   background: var(--chrome);
 }
@@ -1942,7 +1950,7 @@ p {
 .window-bar {
   grid-template-columns: auto minmax(0, 1fr) auto;
   min-height: 48px;
-  padding: 0 142px 0 14px;
+  padding: 0 var(--window-caption-inset) 0 14px;
 }
 
 .brand-button {
@@ -2877,6 +2885,19 @@ p {
 }
 
 .git-diff-backdrop {
+  /*
+   * The overlay is centered and capped at 1600px. At narrower viewport
+   * widths its header reaches underneath Electron's native caption buttons;
+   * reserve only the part of that caption strip that actually overlaps the
+   * overlay, leaving the Diff body at its existing full width.
+   */
+  --git-diff-caption-overlap: max(
+    0px,
+    calc(
+      var(--window-caption-inset) -
+        (100vw - min(1600px, calc(100vw - 24px))) / 2
+    )
+  );
   position: fixed;
   z-index: 950;
   inset: 0;
@@ -2901,6 +2922,7 @@ p {
   overflow: hidden;
   border: 1px solid var(--border-pane);
   border-radius: 16px;
+  outline: 0;
   background: color-mix(in srgb, var(--paper) 94%, transparent);
   box-shadow:
     inset 0 1px 0 var(--glass-inset-highlight),
@@ -2908,15 +2930,26 @@ p {
 }
 
 .git-diff-header {
+  display: grid;
+  grid-template-rows: 54px 56px;
+  min-width: 0;
+  background: color-mix(in srgb, var(--raised) 38%, transparent);
+}
+
+.git-diff-document-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   min-width: 0;
-  min-height: 58px;
-  padding: 0 13px 0 16px;
+  padding: 0 calc(13px + var(--git-diff-caption-overlap)) 0 16px;
   border-bottom: 1px solid var(--border-pane);
-  background: color-mix(in srgb, var(--raised) 38%, transparent);
+  /*
+   * Must stay exactly --chrome. Electron paints the native caption buttons
+   * opaquely over this row's top-right corner in the titleBarOverlay color
+   * that mirrors --chrome; any other fill reads as a patch under the
+   * buttons and web content can never cover that native rect instead.
+   */
+  background: var(--chrome);
 }
 
 .git-diff-title {
@@ -2925,6 +2958,10 @@ p {
   flex: 1 1 auto;
   gap: 10px;
   min-width: 0;
+}
+
+.git-diff-title > svg {
+  flex: 0 0 auto;
 }
 
 .git-diff-title > span {
@@ -2956,8 +2993,8 @@ p {
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 1px solid var(--border-pane);
   border-radius: 9px;
@@ -2976,16 +3013,35 @@ p {
   cursor: default;
 }
 
-.git-review-controls {
+.git-diff-close {
+  color: var(--quiet);
+}
+
+.git-review-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 0 13px;
+  border-bottom: 1px solid var(--border-pane);
+}
+
+.git-review-tools {
+  grid-column: 2;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  flex: 0 0 auto;
-  gap: 6px;
+  gap: 10px;
   min-width: 0;
 }
 
-.git-review-navigation,
+.git-review-navigation {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
 .git-diff-layout-toggle {
   display: inline-flex;
   align-items: center;
@@ -2996,7 +3052,6 @@ p {
   background: color-mix(in srgb, var(--raised) 32%, transparent);
 }
 
-.git-review-navigation button,
 .git-diff-layout-toggle button {
   border: 0;
   border-radius: 0;
@@ -3005,8 +3060,8 @@ p {
 }
 
 .git-review-position {
-  min-width: 56px;
-  padding: 0 7px;
+  min-width: 58px;
+  padding: 0 5px;
   color: var(--text-soft);
   font-family: "Cascadia Mono", Consolas, monospace;
   font-size: 9px;
@@ -3020,12 +3075,16 @@ p {
   color: var(--cyan);
 }
 
-.git-diff-header .git-review-action {
+.git-review-toolbar .git-review-action {
+  grid-column: 3;
+  justify-self: end;
   width: auto;
-  min-width: 112px;
-  padding: 0 10px;
+  min-width: 134px;
+  margin-right: 26px;
+  padding: 0 11px;
   gap: 6px;
   border-color: color-mix(in srgb, var(--green) 42%, var(--border-pane));
+  background: color-mix(in srgb, var(--green) 4%, transparent);
   color: var(--green);
   font-size: 9px;
   font-weight: 700;
@@ -3321,17 +3380,5 @@ p {
 
   .git-diff-overlay {
     border-radius: 13px;
-  }
-
-  .git-diff-header {
-    align-items: flex-start;
-    flex-direction: column;
-    padding-block: 9px;
-  }
-
-  .git-review-controls {
-    justify-content: flex-start;
-    width: 100%;
-    overflow-x: auto;
   }
 }

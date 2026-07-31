@@ -236,114 +236,138 @@ function handleDialogKeydown(event: KeyboardEvent): void {
         @keydown="handleDialogKeydown"
       >
         <header class="git-diff-header">
-          <div class="git-diff-title">
-            <PhGitDiff
-              :size="18"
-              weight="regular"
-            />
-            <span>
-              <strong>
-                {{ currentEntry?.path ?? 'Review complete' }}
-              </strong>
-              <small>{{ currentDirectionLabel }}</small>
-            </span>
-          </div>
-
-          <div class="git-review-controls">
-            <div
-              class="git-review-navigation"
-              aria-label="Diff review navigation"
-            >
-              <button
-                type="button"
-                title="Previous change · Alt+Left"
-                aria-label="Previous change"
-                :disabled="!canMovePrevious"
-                @click="controller.moveReview('previous')"
-              >
-                <PhCaretLeft
-                  :size="15"
-                  weight="bold"
-                />
-              </button>
-              <span
-                class="git-review-position"
-                aria-live="polite"
-              >
-                {{
-                  review.phase === 'complete'
-                    ? 'Complete'
-                    : `${review.position} / ${review.total}`
-                }}
-              </span>
-              <button
-                type="button"
-                title="Next change · Alt+Right"
-                aria-label="Next change"
-                :disabled="!canMoveNext"
-                @click="controller.moveReview('next')"
-              >
-                <PhCaretRight
-                  :size="15"
-                  weight="bold"
-                />
-              </button>
-            </div>
-
-            <div
-              class="git-diff-layout-toggle"
-              role="group"
-              aria-label="Diff layout"
-            >
-              <button
-                type="button"
-                title="Inline Diff"
-                aria-label="Inline Diff"
-                :aria-pressed="state.diffLayout === 'inline'"
-                :class="{ active: state.diffLayout === 'inline' }"
-                @click="setLayout('inline')"
-              >
-                <PhRows
-                  :size="14"
-                  weight="bold"
-                />
-              </button>
-              <button
-                type="button"
-                title="Side-by-side Diff"
-                aria-label="Side-by-side Diff"
-                :aria-pressed="state.diffLayout === 'side-by-side'"
-                :class="{
-                  active: state.diffLayout === 'side-by-side'
-                }"
-                @click="setLayout('side-by-side')"
-              >
-                <PhColumns
-                  :size="14"
-                  weight="bold"
-                />
-              </button>
-            </div>
-
+          <div class="git-diff-document-row">
             <button
+              class="git-diff-close"
               type="button"
-              title="Refresh Review"
-              aria-label="Refresh Review"
-              :disabled="!canRefresh"
-              @click="controller.refreshReview"
+              title="Close Diff review · Escape"
+              aria-label="Close Diff review"
+              :disabled="review.phase === 'mutating'"
+              @click="controller.closeReview"
             >
-              <PhSpinnerGap
-                v-if="state.loadingStatus"
-                class="spin"
-                :size="15"
-                weight="bold"
-              />
-              <PhArrowClockwise
-                v-else
-                :size="15"
+              <PhX
+                :size="17"
                 weight="bold"
               />
             </button>
+
+            <div class="git-diff-title">
+              <PhGitDiff
+                :size="18"
+                weight="regular"
+              />
+              <span>
+                <strong>
+                  {{ currentEntry?.path ?? 'Review complete' }}
+                </strong>
+                <small>{{ currentDirectionLabel }}</small>
+              </span>
+            </div>
+          </div>
+
+          <div
+            class="git-review-toolbar"
+            role="toolbar"
+            aria-label="Diff review controls"
+          >
+            <div class="git-review-tools">
+              <div
+                class="git-review-navigation"
+                role="group"
+                aria-label="Diff review navigation"
+              >
+                <button
+                  type="button"
+                  title="Previous change · Alt+Left"
+                  aria-label="Previous change"
+                  :disabled="!canMovePrevious"
+                  @click="controller.moveReview('previous')"
+                >
+                  <PhCaretLeft
+                    :size="15"
+                    weight="bold"
+                  />
+                </button>
+                <span
+                  class="git-review-position"
+                  aria-live="polite"
+                >
+                  {{
+                    review.phase === 'complete'
+                      ? 'Complete'
+                      : `${review.position} / ${review.total}`
+                  }}
+                </span>
+                <button
+                  type="button"
+                  title="Next change · Alt+Right"
+                  aria-label="Next change"
+                  :disabled="!canMoveNext"
+                  @click="controller.moveReview('next')"
+                >
+                  <PhCaretRight
+                    :size="15"
+                    weight="bold"
+                  />
+                </button>
+              </div>
+
+              <div
+                class="git-diff-layout-toggle"
+                role="group"
+                aria-label="Diff layout"
+              >
+                <button
+                  type="button"
+                  title="Inline Diff"
+                  aria-label="Inline Diff"
+                  :aria-pressed="state.diffLayout === 'inline'"
+                  :class="{ active: state.diffLayout === 'inline' }"
+                  @click="setLayout('inline')"
+                >
+                  <PhRows
+                    :size="14"
+                    weight="bold"
+                  />
+                </button>
+                <button
+                  type="button"
+                  title="Side-by-side Diff"
+                  aria-label="Side-by-side Diff"
+                  :aria-pressed="state.diffLayout === 'side-by-side'"
+                  :class="{
+                    active: state.diffLayout === 'side-by-side'
+                  }"
+                  @click="setLayout('side-by-side')"
+                >
+                  <PhColumns
+                    :size="14"
+                    weight="bold"
+                  />
+                </button>
+              </div>
+
+              <button
+                class="git-review-refresh"
+                type="button"
+                title="Refresh Review"
+                aria-label="Refresh Review"
+                :disabled="!canRefresh"
+                @click="controller.refreshReview"
+              >
+                <PhSpinnerGap
+                  v-if="state.loadingStatus"
+                  class="spin"
+                  :size="15"
+                  weight="bold"
+                />
+                <PhArrowClockwise
+                  v-else
+                  :size="15"
+                  weight="bold"
+                />
+              </button>
+            </div>
 
             <button
               v-if="currentEntry !== null"
@@ -364,19 +388,6 @@ function handleDialogKeydown(event: KeyboardEvent): void {
                 weight="bold"
               />
               {{ currentActionLabel }}
-            </button>
-
-            <button
-              type="button"
-              title="Close Diff review · Escape"
-              aria-label="Close Diff review"
-              :disabled="review.phase === 'mutating'"
-              @click="controller.closeReview"
-            >
-              <PhX
-                :size="17"
-                weight="bold"
-              />
             </button>
           </div>
         </header>

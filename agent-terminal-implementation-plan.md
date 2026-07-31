@@ -26,8 +26,15 @@ Entry 以 basename 为主行、parent path 为 quiet 次行，并加入本地 fi
 UNSTAGED 的可折叠分组、单字符 typed marker 与 hover／focus Diff affordance。顶栏只
 保留一个图标式 Workspace rail 开关，删除栏内重复 collapse。它只改变 Renderer
 presentation，不增加 Git refresh、IPC 或持久化；合并门禁为 543/543 tests 与
-20/20 聚焦源码 Electron。设计见
-[`2026-07-31-git-workbench-rail-a-design.md`](docs/design/2026-07-31-git-workbench-rail-a-design.md)。
+22/22 聚焦源码 Electron。用户实机发现的 Diff header 原生 caption 遮挡也已修复：
+Renderer 只为 header 与 `142px × 54px` caption rectangle 的实际交集保留右侧空间，
+不缩窄 Diff body。后续用户从三案中选择 two-tier header：Close／file identity 位于
+`54px` document row，navigation／layout／Refresh 在下方 `56px` toolbar 居中，
+Stage／Unstage & Next 作为唯一绿色 action 独立靠右；同密度 full／focused design QA
+无 P0／P1／P2。设计见
+[`2026-07-31-git-workbench-rail-a-design.md`](docs/design/2026-07-31-git-workbench-rail-a-design.md)
+与
+[`2026-07-31-git-diff-review-mode-design.md`](docs/design/2026-07-31-git-diff-review-mode-design.md)。
 
 ---
 
@@ -1851,6 +1858,11 @@ interface、游标重定位和完成门禁见
 边界；详细设计见
 [`2026-07-31-git-workbench-rail-a-design.md`](docs/design/2026-07-31-git-workbench-rail-a-design.md)，
 合并门禁更新为 543/543 tests 与 20/20 聚焦源码 Electron。
+用户随后报告 Stage／Close 被 Electron 原生 caption buttons 覆盖；动态 header
+safe-area 修复与真实几何回归将聚焦源码 Electron 门禁更新为 21/21，Diff body 宽度和
+高度保持不变。用户再选择的 two-tier header 将 document identity 与 review actions
+分成固定 `54px + 56px` 两层，保持 navigation 几何居中、file action 独立靠右；新增
+row／centering／containment 回归后聚焦源码 Electron 门禁更新为 22/22，视觉 QA 通过。
 
 仍然不建议扩展成：
 
